@@ -1,0 +1,922 @@
+import { useMemo, useRef, useState } from 'react'
+import {
+  BookMarked,
+  Copy,
+  Download,
+  Edit3,
+  MessageSquarePlus,
+  Plus,
+  Search,
+  Slash,
+  Sparkles,
+  Trash2,
+  Upload,
+  X
+} from 'lucide-react'
+import type { AssistantPreset, SlashSnippet } from '@shared/types'
+import { applyPromptVariables } from '@shared/presets'
+import { useAppStore } from '@/store/useAppStore'
+import { cn, uid } from '@/lib/utils'
+
+const PROMPT_VARIABLES = [
+  { token: '{{date}}', label: '当前日期' },
+  { token: '{{time}}', label: '当前时间' },
+  { token: '{{datetime}}', label: '日期时间' },
+  { token: '{{weekday}}', label: '星期' },
+  { token: '{{os}}', label: '系统平台' }
+]
+
+const EMOJI_SUGGESTIONS = ['✨', '💻', '🌐', '🎓', '🧭', '📊', '🧠', '🪄', '📝', '🔬', '🎨', '⚡']
+
+export function PresetsView() {
+  const settings = useAppStore((s) => s.settings)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+  const presets = useAppStore((s) => s.presets)
+  const upsertPreset = useAppStore((s) => s.upsertPreset)
+  const deletePreset = useAppStore((s) => s.deletePreset)
+  const snippets = useAppStore((s) => s.snippets)
+  const upsertSnippet = useAppStore((s) => s.upsertSnippet)
+  const deleteSnippet = useAppStore((s) => s.deleteSnippet)
+  const providers = useAppStore((s) => s.providers)
+  const createConversation = useAppStore((s) => s.createConversation)
+
+  const [subTab, setSubTab] = useState<'presets' | 'snippets'>('presets')
+  const [search, setSearch] = useState('')
+  const [selectedCategory, setSelectedCategory] = useState('全部')
+  const [showGlobalPreview, setShowGlobalPreview] = useState(false)
+
+  // Preset modal state
+  const [editingPreset, setEditingPreset] = useState<AssistantPreset | null>(null)
+  const [presetModalOpen, setPresetModalOpen] = useState(false)
+
+  // Snippet modal state
+  const [editingSnippet, setEditingSnippet] = useState<SlashSnippet | null>(null)
+  const [snippetModalOpen, setSnippetModalOpen] = useState(false)
+
+  const globalTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const presetTextareaRef = useRef<HTMLTextAreaElement | null>(null)
+  const fileInputRef = useRef<HTMLInputElement | null>(null)
+
+  const categories = useMemo(() => {
+    const set = new Set<string>(['全部'])
+    for (const p of presets) {
+      if (p.category) set.add(p.category)
+    }
+    return Array.from(set)
+  }, [presets])
+
+  const filteredPresets = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return presets.filter((p) => {
+      if (selectedCategory !== '全部' && p.category !== selectedCategory) return false
+      if (!q) return true
+      return (
+        p.name.toLowerCase().includes(q) ||
+        p.description.toLowerCase().includes(q) ||
+        p.category.toLowerCase().includes(q) ||
+        p.systemPrompt.toLowerCase().includes(q)
+      )
+    })
+  }, [presets, selectedCategory, search])
+
+  const filteredSnippets = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    if (!q) return snippets
+    return snippets.filter(
+      (s) =>
+        s.command.toLowerCase().includes(q) ||
+        s.title.toLowerCase().includes(q) ||
+        s.content.toLowerCase().includes(q)
+    )
+  }, [snippets, search])
+
+  const insertVariableIntoGlobal = (token: string) => {
+    const el = globalTextareaRef.current
+    const current = settings.globalSystemPrompt || ''
+    if (!el) {
+      void updateSettings({ globalSystemPrompt: `${current}${token}` })
+      return
+    }
+    const start = el.selectionStart ?? current.length
+    const end = el.selectionEnd ?? current.length
+    const next = current.slice(0, start) + token + current.slice(end)
+    void updateSettings({ globalSystemPrompt: next })
+    requestAnimationFrame(() => {
+      el.focus()
+      el.setSelectionRange(start + token.length, start + token.length)
+    })
+  }
+
+  const insertVariableIntoPreset = (token: string) => {
+    if (!editingPreset) return
+    const el = presetTextareaRef.current
+    const current = editingPreset.systemPrompt || ''
+    if (!el) {
+      setEditingPreset({ ...editingPreset, systemPrompt: `${current}${token}` })
+      return
+    }
+    const start = el.selectionStart ?? current.length
+    const end = el.selectionEnd ?? current.length
+    const next = current.slice(0, start) + token + current.slice(end)
+    setEditingPreset({ ...editingPreset, systemPrompt: next })
+    requestAnimationFrame(() => {
+      el.focus()
+      el.setSelectionRange(start + token.length, start + token.length)
+    })
+  }
+
+  const openNewPreset = () => {
+    setEditingPreset({
+      id: uid(),
+      name: '',
+      icon: '✨',
+      category: '自定义',
+      description: '',
+      systemPrompt: '',
+      temperature: 0.7,
+      contextMessages: 16,
+      enableThinking: true,
+      enableSearch: false,
+      isBuiltin: false,
+      createdAt: Date.now()
+    })
+    setPresetModalOpen(true)
+  }
+
+  const openEditPreset = (preset: AssistantPreset) => {
+    setEditingPreset({ ...preset })
+    setPresetModalOpen(true)
+  }
+
+  const handleDuplicatePreset = async (preset: AssistantPreset) => {
+    await upsertPreset({
+      ...preset,
+      id: uid(),
+      name: `${preset.name} (副本)`,
+      isBuiltin: false,
+      createdAt: Date.now()
+    })
+  }
+
+  const handleSavePreset = async () => {
+    if (!editingPreset || !editingPreset.name.trim()) return
+    await upsertPreset({
+      ...editingPreset,
+      name: editingPreset.name.trim(),
+      category: editingPreset.category.trim() || '自定义'
+    })
+    setPresetModalOpen(false)
+    setEditingPreset(null)
+  }
+
+  const handleExportPresets = () => {
+    const blob = new Blob([JSON.stringify(presets, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `chatpp-presets-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const handleImportPresets = async (file: File) => {
+    try {
+      const text = await file.text()
+      const parsed = JSON.parse(text)
+      const arr = Array.isArray(parsed) ? parsed : [parsed]
+      for (const item of arr) {
+        if (!item || typeof item.name !== 'string' || typeof item.systemPrompt !== 'string') continue
+        await upsertPreset({
+          id: item.id || uid(),
+          name: item.name,
+          icon: item.icon || '✨',
+          category: item.category || '导入',
+          description: item.description || '',
+          systemPrompt: item.systemPrompt,
+          defaultProviderId: item.defaultProviderId,
+          defaultModelId: item.defaultModelId,
+          temperature: typeof item.temperature === 'number' ? item.temperature : 0.7,
+          maxTokens: typeof item.maxTokens === 'number' ? item.maxTokens : undefined,
+          contextMessages: typeof item.contextMessages === 'number' ? item.contextMessages : 16,
+          enableSearch: Boolean(item.enableSearch),
+          enableThinking: item.enableThinking ?? true,
+          isBuiltin: false,
+          createdAt: item.createdAt || Date.now()
+        })
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+  }
+
+  const openNewSnippet = () => {
+    setEditingSnippet({
+      id: uid(),
+      command: '/',
+      title: '',
+      content: ''
+    })
+    setSnippetModalOpen(true)
+  }
+
+  const handleSaveSnippet = async () => {
+    if (!editingSnippet || !editingSnippet.title.trim()) return
+    const cmdRaw = editingSnippet.command.trim()
+    const command = cmdRaw.startsWith('/') ? cmdRaw : `/${cmdRaw}`
+    await upsertSnippet({
+      ...editingSnippet,
+      command,
+      title: editingSnippet.title.trim()
+    })
+    setSnippetModalOpen(false)
+    setEditingSnippet(null)
+  }
+
+  const selectedProviderForModal = providers.find(
+    (p) => p.id === editingPreset?.defaultProviderId
+  )
+
+  return (
+    <div className="flex h-full flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+      {/* Header */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-6 py-4 dark:border-zinc-800 dark:bg-zinc-900/70">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
+            <BookMarked className="h-4.5 w-4.5" />
+          </div>
+          <div>
+            <h1 className="text-base font-semibold">系统提示词与助手预设中心</h1>
+            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+              配置全局 System Prompt、管理场景化智能体与斜杠 (`/`) 快捷指令
+            </p>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+            <button
+              type="button"
+              onClick={() => setSubTab('presets')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition',
+                subTab === 'presets'
+                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
+                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+              )}
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              全局提示词与预设 ({presets.length})
+            </button>
+            <button
+              type="button"
+              onClick={() => setSubTab('snippets')}
+              className={cn(
+                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition',
+                subTab === 'snippets'
+                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
+                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+              )}
+            >
+              <Slash className="h-3.5 w-3.5" />
+              斜杠指令 ({snippets.length})
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <div className="flex-1 overflow-y-auto p-6">
+        <div className="mx-auto max-w-6xl space-y-6">
+          {subTab === 'presets' ? (
+            <>
+              {/* Global System Prompt Card */}
+              <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h2 className="text-sm font-semibold">全局系统提示词 (Global System Prompt)</h2>
+                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                      开启后会自动注入到所有对话的上下文顶部，支持动态模板变量。
+                    </p>
+                  </div>
+
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setShowGlobalPreview((v) => !v)}
+                      className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                    >
+                      {showGlobalPreview ? '隐藏变量预览' : '预览替换效果'}
+                    </button>
+                    <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                      <input
+                        type="checkbox"
+                        checked={settings.useGlobalSystemPrompt}
+                        onChange={(e) =>
+                          void updateSettings({ useGlobalSystemPrompt: e.target.checked })
+                        }
+                        className="h-4 w-4 rounded accent-indigo-600"
+                      />
+                      启用全局提示词
+                    </label>
+                  </div>
+                </div>
+
+                <textarea
+                  ref={globalTextareaRef}
+                  rows={3}
+                  value={settings.globalSystemPrompt}
+                  onChange={(e) => void updateSettings({ globalSystemPrompt: e.target.value })}
+                  placeholder="输入全局系统提示词，例如：你是运行在 ChatPP 中的助手，当前日期：{{date}}..."
+                  className="mt-3 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-800/70 dark:focus:bg-zinc-900"
+                />
+
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-zinc-400">点击插入变量:</span>
+                  {PROMPT_VARIABLES.map((v) => (
+                    <button
+                      key={v.token}
+                      type="button"
+                      onClick={() => insertVariableIntoGlobal(v.token)}
+                      className="rounded-md border border-zinc-200 bg-zinc-100 px-2 py-0.5 font-mono text-[11px] text-zinc-700 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:bg-indigo-500/15"
+                      title={v.label}
+                    >
+                      {v.token} · {v.label}
+                    </button>
+                  ))}
+                </div>
+
+                {showGlobalPreview && (
+                  <div className="mt-3 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/60 p-3 text-xs text-zinc-700 dark:border-indigo-500/40 dark:bg-indigo-950/30 dark:text-zinc-300">
+                    <div className="mb-1 font-medium text-indigo-600 dark:text-indigo-400">
+                      实时渲染结果：
+                    </div>
+                    <div className="whitespace-pre-wrap">
+                      {applyPromptVariables(settings.globalSystemPrompt)}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* Toolbar for Presets */}
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {categories.map((cat) => (
+                    <button
+                      key={cat}
+                      type="button"
+                      onClick={() => setSelectedCategory(cat)}
+                      className={cn(
+                        'rounded-full px-3 py-1 text-xs font-medium transition',
+                        selectedCategory === cat
+                          ? 'bg-indigo-600 text-white'
+                          : 'border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                      )}
+                    >
+                      {cat}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="relative">
+                    <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                    <input
+                      type="text"
+                      value={search}
+                      onChange={(e) => setSearch(e.target.value)}
+                      placeholder="搜索预设..."
+                      className="h-8 w-48 rounded-lg border border-zinc-200 bg-white pr-3 pl-8 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                    />
+                  </div>
+
+                  <input
+                    ref={fileInputRef}
+                    type="file"
+                    accept=".json"
+                    className="hidden"
+                    onChange={(e) => {
+                      const file = e.target.files?.[0]
+                      if (file) void handleImportPresets(file)
+                      e.target.value = ''
+                    }}
+                  />
+
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    导入 JSON
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={handleExportPresets}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    导出 JSON
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={openNewPreset}
+                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white transition hover:bg-indigo-500"
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    新建预设
+                  </button>
+                </div>
+              </div>
+
+              {/* Presets Grid */}
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+                {filteredPresets.map((preset) => (
+                  <div
+                    key={preset.id}
+                    className="group flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-4 shadow-xs transition hover:border-indigo-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-700"
+                  >
+                    <div>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5">
+                          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-zinc-100 text-xl dark:bg-zinc-800">
+                            {preset.icon || '✨'}
+                          </span>
+                          <div>
+                            <div className="flex items-center gap-1.5">
+                              <h3 className="text-sm font-semibold">{preset.name}</h3>
+                              {preset.isBuiltin && (
+                                <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                                  内置
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                              {preset.category}
+                            </span>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => openEditPreset(preset)}
+                            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            title="编辑"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDuplicatePreset(preset)}
+                            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            title="复制为新预设"
+                          >
+                            <Copy className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deletePreset(preset.id)}
+                            className="rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                            title="删除"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="mt-2.5 line-clamp-2 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400">
+                        {preset.description || preset.systemPrompt}
+                      </p>
+
+                      <div className="mt-3 rounded-lg bg-zinc-50 p-2 font-mono text-[11px] text-zinc-500 line-clamp-2 dark:bg-zinc-950/60 dark:text-zinc-400">
+                        {preset.systemPrompt}
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                      <div className="flex items-center gap-2 text-[11px] text-zinc-400">
+                        <span>T: {preset.temperature ?? 0.7}</span>
+                        <span>·</span>
+                        <span>上下文: {preset.contextMessages ?? 16}</span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => void createConversation({ preset })}
+                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
+                      >
+                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                        立即开启对话
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          ) : (
+            /* Slash Snippets Tab */
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="relative">
+                  <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+                  <input
+                    type="text"
+                    value={search}
+                    onChange={(e) => setSearch(e.target.value)}
+                    placeholder="搜索斜杠指令..."
+                    className="h-8 w-64 rounded-lg border border-zinc-200 bg-white pr-3 pl-8 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={openNewSnippet}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white transition hover:bg-indigo-500"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  新建斜杠指令
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {filteredSnippets.map((snip) => (
+                  <div
+                    key={snip.id}
+                    className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+                  >
+                    <div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                            {snip.command}
+                          </span>
+                          <span className="text-sm font-medium">{snip.title}</span>
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingSnippet({ ...snip })
+                              setSnippetModalOpen(true)
+                            }}
+                            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                          >
+                            <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void deleteSnippet(snip.id)}
+                            className="rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                      <p className="mt-2 whitespace-pre-wrap rounded-lg bg-zinc-50 p-2.5 text-xs text-zinc-600 dark:bg-zinc-950/60 dark:text-zinc-400">
+                        {snip.content}
+                      </p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Preset Modal */}
+      {presetModalOpen && editingPreset && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+              <h3 className="text-sm font-semibold">编辑助手预设</h3>
+              <button
+                type="button"
+                onClick={() => setPresetModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="flex-1 space-y-4 overflow-y-auto p-5 text-sm">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-4">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">图标</label>
+                  <input
+                    type="text"
+                    value={editingPreset.icon}
+                    onChange={(e) => setEditingPreset({ ...editingPreset, icon: e.target.value })}
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-center text-base outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                  />
+                  <div className="mt-1 flex flex-wrap gap-1">
+                    {EMOJI_SUGGESTIONS.slice(0, 6).map((em) => (
+                      <button
+                        key={em}
+                        type="button"
+                        onClick={() => setEditingPreset({ ...editingPreset, icon: em })}
+                        className="rounded px-1 text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      >
+                        {em}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="sm:col-span-2">
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">名称 *</label>
+                  <input
+                    type="text"
+                    value={editingPreset.name}
+                    onChange={(e) => setEditingPreset({ ...editingPreset, name: e.target.value })}
+                    placeholder="例如：代码审查专家"
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                  />
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">分类</label>
+                  <input
+                    type="text"
+                    value={editingPreset.category}
+                    onChange={(e) =>
+                      setEditingPreset({ ...editingPreset, category: e.target.value })
+                    }
+                    placeholder="编程开发"
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                  />
+                </div>
+              </div>
+
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-500">简介</label>
+                <input
+                  type="text"
+                  value={editingPreset.description}
+                  onChange={(e) =>
+                    setEditingPreset({ ...editingPreset, description: e.target.value })
+                  }
+                  placeholder="一句话描述该助手的专长"
+                  className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between">
+                  <label className="text-xs font-medium text-zinc-500">System Prompt</label>
+                  <div className="flex flex-wrap gap-1">
+                    {PROMPT_VARIABLES.slice(0, 3).map((v) => (
+                      <button
+                        key={v.token}
+                        type="button"
+                        onClick={() => insertVariableIntoPreset(v.token)}
+                        className="rounded border border-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 hover:border-indigo-400 dark:border-zinc-700 dark:text-zinc-300"
+                      >
+                        {v.token}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <textarea
+                  ref={presetTextareaRef}
+                  rows={5}
+                  value={editingPreset.systemPrompt}
+                  onChange={(e) =>
+                    setEditingPreset({ ...editingPreset, systemPrompt: e.target.value })
+                  }
+                  placeholder="定义角色定位、输出规范、约束条件..."
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                />
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">
+                    默认服务商 (可选)
+                  </label>
+                  <select
+                    value={editingPreset.defaultProviderId || ''}
+                    onChange={(e) =>
+                      setEditingPreset({
+                        ...editingPreset,
+                        defaultProviderId: e.target.value || undefined,
+                        defaultModelId: undefined
+                      })
+                    }
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                  >
+                    <option value="">跟随全局默认</option>
+                    {providers
+                      .filter((p) => p.enabled)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">
+                    默认模型 (可选)
+                  </label>
+                  <select
+                    value={editingPreset.defaultModelId || ''}
+                    onChange={(e) =>
+                      setEditingPreset({
+                        ...editingPreset,
+                        defaultModelId: e.target.value || undefined
+                      })
+                    }
+                    disabled={!selectedProviderForModal}
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800"
+                  >
+                    <option value="">跟随服务商默认</option>
+                    {selectedProviderForModal?.models.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name || m.id}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">
+                    Temperature ({editingPreset.temperature ?? 0.7})
+                  </label>
+                  <input
+                    type="range"
+                    min={0}
+                    max={2}
+                    step={0.05}
+                    value={editingPreset.temperature ?? 0.7}
+                    onChange={(e) =>
+                      setEditingPreset({
+                        ...editingPreset,
+                        temperature: Number(e.target.value)
+                      })
+                    }
+                    className="w-full accent-indigo-600"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">上下文消息数</label>
+                  <input
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={editingPreset.contextMessages ?? 16}
+                    onChange={(e) =>
+                      setEditingPreset({
+                        ...editingPreset,
+                        contextMessages: Number(e.target.value) || 16
+                      })
+                    }
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">
+                    Max Tokens (可选)
+                  </label>
+                  <input
+                    type="number"
+                    min={1}
+                    value={editingPreset.maxTokens ?? ''}
+                    onChange={(e) =>
+                      setEditingPreset({
+                        ...editingPreset,
+                        maxTokens: e.target.value ? Number(e.target.value) : undefined
+                      })
+                    }
+                    placeholder="默认不限制"
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-5 pt-1">
+                <label className="inline-flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={editingPreset.enableThinking ?? true}
+                    onChange={(e) =>
+                      setEditingPreset({ ...editingPreset, enableThinking: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded accent-indigo-600"
+                  />
+                  默认开启深度思考
+                </label>
+                <label className="inline-flex items-center gap-2 text-xs">
+                  <input
+                    type="checkbox"
+                    checked={editingPreset.enableSearch ?? false}
+                    onChange={(e) =>
+                      setEditingPreset({ ...editingPreset, enableSearch: e.target.checked })
+                    }
+                    className="h-4 w-4 rounded accent-indigo-600"
+                  />
+                  默认开启联网搜索
+                </label>
+              </div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2 border-t border-zinc-200 px-5 py-3 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setPresetModalOpen(false)}
+                className="rounded-lg border border-zinc-200 px-3.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={!editingPreset.name.trim()}
+                onClick={() => void handleSavePreset()}
+                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                保存预设
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Snippet Modal */}
+      {snippetModalOpen && editingSnippet && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
+          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+              <h3 className="text-sm font-semibold">编辑斜杠指令</h3>
+              <button
+                type="button"
+                onClick={() => setSnippetModalOpen(false)}
+                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+            <div className="space-y-3 p-5">
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">触发命令</label>
+                  <input
+                    type="text"
+                    value={editingSnippet.command}
+                    onChange={(e) =>
+                      setEditingSnippet({ ...editingSnippet, command: e.target.value })
+                    }
+                    placeholder="/summary"
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium text-zinc-500">标题 *</label>
+                  <input
+                    type="text"
+                    value={editingSnippet.title}
+                    onChange={(e) =>
+                      setEditingSnippet({ ...editingSnippet, title: e.target.value })
+                    }
+                    placeholder="提炼核心要点"
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-zinc-500">模板正文</label>
+                <textarea
+                  rows={4}
+                  value={editingSnippet.content}
+                  onChange={(e) =>
+                    setEditingSnippet({ ...editingSnippet, content: e.target.value })
+                  }
+                  placeholder="输入插入到聊天框的指令文本..."
+                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                />
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 border-t border-zinc-200 px-5 py-3 dark:border-zinc-800">
+              <button
+                type="button"
+                onClick={() => setSnippetModalOpen(false)}
+                className="rounded-lg border border-zinc-200 px-3.5 py-1.5 text-xs font-medium dark:border-zinc-700"
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={!editingSnippet.title.trim()}
+                onClick={() => void handleSaveSnippet()}
+                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

@@ -1,0 +1,1112 @@
+import { useEffect, useMemo, useState } from 'react'
+import {
+  Check,
+  Cloud,
+  Copy,
+  Cpu,
+  Download,
+  Eye,
+  EyeOff,
+  Globe,
+  HardDriveDownload,
+  HardDriveUpload,
+  Loader2,
+  Plus,
+  RefreshCw,
+  Settings,
+  Sliders,
+  Smartphone,
+  Trash2,
+  Upload,
+  Wifi
+} from 'lucide-react'
+import type {
+  ModelCapabilities,
+  ModelInfo,
+  ProviderConfig,
+  ProviderProtocol,
+  WebDAVConfig,
+  WebSearchConfig
+} from '@shared/types'
+import { useAppStore } from '@/store/useAppStore'
+import { getBridge } from '@/lib/bridge'
+import { cn, formatTime, uid } from '@/lib/utils'
+
+type SettingsTab = 'providers' | 'search' | 'general' | 'backup'
+
+const CAPABILITY_LABELS: Array<{ key: keyof ModelCapabilities; label: string }> = [
+  { key: 'vision', label: '视觉' },
+  { key: 'reasoning', label: '深度思考' },
+  { key: 'tools', label: '工具调用' },
+  { key: 'embedding', label: 'Embedding' },
+  { key: 'imageGen', label: '生图' }
+]
+
+const PROTOCOLS: Array<{ value: ProviderProtocol; label: string }> = [
+  { value: 'openai', label: 'OpenAI Chat Completions' },
+  { value: 'openai-responses', label: 'OpenAI Responses' },
+  { value: 'anthropic', label: 'Anthropic Messages' },
+  { value: 'gemini', label: 'Google Gemini' },
+  { value: 'ollama', label: 'Ollama Native' }
+]
+
+export function SettingsView() {
+  const settings = useAppStore((s) => s.settings)
+  const providers = useAppStore((s) => s.providers)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+  const upsertProvider = useAppStore((s) => s.upsertProvider)
+  const deleteProvider = useAppStore((s) => s.deleteProvider)
+  const testProvider = useAppStore((s) => s.testProvider)
+  const fetchModels = useAppStore((s) => s.fetchModels)
+  const applySnapshot = useAppStore((s) => s.applySnapshot)
+
+  const [tab, setTab] = useState<SettingsTab>('providers')
+  const [selectedProviderId, setSelectedProviderId] = useState<string>(
+    () => providers[0]?.id ?? ''
+  )
+  const [showApiKey, setShowApiKey] = useState(false)
+  const [testing, setTesting] = useState(false)
+  const [testResult, setTestResult] = useState<{
+    ok: boolean
+    message: string
+    latencyMs?: number
+  } | null>(null)
+  const [fetchingModels, setFetchingModels] = useState(false)
+
+  // Add custom model inline form
+  const [newModelId, setNewModelId] = useState('')
+  const [newModelName, setNewModelName] = useState('')
+  const [newModelContext, setNewModelContext] = useState('')
+  const [newModelCaps, setNewModelCaps] = useState<ModelCapabilities>({ tools: true })
+
+  // Backup & Sync states
+  const [includeSecrets, setIncludeSecrets] = useState(true)
+  const [backupMsg, setBackupMsg] = useState<string | null>(null)
+  const [backupBusy, setBackupBusy] = useState(false)
+  const [pairingJson, setPairingJson] = useState<string | null>(null)
+  const [pairingCopied, setPairingCopied] = useState(false)
+  const [platformInfo, setPlatformInfo] = useState<{
+    platform: string
+    arch: string
+    version: string
+  } | null>(null)
+
+  const selectedProvider = useMemo(
+    () => providers.find((p) => p.id === selectedProviderId) ?? providers[0] ?? null,
+    [providers, selectedProviderId]
+  )
+
+  const webdavConfig: WebDAVConfig = settings.webdav ?? {
+    url: 'https://dav.jianguoyun.com/dav/',
+    username: '',
+    password: '',
+    remotePath: '/ChatPP/chatpp-backup.zip'
+  }
+
+  useEffect(() => {
+    getBridge()
+      .getPlatformInfo()
+      .then(setPlatformInfo)
+      .catch(() => undefined)
+  }, [])
+
+  const handleAddCustomProvider = async () => {
+    const custom: ProviderConfig = {
+      id: `custom-${uid().slice(0, 8)}`,
+      name: '自定义服务商',
+      protocol: 'openai',
+      baseUrl: 'https://api.openai.com/v1',
+      apiKey: '',
+      enabled: true,
+      models: [],
+      isBuiltin: false
+    }
+    await upsertProvider(custom)
+    setSelectedProviderId(custom.id)
+    setTestResult(null)
+  }
+
+  const handleProviderChange = (patch: Partial<ProviderConfig>) => {
+    if (!selectedProvider) return
+    void upsertProvider({ ...selectedProvider, ...patch })
+  }
+
+  const handleTestConnection = async () => {
+    if (!selectedProvider) return
+    setTesting(true)
+    setTestResult(null)
+    try {
+      const res = await testProvider(selectedProvider)
+      setTestResult(res)
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err)
+      })
+    } finally {
+      setTesting(false)
+    }
+  }
+
+  const handleFetchModels = async () => {
+    if (!selectedProvider) return
+    setFetchingModels(true)
+    setTestResult(null)
+    try {
+      const models = await fetchModels(selectedProvider)
+      setTestResult({ ok: true, message: `已拉取 ${models.length} 个可用模型` })
+    } catch (err) {
+      setTestResult({
+        ok: false,
+        message: err instanceof Error ? err.message : String(err)
+      })
+    } finally {
+      setFetchingModels(false)
+    }
+  }
+
+  const handleAddModel = async () => {
+    if (!selectedProvider || !newModelId.trim()) return
+    const id = newModelId.trim()
+    const nextModel: ModelInfo = {
+      id,
+      name: newModelName.trim() || id,
+      contextLength: newModelContext ? Number(newModelContext) : undefined,
+      capabilities: { ...newModelCaps }
+    }
+    const existing = selectedProvider.models.filter((m) => m.id !== id)
+    await upsertProvider({
+      ...selectedProvider,
+      models: [...existing, nextModel]
+    })
+    setNewModelId('')
+    setNewModelName('')
+    setNewModelContext('')
+    setNewModelCaps({ tools: true })
+  }
+
+  const handleRemoveModel = async (modelId: string) => {
+    if (!selectedProvider) return
+    await upsertProvider({
+      ...selectedProvider,
+      models: selectedProvider.models.filter((m) => m.id !== modelId)
+    })
+  }
+
+  const handleExportZip = async () => {
+    setBackupBusy(true)
+    setBackupMsg(null)
+    try {
+      const res = await getBridge().exportFullBackup(includeSecrets)
+      setBackupMsg(res.saved ? `备份已导出至: ${res.path ?? '本地文件'}` : '已取消导出')
+    } catch (err) {
+      setBackupMsg(`导出失败: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const handleImportZip = async () => {
+    setBackupBusy(true)
+    setBackupMsg(null)
+    try {
+      const snap = await getBridge().importFullBackup()
+      if (snap) {
+        applySnapshot(snap)
+        setBackupMsg('备份恢复成功，已同步全部配置与对话记录。')
+      } else {
+        setBackupMsg('已取消导入')
+      }
+    } catch (err) {
+      setBackupMsg(`恢复失败: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const handleWebDAVBackup = async () => {
+    setBackupBusy(true)
+    setBackupMsg(null)
+    try {
+      const res = await getBridge().backupWebDAV(webdavConfig)
+      await updateSettings({ webdav: { ...webdavConfig, lastBackupAt: Date.now() } })
+      setBackupMsg(`WebDAV 备份成功: ${res.path}`)
+    } catch (err) {
+      setBackupMsg(`WebDAV 备份失败: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const handleWebDAVRestore = async () => {
+    setBackupBusy(true)
+    setBackupMsg(null)
+    try {
+      const snap = await getBridge().restoreWebDAV(webdavConfig)
+      applySnapshot(snap)
+      setBackupMsg('已从 WebDAV 成功恢复全部数据。')
+    } catch (err) {
+      setBackupMsg(`WebDAV 恢复失败: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const handleGeneratePairing = async () => {
+    setBackupBusy(true)
+    try {
+      const json = await getBridge().exportMobilePairingJson(includeSecrets)
+      setPairingJson(json)
+    } catch (err) {
+      setBackupMsg(`生成配对配置失败: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setBackupBusy(false)
+    }
+  }
+
+  const handleCopyPairing = async () => {
+    if (!pairingJson) return
+    await navigator.clipboard.writeText(pairingJson)
+    setPairingCopied(true)
+    setTimeout(() => setPairingCopied(false), 1600)
+  }
+
+  const handleDownloadPairing = () => {
+    if (!pairingJson) return
+    const blob = new Blob([pairingJson], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `chatpp-mobile-pairing-${new Date().toISOString().slice(0, 10)}.json`
+    a.click()
+    URL.revokeObjectURL(url)
+  }
+
+  const defaultProvider = providers.find((p) => p.id === settings.defaultProviderId)
+
+  return (
+    <div className="flex h-full flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+      {/* Header & Tabs */}
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-6 py-3.5 dark:border-zinc-800 dark:bg-zinc-900/70">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900/10 text-zinc-700 dark:bg-zinc-100/10 dark:text-zinc-200">
+            <Settings className="h-4 w-4" />
+          </div>
+          <h1 className="text-base font-semibold">应用设置</h1>
+        </div>
+
+        <nav className="flex flex-wrap items-center gap-1 rounded-xl border border-zinc-200 bg-zinc-100 p-1 dark:border-zinc-800 dark:bg-zinc-800/80">
+          {[
+            { id: 'providers' as const, label: '模型服务商', icon: Cpu },
+            { id: 'search' as const, label: '联网搜索', icon: Globe },
+            { id: 'general' as const, label: '通用与快捷键', icon: Sliders },
+            { id: 'backup' as const, label: '备份与同步', icon: Cloud }
+          ].map((item) => {
+            const Icon = item.icon
+            const active = tab === item.id
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
+                  active
+                    ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
+                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                )}
+              >
+                <Icon className="h-3.5 w-3.5" />
+                {item.label}
+              </button>
+            )
+          })}
+        </nav>
+      </header>
+
+      {/* Body */}
+      <div className="flex-1 overflow-hidden">
+        {tab === 'providers' && (
+          <div className="flex h-full">
+            {/* Providers Sidebar */}
+            <aside className="flex w-64 shrink-0 flex-col border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/50">
+              <div className="flex items-center justify-between border-b border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
+                <span className="text-xs font-semibold text-zinc-500">服务商列表</span>
+                <button
+                  type="button"
+                  onClick={() => void handleAddCustomProvider()}
+                  className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                >
+                  <Plus className="h-3 w-3" />
+                  自定义
+                </button>
+              </div>
+              <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+                {providers.map((p) => {
+                  const active = selectedProvider?.id === p.id
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setSelectedProviderId(p.id)
+                        setTestResult(null)
+                      }}
+                      className={cn(
+                        'flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition',
+                        active
+                          ? 'bg-indigo-50 font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
+                          : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                      )}
+                    >
+                      <div className="min-w-0">
+                        <div className="truncate">{p.name}</div>
+                        <div className="text-[10px] font-normal text-zinc-400">
+                          {p.models.length} 个模型
+                        </div>
+                      </div>
+                      <span
+                        className={cn(
+                          'h-2 w-2 shrink-0 rounded-full',
+                          p.enabled ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'
+                        )}
+                      />
+                    </button>
+                  )
+                })}
+              </div>
+
+              {/* Global Default Model Picker */}
+              <div className="space-y-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
+                <div className="text-[11px] font-semibold text-zinc-500">全局默认模型</div>
+                <select
+                  value={settings.defaultProviderId || ''}
+                  onChange={(e) => {
+                    const pid = e.target.value
+                    const p = providers.find((item) => item.id === pid)
+                    void updateSettings({
+                      defaultProviderId: pid,
+                      defaultModelId: p?.models[0]?.id ?? ''
+                    })
+                  }}
+                  className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                >
+                  {providers
+                    .filter((p) => p.enabled)
+                    .map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name}
+                      </option>
+                    ))}
+                </select>
+                <select
+                  value={settings.defaultModelId || ''}
+                  onChange={(e) => void updateSettings({ defaultModelId: e.target.value })}
+                  className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                >
+                  {(defaultProvider?.models ?? []).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.name || m.id}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </aside>
+
+            {/* Provider Editor */}
+            <div className="flex-1 overflow-y-auto p-6">
+              {selectedProvider && (
+                <div className="mx-auto max-w-3xl space-y-6">
+                  <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4 dark:border-zinc-800">
+                      <div className="flex items-center gap-2.5">
+                        <input
+                          type="text"
+                          value={selectedProvider.name}
+                          onChange={(e) => handleProviderChange({ name: e.target.value })}
+                          className="rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold outline-none hover:border-zinc-200 focus:border-indigo-500 dark:hover:border-zinc-700"
+                        />
+                        {selectedProvider.isBuiltin && (
+                          <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800">
+                            内置
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-3">
+                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                          <input
+                            type="checkbox"
+                            checked={selectedProvider.enabled}
+                            onChange={(e) => handleProviderChange({ enabled: e.target.checked })}
+                            className="h-4 w-4 rounded accent-indigo-600"
+                          />
+                          启用服务商
+                        </label>
+                        {!selectedProvider.isBuiltin && (
+                          <button
+                            type="button"
+                            onClick={() => void deleteProvider(selectedProvider.id)}
+                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                            title="删除自定义服务商"
+                          >
+                            <Trash2 className="h-4 w-4" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-zinc-500">
+                          接口协议
+                        </label>
+                        <select
+                          value={selectedProvider.protocol}
+                          onChange={(e) =>
+                            handleProviderChange({
+                              protocol: e.target.value as ProviderProtocol
+                            })
+                          }
+                          className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        >
+                          {PROTOCOLS.map((p) => (
+                            <option key={p.value} value={p.value}>
+                              {p.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+
+                      <div>
+                        <label className="mb-1 block text-xs font-medium text-zinc-500">
+                          API Base URL
+                        </label>
+                        <input
+                          type="url"
+                          value={selectedProvider.baseUrl}
+                          onChange={(e) => handleProviderChange({ baseUrl: e.target.value })}
+                          placeholder="https://api.openai.com/v1"
+                          className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="mb-1 block text-xs font-medium text-zinc-500">
+                          API Key
+                        </label>
+                        <div className="relative">
+                          <input
+                            type={showApiKey ? 'text' : 'password'}
+                            value={selectedProvider.apiKey}
+                            onChange={(e) => handleProviderChange({ apiKey: e.target.value })}
+                            placeholder="sk-..."
+                            className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 pr-10 pl-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => setShowApiKey((v) => !v)}
+                            className="absolute top-1/2 right-2.5 -translate-y-1/2 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+                          >
+                            {showApiKey ? (
+                              <EyeOff className="h-4 w-4" />
+                            ) : (
+                              <Eye className="h-4 w-4" />
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="mt-4 flex flex-wrap items-center gap-2.5">
+                      <button
+                        type="button"
+                        disabled={testing}
+                        onClick={() => void handleTestConnection()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                      >
+                        {testing ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Wifi className="h-3.5 w-3.5" />
+                        )}
+                        测试连接
+                      </button>
+
+                      <button
+                        type="button"
+                        disabled={fetchingModels}
+                        onClick={() => void handleFetchModels()}
+                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                      >
+                        {fetchingModels ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        拉取模型列表
+                      </button>
+
+                      {testResult && (
+                        <span
+                          className={cn(
+                            'text-xs font-medium',
+                            testResult.ok
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          )}
+                        >
+                          {testResult.message}
+                          {testResult.latencyMs !== undefined ? ` (${testResult.latencyMs} ms)` : ''}
+                        </span>
+                      )}
+                    </div>
+                  </section>
+
+                  {/* Models Management */}
+                  <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                    <h3 className="mb-3 text-sm font-semibold">
+                      模型列表 ({selectedProvider.models.length})
+                    </h3>
+
+                    {/* Add Model Form */}
+                    <div className="mb-4 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/50">
+                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                        <input
+                          type="text"
+                          value={newModelId}
+                          onChange={(e) => setNewModelId(e.target.value)}
+                          placeholder="模型 ID (如 gpt-4.1)"
+                          className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                        />
+                        <input
+                          type="text"
+                          value={newModelName}
+                          onChange={(e) => setNewModelName(e.target.value)}
+                          placeholder="显示名称 (可选)"
+                          className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                        />
+                        <input
+                          type="number"
+                          value={newModelContext}
+                          onChange={(e) => setNewModelContext(e.target.value)}
+                          placeholder="上下文长度 (如 128000)"
+                          className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                        />
+                      </div>
+
+                      <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-3">
+                          {CAPABILITY_LABELS.map((cap) => (
+                            <label
+                              key={cap.key}
+                              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={Boolean(newModelCaps[cap.key])}
+                                onChange={(e) =>
+                                  setNewModelCaps((prev) => ({
+                                    ...prev,
+                                    [cap.key]: e.target.checked
+                                  }))
+                                }
+                                className="h-3.5 w-3.5 rounded accent-indigo-600"
+                              />
+                              {cap.label}
+                            </label>
+                          ))}
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={!newModelId.trim()}
+                          onClick={() => void handleAddModel()}
+                          className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                          添加模型
+                        </button>
+                      </div>
+                    </div>
+
+                    {selectedProvider.models.length === 0 ? (
+                      <div className="py-6 text-center text-xs text-zinc-400">
+                        暂无模型，可点击「拉取模型列表」或手动添加。
+                      </div>
+                    ) : (
+                      <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
+                        {selectedProvider.models.map((m) => (
+                          <div
+                            key={m.id}
+                            className="flex items-center justify-between gap-3 py-2.5 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="font-medium text-zinc-900 dark:text-zinc-100">
+                                  {m.name || m.id}
+                                </span>
+                                <span className="font-mono text-[11px] text-zinc-400">{m.id}</span>
+                                {m.contextLength && (
+                                  <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800">
+                                    {Math.round(m.contextLength / 1000)}K
+                                  </span>
+                                )}
+                              </div>
+                              <div className="mt-1 flex flex-wrap gap-1">
+                                {CAPABILITY_LABELS.filter((c) => m.capabilities?.[c.key]).map(
+                                  (c) => (
+                                    <span
+                                      key={c.key}
+                                      className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
+                                    >
+                                      {c.label}
+                                    </span>
+                                  )
+                                )}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => void handleRemoveModel(m.id)}
+                              className="rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                              title="移除模型"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </section>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'search' && (
+          <div className="h-full overflow-y-auto p-6">
+            <div className="mx-auto max-w-2xl rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+              <h2 className="text-sm font-semibold">联网搜索引擎配置</h2>
+              <p className="mt-1 text-xs text-zinc-500">
+                在对话中开启联网检索时，使用以下搜索引擎获取实时网页摘要与正文引用。
+              </p>
+
+              <div className="mt-5 space-y-4 text-xs">
+                <div>
+                  <label className="mb-1.5 block font-medium text-zinc-500">搜索引擎提供商</label>
+                  <select
+                    value={settings.webSearch.provider}
+                    onChange={(e) =>
+                      void updateSettings({
+                        webSearch: {
+                          ...settings.webSearch,
+                          provider: e.target.value as WebSearchConfig['provider']
+                        }
+                      })
+                    }
+                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                  >
+                    <option value="duckduckgo">DuckDuckGo (免 Key)</option>
+                    <option value="bing">Bing 网页搜索 (免 Key)</option>
+                    <option value="tavily">Tavily AI Search (需要 API Key)</option>
+                    <option value="searxng">SearXNG (自建实例)</option>
+                  </select>
+                </div>
+
+                {settings.webSearch.provider === 'tavily' && (
+                  <div>
+                    <label className="mb-1.5 block font-medium text-zinc-500">
+                      Tavily API Key
+                    </label>
+                    <input
+                      type="password"
+                      value={settings.webSearch.tavilyApiKey || ''}
+                      onChange={(e) =>
+                        void updateSettings({
+                          webSearch: { ...settings.webSearch, tavilyApiKey: e.target.value }
+                        })
+                      }
+                      placeholder="tvly-..."
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                    />
+                  </div>
+                )}
+
+                {settings.webSearch.provider === 'searxng' && (
+                  <div>
+                    <label className="mb-1.5 block font-medium text-zinc-500">
+                      SearXNG 实例地址
+                    </label>
+                    <input
+                      type="url"
+                      value={settings.webSearch.searxngUrl || ''}
+                      onChange={(e) =>
+                        void updateSettings({
+                          webSearch: { ...settings.webSearch, searxngUrl: e.target.value }
+                        })
+                      }
+                      placeholder="https://searx.example.com"
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className="mb-1.5 block font-medium text-zinc-500">
+                    最大返回结果数 ({settings.webSearch.maxResults})
+                  </label>
+                  <input
+                    type="range"
+                    min={1}
+                    max={15}
+                    value={settings.webSearch.maxResults}
+                    onChange={(e) =>
+                      void updateSettings({
+                        webSearch: {
+                          ...settings.webSearch,
+                          maxResults: Number(e.target.value)
+                        }
+                      })
+                    }
+                    className="w-full accent-indigo-600"
+                  />
+                </div>
+
+                <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+                  <div>
+                    <div className="font-medium">抓取网页正文内容</div>
+                    <div className="text-[11px] text-zinc-500">
+                      开启后将进一步解析命中页面的正文，提高回答准确度
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={settings.webSearch.fetchPageContent}
+                    onChange={(e) =>
+                      void updateSettings({
+                        webSearch: {
+                          ...settings.webSearch,
+                          fetchPageContent: e.target.checked
+                        }
+                      })
+                    }
+                    className="h-4 w-4 rounded accent-indigo-600"
+                  />
+                </label>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'general' && (
+          <div className="h-full overflow-y-auto p-6">
+            <div className="mx-auto max-w-2xl space-y-5">
+              <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                <h2 className="text-sm font-semibold">外观与交互偏好</h2>
+                <div className="mt-4 space-y-4 text-xs">
+                  <div className="grid grid-cols-2 gap-4">
+                    <div>
+                      <label className="mb-1.5 block font-medium text-zinc-500">界面主题</label>
+                      <select
+                        value={settings.theme}
+                        onChange={(e) =>
+                          void updateSettings({
+                            theme: e.target.value as 'light' | 'dark' | 'system'
+                          })
+                        }
+                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                      >
+                        <option value="system">跟随系统</option>
+                        <option value="light">浅色模式</option>
+                        <option value="dark">深色模式</option>
+                      </select>
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block font-medium text-zinc-500">字体大小</label>
+                      <select
+                        value={settings.fontSize}
+                        onChange={(e) =>
+                          void updateSettings({
+                            fontSize: e.target.value as 'sm' | 'md' | 'lg'
+                          })
+                        }
+                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                      >
+                        <option value="sm">紧凑 (Small)</option>
+                        <option value="md">标准 (Medium)</option>
+                        <option value="lg">舒适 (Large)</option>
+                      </select>
+                    </div>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+                    <div>
+                      <div className="font-medium">Enter 键直接发送消息</div>
+                      <div className="text-[11px] text-zinc-500">
+                        关闭后需使用 Ctrl/Cmd + Enter 发送，Enter 用于换行
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.sendWithEnter}
+                      onChange={(e) => void updateSettings({ sendWithEnter: e.target.checked })}
+                      className="h-4 w-4 rounded accent-indigo-600"
+                    />
+                  </label>
+
+                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+                    <div>
+                      <div className="font-medium">关闭窗口时最小化到系统托盘</div>
+                      <div className="text-[11px] text-zinc-500">
+                        保持后台连接与全局快捷键随时唤醒
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={settings.minimizeToTray}
+                      onChange={(e) => void updateSettings({ minimizeToTray: e.target.checked })}
+                      className="h-4 w-4 rounded accent-indigo-600"
+                    />
+                  </label>
+
+                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1.5 block font-medium text-zinc-500">
+                        全局唤起快捷键
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.globalShortcut}
+                        onChange={(e) => void updateSettings({ globalShortcut: e.target.value })}
+                        placeholder="Alt+Space"
+                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1.5 block font-medium text-zinc-500">
+                        HTTP/SOCKS 代理地址 (可选)
+                      </label>
+                      <input
+                        type="text"
+                        value={settings.proxyUrl || ''}
+                        onChange={(e) => void updateSettings({ proxyUrl: e.target.value })}
+                        placeholder="http://127.0.0.1:7890"
+                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                      />
+                    </div>
+                  </div>
+                </div>
+              </section>
+
+              {platformInfo && (
+                <div className="rounded-xl border border-zinc-200 bg-white px-4 py-3 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
+                  运行环境：{platformInfo.platform} ({platformInfo.arch}) · Electron/App v
+                  {platformInfo.version}
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
+        {tab === 'backup' && (
+          <div className="h-full overflow-y-auto p-6">
+            <div className="mx-auto max-w-3xl space-y-5">
+              {backupMsg && (
+                <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+                  {backupMsg}
+                </div>
+              )}
+
+              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-3 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
+                <input
+                  type="checkbox"
+                  checked={includeSecrets}
+                  onChange={(e) => setIncludeSecrets(e.target.checked)}
+                  className="h-4 w-4 rounded accent-indigo-600"
+                />
+                备份与配对导出中包含 API Key 及凭据（请妥善保管导出文件）
+              </label>
+
+              {/* Local ZIP Backup */}
+              <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                <h2 className="text-sm font-semibold">本地 ZIP 全量备份与恢复</h2>
+                <p className="mt-1 text-xs text-zinc-500">
+                  将设置、服务商、预设、对话记录、知识库与 MCP 配置打包为 ZIP 归档。
+                </p>
+                <div className="mt-4 flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    disabled={backupBusy}
+                    onClick={() => void handleExportZip()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                  >
+                    <HardDriveDownload className="h-3.5 w-3.5" />
+                    导出 ZIP 备份
+                  </button>
+                  <button
+                    type="button"
+                    disabled={backupBusy}
+                    onClick={() => void handleImportZip()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <HardDriveUpload className="h-3.5 w-3.5" />
+                    从 ZIP 恢复
+                  </button>
+                </div>
+              </section>
+
+              {/* WebDAV / 坚果云 */}
+              <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h2 className="text-sm font-semibold">WebDAV 云同步 (支持坚果云)</h2>
+                    <p className="mt-0.5 text-xs text-zinc-500">
+                      坚果云默认服务器地址为 https://dav.jianguoyun.com/dav/，密码请使用应用专用密码。
+                    </p>
+                  </div>
+                  {webdavConfig.lastBackupAt && (
+                    <span className="text-[11px] text-zinc-400">
+                      上次备份: {formatTime(webdavConfig.lastBackupAt)}
+                    </span>
+                  )}
+                </div>
+
+                <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                  <div>
+                    <label className="mb-1 block font-medium text-zinc-500">WebDAV 地址</label>
+                    <input
+                      type="url"
+                      value={webdavConfig.url}
+                      onChange={(e) =>
+                        void updateSettings({
+                          webdav: { ...webdavConfig, url: e.target.value }
+                        })
+                      }
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-zinc-500">远端路径</label>
+                    <input
+                      type="text"
+                      value={webdavConfig.remotePath}
+                      onChange={(e) =>
+                        void updateSettings({
+                          webdav: { ...webdavConfig, remotePath: e.target.value }
+                        })
+                      }
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-zinc-500">账号 / 邮箱</label>
+                    <input
+                      type="text"
+                      value={webdavConfig.username}
+                      onChange={(e) =>
+                        void updateSettings({
+                          webdav: { ...webdavConfig, username: e.target.value }
+                        })
+                      }
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block font-medium text-zinc-500">应用密码</label>
+                    <input
+                      type="password"
+                      value={webdavConfig.password}
+                      onChange={(e) =>
+                        void updateSettings({
+                          webdav: { ...webdavConfig, password: e.target.value }
+                        })
+                      }
+                      className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                    />
+                  </div>
+                </div>
+
+                <div className="mt-4 flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    disabled={backupBusy || !webdavConfig.url || !webdavConfig.username}
+                    onClick={() => void handleWebDAVBackup()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    上传备份到 WebDAV
+                  </button>
+                  <button
+                    type="button"
+                    disabled={backupBusy || !webdavConfig.url || !webdavConfig.username}
+                    onClick={() => void handleWebDAVRestore()}
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    从 WebDAV 恢复
+                  </button>
+                </div>
+              </section>
+
+              {/* Mobile Pairing JSON */}
+              <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="flex items-center gap-2">
+                  <Smartphone className="h-4 w-4 text-indigo-500" />
+                  <h2 className="text-sm font-semibold">移动端配对配置导出 (Mobile Pairing JSON)</h2>
+                </div>
+                <p className="mt-1 text-xs text-zinc-500">
+                  生成包含服务商接口与预设配置的 JSON 文件，方便快速同步到移动端客户端。
+                </p>
+
+                <div className="mt-4 flex flex-wrap gap-2.5">
+                  <button
+                    type="button"
+                    disabled={backupBusy}
+                    onClick={() => void handleGeneratePairing()}
+                    className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                  >
+                    生成配对 JSON
+                  </button>
+                  {pairingJson && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => void handleCopyPairing()}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-3 py-2 text-xs font-medium dark:border-zinc-700"
+                      >
+                        {pairingCopied ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-500" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                        {pairingCopied ? '已复制' : '复制 JSON'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleDownloadPairing}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-3 py-2 text-xs font-medium dark:border-zinc-700"
+                      >
+                        <Download className="h-3.5 w-3.5" />
+                        下载 .json
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {pairingJson && (
+                  <pre className="mt-3 max-h-48 overflow-auto rounded-xl border border-zinc-200 bg-zinc-50 p-3 font-mono text-[11px] dark:border-zinc-800 dark:bg-zinc-950">
+                    {pairingJson}
+                  </pre>
+                )}
+              </section>
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  )
+}
