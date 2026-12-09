@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
   ArrowUp,
   AtSign,
   BookOpen,
@@ -62,8 +63,12 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false)
   const [activeMenuIndex, setActiveMenuIndex] = useState(0)
   const [presetNotice, setPresetNotice] = useState<string | null>(null)
+  const [composerError, setComposerError] = useState<string | null>(null)
   const [parsingFiles, setParsingFiles] = useState(false)
 
+  const draftsRef = useRef<Map<string, string>>(new Map())
+  const prevConvIdRef = useRef<string>(conversation.id)
+  const noticeTimerRef = useRef<number | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const kbPopoverRef = useRef<HTMLDivElement>(null)
   const mcpPopoverRef = useRef<HTMLDivElement>(null)
@@ -72,6 +77,21 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const convSettings = conversation.settings
   const selectedKbIds = convSettings.kbIds ?? []
   const selectedMcpIds = convSettings.mcpServerIds ?? []
+
+  useEffect(() => {
+    const prevId = prevConvIdRef.current
+    if (prevId !== conversation.id) {
+      draftsRef.current.set(prevId, text)
+      prevConvIdRef.current = conversation.id
+      setText(draftsRef.current.get(conversation.id) ?? '')
+      setAttachments([])
+      setComposerError(null)
+    }
+  }, [conversation.id])
+
+  useEffect(() => {
+    draftsRef.current.set(conversation.id, text)
+  }, [conversation.id, text])
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -83,7 +103,10 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       }
     }
     document.addEventListener('mousedown', onDocClick)
-    return () => document.removeEventListener('mousedown', onDocClick)
+    return () => {
+      document.removeEventListener('mousedown', onDocClick)
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    }
   }, [])
 
   // Auto-resize textarea
@@ -94,7 +117,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`
   }, [text])
 
-  // Slash command detection: triggered when input starts with '/' and has no newline before cursor
+  // Slash command detection: triggered when input starts with '/' and has no newline/space before cursor
   const slashQuery = useMemo(() => {
     if (!text.startsWith('/')) return null
     const firstSpace = text.search(/[\s\n]/)
@@ -141,46 +164,66 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   }
 
   const applyPreset = async (preset: AssistantPreset) => {
-    setText((prev) => prev.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : '')).trimStart())
-    await updateConversationSettings(conversation.id, {
-      presetId: preset.id,
-      systemPrompt: preset.systemPrompt,
-      temperature: preset.temperature ?? convSettings.temperature,
-      maxTokens: preset.maxTokens ?? convSettings.maxTokens,
-      contextMessages: preset.contextMessages ?? convSettings.contextMessages,
-      enableSearch: preset.enableSearch ?? convSettings.enableSearch,
-      enableThinking: preset.enableThinking ?? convSettings.enableThinking
-    })
-    if (preset.defaultProviderId && preset.defaultModelId) {
-      await setConversationModel(conversation.id, preset.defaultProviderId, preset.defaultModelId)
+    setComposerError(null)
+    try {
+      setText((prev) =>
+        prev.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : '')).trimStart()
+      )
+      await updateConversationSettings(conversation.id, {
+        presetId: preset.id,
+        systemPrompt: preset.systemPrompt,
+        temperature: preset.temperature ?? convSettings.temperature,
+        maxTokens: preset.maxTokens ?? convSettings.maxTokens,
+        contextMessages: preset.contextMessages ?? convSettings.contextMessages,
+        enableSearch: preset.enableSearch ?? convSettings.enableSearch,
+        enableThinking: preset.enableThinking ?? convSettings.enableThinking
+      })
+      if (preset.defaultProviderId && preset.defaultModelId) {
+        await setConversationModel(conversation.id, preset.defaultProviderId, preset.defaultModelId)
+      }
+      setPresetNotice(`已应用预设：${preset.icon} ${preset.name}`)
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+      noticeTimerRef.current = window.setTimeout(() => setPresetNotice(null), 2200)
+      textareaRef.current?.focus()
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : String(err))
     }
-    setPresetNotice(`已应用预设：${preset.icon} ${preset.name}`)
-    setTimeout(() => setPresetNotice(null), 2200)
-    textareaRef.current?.focus()
   }
 
   const parseFiles = async (files: FileList | File[]) => {
     const arr = Array.from(files)
     if (arr.length === 0) return
     setParsingFiles(true)
+    setComposerError(null)
     try {
+      const bridge = getBridge()
       const parsed: Attachment[] = []
+      const errors: string[] = []
       for (const file of arr) {
-        const fileWithPath = file as File & { path?: string }
-        if (fileWithPath.path) {
-          const att = await getBridge().parseDroppedFile(fileWithPath.path)
-          parsed.push(att)
-        } else {
-          const base64 = await fileToBase64(file)
-          const att = await getBridge().parsePastedFile(
-            file.name || 'attachment',
-            file.type || 'application/octet-stream',
-            base64
-          )
-          parsed.push(att)
+        try {
+          const nativePath = bridge.getPathForFile(file)
+          if (nativePath) {
+            const att = await bridge.parseDroppedFile(nativePath)
+            parsed.push(att)
+          } else {
+            const base64 = await fileToBase64(file)
+            const att = await bridge.parsePastedFile(
+              file.name || 'attachment',
+              file.type || 'application/octet-stream',
+              base64
+            )
+            parsed.push(att)
+          }
+        } catch (err) {
+          errors.push(`${file.name || '附件'}: ${err instanceof Error ? err.message : String(err)}`)
         }
       }
-      setAttachments((prev) => [...prev, ...parsed])
+      if (parsed.length > 0) {
+        setAttachments((prev) => [...prev, ...parsed])
+      }
+      if (errors.length > 0) {
+        setComposerError(errors.join('；'))
+      }
     } finally {
       setParsingFiles(false)
     }
@@ -188,11 +231,14 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
   const handlePickAttachments = async () => {
     setParsingFiles(true)
+    setComposerError(null)
     try {
       const picked = await getBridge().pickAndParseAttachments()
       if (picked && picked.length > 0) {
         setAttachments((prev) => [...prev, ...picked])
       }
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : String(err))
     } finally {
       setParsingFiles(false)
     }
@@ -216,10 +262,11 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   }
 
   const handleSend = async () => {
-    if (isStreaming) return
+    if (isStreaming || parsingFiles) return
     const trimmed = text.trim()
     if (!trimmed && attachments.length === 0) return
 
+    setComposerError(null)
     const finalContent = quotedText
       ? `${quotedText
           .split('\n')
@@ -228,13 +275,20 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       : trimmed
 
     const currentAttachments = [...attachments]
-    setText('')
-    setAttachments([])
-    setQuotedText(null)
-    await sendMessage(conversation.id, finalContent, currentAttachments)
+    try {
+      await sendMessage(conversation.id, finalContent, currentAttachments)
+      setText('')
+      draftsRef.current.set(conversation.id, '')
+      setAttachments([])
+      setQuotedText(null)
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.nativeEvent.isComposing) return
+
     if (showSlashMenu) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
@@ -253,6 +307,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
         return
       }
       if (e.key === 'Escape') {
+        e.preventDefault()
         setText('')
         return
       }
@@ -275,15 +330,20 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
         if (target) void applyPreset(target)
         return
       }
+      if (e.key === 'Escape') {
+        e.preventDefault()
+        setText((prev) => prev.replace(/(?:^|\s)@[^\s@]*$/, ''))
+        return
+      }
     }
 
     if (e.key === 'Enter') {
       if (settings.sendWithEnter) {
-        if (!e.shiftKey && !e.nativeEvent.isComposing) {
+        if (!e.shiftKey) {
           e.preventDefault()
           void handleSend()
         }
-      } else if ((e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+      } else if (e.ctrlKey || e.metaKey) {
         e.preventDefault()
         void handleSend()
       }
@@ -385,6 +445,23 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
         </div>
       )}
 
+      {composerError && (
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50/90 dark:bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="h-4 w-4 flex-shrink-0" />
+            <span className="break-words">{composerError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setComposerError(null)}
+            className="rounded p-0.5 hover:bg-red-100 dark:hover:bg-red-500/20"
+            title="关闭提示"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       <div
         className={cn(
           'relative rounded-2xl border bg-white dark:bg-[#181b25] shadow-sm transition-all',
@@ -478,7 +555,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               onClick={() => void handlePickAttachments()}
               disabled={parsingFiles}
               title="上传文件或图片"
-              className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200 transition-colors"
+              className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200 transition-colors"
             >
               <Paperclip className="h-4 w-4" />
             </button>

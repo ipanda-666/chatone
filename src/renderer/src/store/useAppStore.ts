@@ -34,6 +34,7 @@ interface StreamingTarget {
   kind: 'chat'
   conversationId: string
   messageId: string
+  variantIndex: number
   startedAt: number
 }
 
@@ -49,22 +50,43 @@ type ActiveStreamTarget = StreamingTarget | CompareStreamTarget
 const streamTargets = new Map<string, ActiveStreamTarget>()
 let streamUnsubscribe: (() => void) | null = null
 let approvalUnsubscribe: (() => void) | null = null
+let mcpStatusUnsubscribe: (() => void) | null = null
+let bootstrapPromise: Promise<void> | null = null
+let saveConvQueue: Promise<unknown> = Promise.resolve()
+
+function enqueueSaveConversations(conversations: Conversation[]): Promise<void> {
+  const snapshot = conversations
+  saveConvQueue = saveConvQueue
+    .catch(() => {})
+    .then(() => getBridge().saveConversations(snapshot))
+  return saveConvQueue as Promise<void>
+}
 
 function getActiveModel(
   providers: ProviderConfig[],
   settings: AppSettings,
-  conv?: Conversation
+  conv?: Conversation,
+  explicitOverride?: { providerId?: string; modelId?: string }
 ): { provider?: ProviderConfig; modelId: string } {
-  const pid = conv?.providerId || settings.defaultProviderId
-  const mid = conv?.modelId || settings.defaultModelId
-  let provider = providers.find((p) => p.id === pid && p.enabled)
-  if (!provider) {
-    provider = providers.find((p) => p.enabled && p.models.length > 0) ?? providers[0]
+  const pid = explicitOverride?.providerId ?? conv?.providerId ?? settings.defaultProviderId
+  const mid = explicitOverride?.modelId ?? conv?.modelId ?? settings.defaultModelId
+
+  let provider = pid ? providers.find((p) => p.id === pid && p.enabled) : undefined
+  if (!provider && !explicitOverride?.providerId && !conv?.providerId) {
+    provider =
+      providers.find((p) => p.id === settings.defaultProviderId && p.enabled) ??
+      providers.find((p) => p.enabled && p.models.length > 0) ??
+      providers.find((p) => p.enabled)
   }
+
+  if (!provider) {
+    return { provider: undefined, modelId: mid || '' }
+  }
+
   const modelId =
-    mid && provider?.models.some((m) => m.id === mid)
+    mid && provider.models.some((m) => m.id === mid)
       ? mid
-      : provider?.models[0]?.id || mid || 'gpt-4o-mini'
+      : provider.models[0]?.id || mid || ''
   return { provider, modelId }
 }
 
@@ -145,7 +167,12 @@ export interface AppStore {
     targets: Array<{ providerId: string; modelId: string; label: string }>
   ) => Promise<void>
   stopCompareSession: (sessionId: string) => Promise<void>
-  continueCompareInChat: (prompt: string, providerId: string, modelId: string, answer: string) => Promise<void>
+  continueCompareInChat: (
+    prompt: string,
+    providerId: string,
+    modelId: string,
+    answer: string
+  ) => Promise<void>
 
   createKnowledgeBase: (input: {
     name: string
@@ -169,7 +196,9 @@ export interface AppStore {
   refreshMCPStatuses: () => Promise<void>
 
   resolveApproval: (approvalId: string, approved: boolean) => Promise<void>
-  applySnapshot: (snapshot: AppStateSnapshot) => void
+  importBackup: () => Promise<AppStateSnapshot | null>
+  restoreWebDAV: (config: NonNullable<AppSettings['webdav']>) => Promise<AppStateSnapshot>
+  applySnapshot: (snapshot: AppStateSnapshot) => Promise<void>
 }
 
 export const useAppStore = create<AppStore>((set, get) => ({
@@ -195,72 +224,56 @@ export const useAppStore = create<AppStore>((set, get) => ({
   compareSessions: [],
 
   bootstrap: async () => {
-    const bridge = getBridge()
-    const snap = await bridge.getBootstrap()
-    let conversations = snap.conversations ?? []
-    if (conversations.length === 0) {
-      const def = getActiveModel(snap.providers, snap.settings)
-      const initialConv: Conversation = {
-        id: uid(),
-        title: '新对话',
-        providerId: def.provider?.id,
-        modelId: def.modelId,
-        settings: {
-          temperature: 0.7,
-          contextMessages: 16,
-          enableThinking: true,
-          enableSearch: false,
-          kbIds: [],
-          mcpServerIds: []
-        },
-        messages: [],
-        createdAt: Date.now(),
-        updatedAt: Date.now()
+    if (get().initialized) return
+    if (bootstrapPromise) return bootstrapPromise
+
+    bootstrapPromise = (async () => {
+      const bridge = getBridge()
+      const snap = await bridge.getBootstrap()
+      let conversations = snap.conversations ?? []
+      if (conversations.length === 0) {
+        const def = getActiveModel(snap.providers, snap.settings)
+        const initialConv: Conversation = {
+          id: uid(),
+          title: '新对话',
+          providerId: def.provider?.id,
+          modelId: def.modelId,
+          settings: {
+            temperature: 0.7,
+            contextMessages: 16,
+            enableThinking: true,
+            enableSearch: false,
+            kbIds: [],
+            mcpServerIds: []
+          },
+          messages: [],
+          createdAt: Date.now(),
+          updatedAt: Date.now()
+        }
+        conversations = [initialConv]
+        await enqueueSaveConversations(conversations)
       }
-      conversations = [initialConv]
-      await bridge.saveConversations(conversations)
-    }
 
-    const statuses = await bridge.getMCPStatuses().catch(() => [])
-    const statusMap: Record<string, MCPServerStatus> = {}
-    for (const s of statuses) statusMap[s.id] = s
+      const statuses = await bridge.getMCPStatuses().catch(() => [])
+      const statusMap: Record<string, MCPServerStatus> = {}
+      for (const s of statuses) statusMap[s.id] = s
 
-    if (streamUnsubscribe) streamUnsubscribe()
-    streamUnsubscribe = bridge.onChatStreamEvent((ev: ChatStreamEvent) => {
-      const target = streamTargets.get(ev.requestId)
-      if (!target) return
+      if (streamUnsubscribe) streamUnsubscribe()
+      streamUnsubscribe = bridge.onChatStreamEvent((ev: ChatStreamEvent) => {
+        const target = streamTargets.get(ev.requestId)
+        if (!target) return
 
-      if (target.kind === 'chat') {
-        const { conversationId, messageId } = target
-        set((state) => {
-          const convs = state.conversations.map((c) => {
-            if (c.id !== conversationId) return c
-            const msgs = c.messages.map((m) => {
-              if (m.id !== messageId) return m
-              const updated = { ...m }
-              if (ev.type === 'delta') {
-                updated.content = (updated.content || '') + ev.text
-              } else if (ev.type === 'reasoning') {
-                updated.reasoning = (updated.reasoning || '') + ev.text
-              } else if (ev.type === 'tool-call') {
-                const list = [...(updated.toolCalls ?? [])]
-                const idx = list.findIndex((t) => t.id === ev.toolCall.id)
-                if (idx >= 0) list[idx] = ev.toolCall
-                else list.push(ev.toolCall)
-                updated.toolCalls = list
-              } else if (ev.type === 'citations') {
-                if (ev.searchCitations) updated.searchCitations = ev.searchCitations
-                if (ev.kbCitations) updated.kbCitations = ev.kbCitations
-              } else if (ev.type === 'done') {
-                updated.reasoningDurationMs = ev.reasoningDurationMs
-              } else if (ev.type === 'error') {
-                updated.error = ev.error
-              }
-              if (updated.variants && updated.variants.length > 0) {
-                const activeIdx = updated.activeVariantIndex ?? updated.variants.length - 1
-                const nextVariants = [...updated.variants]
-                nextVariants[activeIdx] = {
-                  content: updated.content,
+        if (target.kind === 'chat') {
+          const { conversationId, messageId, variantIndex } = target
+          set((state) => {
+            const convs = state.conversations.map((c) => {
+              if (c.id !== conversationId) return c
+              const msgs = c.messages.map((m) => {
+                if (m.id !== messageId) return m
+                const updated = { ...m }
+                const variants = [...(updated.variants ?? [])]
+                const targetVar = variants[variantIndex] ?? {
+                  content: updated.content || '',
                   reasoning: updated.reasoning,
                   reasoningDurationMs: updated.reasoningDurationMs,
                   toolCalls: updated.toolCalls,
@@ -271,64 +284,115 @@ export const useAppStore = create<AppStore>((set, get) => ({
                   createdAt: updated.createdAt,
                   error: updated.error
                 }
-                updated.variants = nextVariants
-              }
-              return updated
-            })
-            return { ...c, messages: msgs, updatedAt: Date.now() }
-          })
 
-          const nextStreaming = { ...state.streamingByConv }
-          if (ev.type === 'done' || ev.type === 'error') {
-            delete nextStreaming[conversationId]
-          }
-          return { conversations: convs, streamingByConv: nextStreaming }
-        })
+                const nextVar = { ...targetVar }
+                if (ev.type === 'delta') {
+                  nextVar.content = (nextVar.content || '') + ev.text
+                } else if (ev.type === 'reasoning') {
+                  nextVar.reasoning = (nextVar.reasoning || '') + ev.text
+                } else if (ev.type === 'tool-call') {
+                  const list = [...(nextVar.toolCalls ?? [])]
+                  const idx = list.findIndex((t) => t.id === ev.toolCall.id)
+                  if (idx >= 0) list[idx] = ev.toolCall
+                  else list.push(ev.toolCall)
+                  nextVar.toolCalls = list
+                } else if (ev.type === 'citations') {
+                  if (ev.searchCitations) nextVar.searchCitations = ev.searchCitations
+                  if (ev.kbCitations) nextVar.kbCitations = ev.kbCitations
+                } else if (ev.type === 'done') {
+                  nextVar.reasoningDurationMs = ev.reasoningDurationMs
+                } else if (ev.type === 'error') {
+                  nextVar.error = ev.error
+                }
 
-        if (ev.type === 'done' || ev.type === 'error') {
-          streamTargets.delete(ev.requestId)
-          void bridge.saveConversations(get().conversations)
-        }
-      } else {
-        set((state) => ({
-          compareSessions: state.compareSessions.map((sess) => {
-            if (sess.id !== target.sessionId) return sess
-            return {
-              ...sess,
-              targets: sess.targets.map((t) => {
-                if (t.id !== target.targetId) return t
-                if (ev.type === 'delta') return { ...t, content: t.content + ev.text }
-                if (ev.type === 'reasoning') return { ...t, reasoning: (t.reasoning ?? '') + ev.text }
-                if (ev.type === 'done') return { ...t, status: 'done', durationMs: ev.durationMs }
-                if (ev.type === 'error') return { ...t, status: 'error', error: ev.error }
-                return t
+                if (variants.length > 0) {
+                  variants[variantIndex] = nextVar
+                  updated.variants = variants
+                }
+
+                // Only mirror to top-level message fields if user is still viewing this variant
+                const viewingIdx = updated.activeVariantIndex ?? variants.length - 1
+                if (viewingIdx === variantIndex || variants.length === 0) {
+                  updated.content = nextVar.content
+                  updated.reasoning = nextVar.reasoning
+                  updated.reasoningDurationMs = nextVar.reasoningDurationMs
+                  updated.toolCalls = nextVar.toolCalls
+                  updated.searchCitations = nextVar.searchCitations
+                  updated.kbCitations = nextVar.kbCitations
+                  updated.error = nextVar.error
+                }
+                return updated
               })
+              return { ...c, messages: msgs, updatedAt: Date.now() }
+            })
+
+            const nextStreaming = { ...state.streamingByConv }
+            if (
+              (ev.type === 'done' || ev.type === 'error') &&
+              nextStreaming[conversationId]?.requestId === ev.requestId
+            ) {
+              delete nextStreaming[conversationId]
             }
+            return { conversations: convs, streamingByConv: nextStreaming }
           })
-        }))
-        if (ev.type === 'done' || ev.type === 'error') {
-          streamTargets.delete(ev.requestId)
+
+          if (ev.type === 'done' || ev.type === 'error') {
+            streamTargets.delete(ev.requestId)
+            void enqueueSaveConversations(get().conversations).catch(() => {})
+          }
+        } else {
+          set((state) => ({
+            compareSessions: state.compareSessions.map((sess) => {
+              if (sess.id !== target.sessionId) return sess
+              return {
+                ...sess,
+                targets: sess.targets.map((t) => {
+                  if (t.id !== target.targetId) return t
+                  if (ev.type === 'delta') return { ...t, content: t.content + ev.text }
+                  if (ev.type === 'reasoning')
+                    return { ...t, reasoning: (t.reasoning ?? '') + ev.text }
+                  if (ev.type === 'done') return { ...t, status: 'done', durationMs: ev.durationMs }
+                  if (ev.type === 'error') return { ...t, status: 'error', error: ev.error }
+                  return t
+                })
+              }
+            })
+          }))
+          if (ev.type === 'done' || ev.type === 'error') {
+            streamTargets.delete(ev.requestId)
+          }
         }
-      }
+      })
+
+      if (approvalUnsubscribe) approvalUnsubscribe()
+      approvalUnsubscribe = bridge.onAgentApprovalRequest((req) => {
+        set((state) => ({ pendingApprovals: [...state.pendingApprovals, req] }))
+      })
+
+      if (mcpStatusUnsubscribe) mcpStatusUnsubscribe()
+      mcpStatusUnsubscribe = bridge.onMCPStatusChange((latestStatuses) => {
+        const map: Record<string, MCPServerStatus> = {}
+        for (const st of latestStatuses) map[st.id] = st
+        set({ mcpStatuses: map })
+      })
+
+      set({
+        initialized: true,
+        settings: snap.settings,
+        providers: snap.providers,
+        presets: snap.presets,
+        snippets: snap.snippets,
+        conversations,
+        activeConversationId: conversations[0]?.id ?? null,
+        knowledgeBases: snap.knowledgeBases ?? [],
+        mcpServers: snap.mcpServers ?? [],
+        mcpStatuses: statusMap
+      })
+    })().finally(() => {
+      bootstrapPromise = null
     })
 
-    if (approvalUnsubscribe) approvalUnsubscribe()
-    approvalUnsubscribe = bridge.onAgentApprovalRequest((req) => {
-      set((state) => ({ pendingApprovals: [...state.pendingApprovals, req] }))
-    })
-
-    set({
-      initialized: true,
-      settings: snap.settings,
-      providers: snap.providers,
-      presets: snap.presets,
-      snippets: snap.snippets,
-      conversations,
-      activeConversationId: conversations[0]?.id ?? null,
-      knowledgeBases: snap.knowledgeBases ?? [],
-      mcpServers: snap.mcpServers ?? [],
-      mcpStatuses: statusMap
-    })
+    return bootstrapPromise
   },
 
   setActiveTab: (activeTab) => set({ activeTab }),
@@ -341,8 +405,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   updateSettings: async (patch) => {
     const next = { ...get().settings, ...patch }
-    set({ settings: next })
-    await getBridge().saveSettings(next)
+    const saved = await getBridge().saveSettings(next)
+    set({ settings: saved })
   },
 
   upsertProvider: async (provider) => {
@@ -350,14 +414,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const idx = list.findIndex((p) => p.id === provider.id)
     if (idx >= 0) list[idx] = provider
     else list.push(provider)
-    set({ providers: list })
-    await getBridge().saveProviders(list)
+    const saved = await getBridge().saveProviders(list)
+    set({ providers: saved })
   },
 
   deleteProvider: async (id) => {
     const list = get().providers.filter((p) => p.id !== id)
-    set({ providers: list })
-    await getBridge().saveProviders(list)
+    const saved = await getBridge().saveProviders(list)
+    set({ providers: saved })
+    if (get().settings.defaultProviderId === id) {
+      const nextDefault = list.find((p) => p.enabled)
+      await get().updateSettings({
+        defaultProviderId: nextDefault?.id ?? '',
+        defaultModelId: nextDefault?.models[0]?.id ?? ''
+      })
+    }
   },
 
   testProvider: async (provider) => getBridge().testProviderConnection(provider),
@@ -374,14 +445,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const idx = list.findIndex((p) => p.id === preset.id)
     if (idx >= 0) list[idx] = preset
     else list.unshift(preset)
-    set({ presets: list })
-    await getBridge().savePresets(list)
+    const saved = await getBridge().savePresets(list)
+    set({ presets: saved })
   },
 
   deletePreset: async (id) => {
     const list = get().presets.filter((p) => p.id !== id)
-    set({ presets: list })
-    await getBridge().savePresets(list)
+    const saved = await getBridge().savePresets(list)
+    set({ presets: saved })
   },
 
   upsertSnippet: async (snippet) => {
@@ -389,25 +460,30 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const idx = list.findIndex((s) => s.id === snippet.id)
     if (idx >= 0) list[idx] = snippet
     else list.push(snippet)
-    set({ snippets: list })
-    await getBridge().saveSnippets(list)
+    const saved = await getBridge().saveSnippets(list)
+    set({ snippets: saved })
   },
 
   deleteSnippet: async (id) => {
     const list = get().snippets.filter((s) => s.id !== id)
-    set({ snippets: list })
-    await getBridge().saveSnippets(list)
+    const saved = await getBridge().saveSnippets(list)
+    set({ snippets: saved })
   },
 
   createConversation: async (opts) => {
     const { providers, settings, conversations } = get()
-    const def = getActiveModel(providers, settings)
     const preset = opts?.preset
+    const requestedPid = opts?.providerId || preset?.defaultProviderId
+    const requestedMid = opts?.modelId || preset?.defaultModelId
+    const resolved = getActiveModel(providers, settings, undefined, {
+      providerId: requestedPid,
+      modelId: requestedMid
+    })
     const conv: Conversation = {
       id: uid(),
       title: opts?.title || (preset ? `${preset.icon} ${preset.name}` : '新对话'),
-      providerId: opts?.providerId || preset?.defaultProviderId || def.provider?.id,
-      modelId: opts?.modelId || preset?.defaultModelId || def.modelId,
+      providerId: resolved.provider?.id,
+      modelId: resolved.modelId,
       settings: {
         systemPrompt: preset?.systemPrompt ?? '',
         presetId: preset?.id,
@@ -425,28 +501,37 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     const next = [conv, ...conversations]
     set({ conversations: next, activeConversationId: conv.id, activeTab: 'chat' })
-    await getBridge().saveConversations(next)
+    await enqueueSaveConversations(next)
     return conv
   },
 
   selectConversation: (id) => set({ activeConversationId: id, activeTab: 'chat' }),
 
   deleteConversation: async (id) => {
+    if (get().streamingByConv[id]) {
+      await get().stopStreaming(id)
+    }
     const next = get().conversations.filter((c) => c.id !== id)
     let activeId = get().activeConversationId
     if (activeId === id) {
       activeId = next[0]?.id ?? null
     }
-    set({ conversations: next, activeConversationId: activeId })
-    await getBridge().saveConversations(next)
+    set((s) => ({
+      conversations: next,
+      activeConversationId: activeId,
+      pendingApprovals: s.pendingApprovals
+    }))
+    await enqueueSaveConversations(next)
   },
 
   renameConversation: async (id, title) => {
+    const trimmed = title.trim()
+    if (!trimmed) return
     const next = get().conversations.map((c) =>
-      c.id === id ? { ...c, title: title.trim() || c.title, updatedAt: Date.now() } : c
+      c.id === id ? { ...c, title: trimmed, updatedAt: Date.now() } : c
     )
     set({ conversations: next })
-    await getBridge().saveConversations(next)
+    await enqueueSaveConversations(next)
   },
 
   togglePinConversation: async (id) => {
@@ -454,7 +539,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       c.id === id ? { ...c, pinned: !c.pinned, updatedAt: Date.now() } : c
     )
     set({ conversations: next })
-    await getBridge().saveConversations(next)
+    await enqueueSaveConversations(next)
   },
 
   updateConversationSettings: async (id, patch) => {
@@ -464,7 +549,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         : c
     )
     set({ conversations: next })
-    await getBridge().saveConversations(next)
+    await enqueueSaveConversations(next)
   },
 
   setConversationModel: async (id, providerId, modelId) => {
@@ -472,15 +557,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
       c.id === id ? { ...c, providerId, modelId, updatedAt: Date.now() } : c
     )
     set({ conversations: next })
-    await getBridge().saveConversations(next)
+    await enqueueSaveConversations(next)
   },
 
   sendMessage: async (conversationId, text, attachments = []) => {
+    if (get().streamingByConv[conversationId]) {
+      await get().stopStreaming(conversationId)
+    }
     const state = get()
     const conv = state.conversations.find((c) => c.id === conversationId)
     if (!conv) return
     const { provider, modelId } = getActiveModel(state.providers, state.settings, conv)
-    if (!provider) return
+    if (!provider || !modelId) {
+      throw new Error('当前没有可用的模型服务商，请先在「设置 → 模型服务商」中启用并配置 API Key。')
+    }
 
     const userMsg: ChatMessage = {
       id: uid(),
@@ -526,6 +616,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       kind: 'chat',
       conversationId,
       messageId: assistantMsg.id,
+      variantIndex: 0,
       startedAt: Date.now()
     })
 
@@ -538,9 +629,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
     }))
 
-    await getBridge().saveConversations(nextConvs)
-
     try {
+      await enqueueSaveConversations(nextConvs)
       await getBridge().startChatStream({
         requestId,
         conversationId,
@@ -558,7 +648,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       streamTargets.delete(requestId)
       set((s) => {
         const nextStream = { ...s.streamingByConv }
-        delete nextStream[conversationId]
+        if (nextStream[conversationId]?.requestId === requestId) {
+          delete nextStream[conversationId]
+        }
         return {
           streamingByConv: nextStream,
           conversations: s.conversations.map((c) =>
@@ -566,46 +658,61 @@ export const useAppStore = create<AppStore>((set, get) => ({
               ? {
                   ...c,
                   messages: c.messages.map((m) =>
-                    m.id === assistantMsg.id ? { ...m, error: msg } : m
+                    m.id === assistantMsg.id
+                      ? {
+                          ...m,
+                          error: msg,
+                          variants: m.variants?.map((v, i) => (i === 0 ? { ...v, error: msg } : v))
+                        }
+                      : m
                   )
                 }
               : c
           )
         }
       })
+      void enqueueSaveConversations(get().conversations).catch(() => {})
     }
   },
 
   stopStreaming: async (conversationId) => {
     const active = get().streamingByConv[conversationId]
     if (!active) return
-    await getBridge().abortChatStream(active.requestId)
-    streamTargets.delete(active.requestId)
-    set((s) => {
-      const next = { ...s.streamingByConv }
-      delete next[conversationId]
-      return { streamingByConv: next }
-    })
-    await getBridge().saveConversations(get().conversations)
+    try {
+      await getBridge().abortChatStream(active.requestId)
+    } catch {
+      // ignore abort IPC failures
+    } finally {
+      streamTargets.delete(active.requestId)
+      set((s) => {
+        const next = { ...s.streamingByConv }
+        if (next[conversationId]?.requestId === active.requestId) {
+          delete next[conversationId]
+        }
+        return { streamingByConv: next }
+      })
+      await enqueueSaveConversations(get().conversations).catch(() => {})
+    }
   },
 
   regenerateMessage: async (conversationId, assistantMessageId, overrideModel) => {
+    if (get().streamingByConv[conversationId]) {
+      await get().stopStreaming(conversationId)
+    }
     const state = get()
     const conv = state.conversations.find((c) => c.id === conversationId)
     if (!conv) return
     const targetIdx = conv.messages.findIndex((m) => m.id === assistantMessageId)
     if (targetIdx < 0) return
 
-    const providerId = overrideModel?.providerId ?? conv.providerId
-    const resolved = getActiveModel(state.providers, state.settings, {
-      ...conv,
-      providerId,
-      modelId: overrideModel?.modelId ?? conv.modelId
-    })
-    if (!resolved.provider) return
+    const resolved = getActiveModel(state.providers, state.settings, conv, overrideModel)
+    if (!resolved.provider || !resolved.modelId) {
+      throw new Error('当前没有可用的模型服务商')
+    }
 
     const historyToSend = conv.messages.slice(0, targetIdx)
     const requestId = uid()
+    let targetVariantIndex = 0
 
     const nextConvs = state.conversations.map((c) => {
       if (c.id !== conversationId) return c
@@ -634,6 +741,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           providerId: resolved.provider!.id,
           createdAt: Date.now()
         })
+        targetVariantIndex = existingVariants.length - 1
         return {
           ...m,
           content: '',
@@ -646,7 +754,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
           modelId: resolved.modelId,
           providerId: resolved.provider!.id,
           variants: existingVariants,
-          activeVariantIndex: existingVariants.length - 1
+          activeVariantIndex: targetVariantIndex
         }
       })
       return { ...c, messages: msgs, updatedAt: Date.now() }
@@ -656,6 +764,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       kind: 'chat',
       conversationId,
       messageId: assistantMessageId,
+      variantIndex: targetVariantIndex,
       startedAt: Date.now()
     })
 
@@ -667,26 +776,68 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
     }))
 
-    await getBridge().startChatStream({
-      requestId,
-      conversationId,
-      provider: resolved.provider,
-      modelId: resolved.modelId,
-      messages: historyToSend,
-      settings: conv.settings,
-      globalSystemPrompt: state.settings.useGlobalSystemPrompt
-        ? state.settings.globalSystemPrompt
-        : '',
-      webSearchConfig: state.settings.webSearch
-    })
+    try {
+      await enqueueSaveConversations(nextConvs)
+      await getBridge().startChatStream({
+        requestId,
+        conversationId,
+        provider: resolved.provider,
+        modelId: resolved.modelId,
+        messages: historyToSend,
+        settings: conv.settings,
+        globalSystemPrompt: state.settings.useGlobalSystemPrompt
+          ? state.settings.globalSystemPrompt
+          : '',
+        webSearchConfig: state.settings.webSearch
+      })
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err)
+      streamTargets.delete(requestId)
+      set((s) => {
+        const nextStream = { ...s.streamingByConv }
+        if (nextStream[conversationId]?.requestId === requestId) {
+          delete nextStream[conversationId]
+        }
+        return {
+          streamingByConv: nextStream,
+          conversations: s.conversations.map((c) =>
+            c.id === conversationId
+              ? {
+                  ...c,
+                  messages: c.messages.map((m) =>
+                    m.id === assistantMessageId
+                      ? {
+                          ...m,
+                          error: msg,
+                          variants: m.variants?.map((v, i) =>
+                            i === targetVariantIndex ? { ...v, error: msg } : v
+                          )
+                        }
+                      : m
+                  )
+                }
+              : c
+          )
+        }
+      })
+      void enqueueSaveConversations(get().conversations).catch(() => {})
+    }
   },
 
   editAndResendMessage: async (conversationId, userMessageId, newContent) => {
+    if (get().streamingByConv[conversationId]) {
+      await get().stopStreaming(conversationId)
+    }
     const state = get()
     const conv = state.conversations.find((c) => c.id === conversationId)
     if (!conv) return
     const idx = conv.messages.findIndex((m) => m.id === userMessageId)
     if (idx < 0) return
+
+    const { provider, modelId } = getActiveModel(state.providers, state.settings, conv)
+    if (!provider || !modelId) {
+      throw new Error('当前没有可用的模型服务商，无法重新发送')
+    }
 
     const kept = conv.messages.slice(0, idx)
     const original = conv.messages[idx]
@@ -698,6 +849,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   switchMessageVariant: async (conversationId, messageId, index) => {
+    if (get().streamingByConv[conversationId]?.messageId === messageId) return
     const next = get().conversations.map((c) => {
       if (c.id !== conversationId) return c
       return {
@@ -722,17 +874,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
       }
     })
     set({ conversations: next })
-    await getBridge().saveConversations(next)
+    await enqueueSaveConversations(next)
   },
 
   deleteMessage: async (conversationId, messageId) => {
+    if (get().streamingByConv[conversationId]?.messageId === messageId) {
+      await get().stopStreaming(conversationId)
+    }
     const next = get().conversations.map((c) =>
       c.id === conversationId
         ? { ...c, messages: c.messages.filter((m) => m.id !== messageId), updatedAt: Date.now() }
         : c
     )
     set({ conversations: next })
-    await getBridge().saveConversations(next)
+    await enqueueSaveConversations(next)
   },
 
   runComparePrompt: async (prompt, targets) => {
@@ -766,8 +921,28 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
     await Promise.all(
       compareTargets.map(async (target) => {
-        const provider = state.providers.find((p) => p.id === target.providerId)
-        if (!provider) return
+        const markError = (errMsg: string) => {
+          streamTargets.delete(target.id)
+          set((s) => ({
+            compareSessions: s.compareSessions.map((sess) =>
+              sess.id === sessionId
+                ? {
+                    ...sess,
+                    targets: sess.targets.map((t) =>
+                      t.id === target.id ? { ...t, status: 'error', error: errMsg } : t
+                    )
+                  }
+                : sess
+            )
+          }))
+        }
+
+        const provider = state.providers.find((p) => p.id === target.providerId && p.enabled)
+        if (!provider) {
+          markError('模型服务商未启用或已被删除')
+          return
+        }
+
         const requestId = target.id
         streamTargets.set(requestId, {
           kind: 'compare',
@@ -775,18 +950,23 @@ export const useAppStore = create<AppStore>((set, get) => ({
           targetId: target.id,
           startedAt: Date.now()
         })
-        await getBridge().startChatStream({
-          requestId,
-          conversationId: sessionId,
-          provider,
-          modelId: target.modelId,
-          messages: [userMsg],
-          settings: { temperature: 0.7, enableThinking: true },
-          globalSystemPrompt: state.settings.useGlobalSystemPrompt
-            ? state.settings.globalSystemPrompt
-            : '',
-          webSearchConfig: state.settings.webSearch
-        })
+
+        try {
+          await getBridge().startChatStream({
+            requestId,
+            conversationId: sessionId,
+            provider,
+            modelId: target.modelId,
+            messages: [userMsg],
+            settings: { temperature: 0.7, enableThinking: true },
+            globalSystemPrompt: state.settings.useGlobalSystemPrompt
+              ? state.settings.globalSystemPrompt
+              : '',
+            webSearchConfig: state.settings.webSearch
+          })
+        } catch (err) {
+          markError(err instanceof Error ? err.message : String(err))
+        }
       })
     )
   },
@@ -794,11 +974,14 @@ export const useAppStore = create<AppStore>((set, get) => ({
   stopCompareSession: async (sessionId) => {
     const sess = get().compareSessions.find((s) => s.id === sessionId)
     if (!sess) return
-    await Promise.all(
+    await Promise.allSettled(
       sess.targets.map(async (t) => {
         if (t.status === 'streaming') {
-          await getBridge().abortChatStream(t.id)
-          streamTargets.delete(t.id)
+          try {
+            await getBridge().abortChatStream(t.id)
+          } finally {
+            streamTargets.delete(t.id)
+          }
         }
       })
     )
@@ -835,7 +1018,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     ]
     const next = get().conversations.map((c) => (c.id === conv.id ? { ...c, messages: msgs } : c))
     set({ conversations: next, activeConversationId: conv.id, activeTab: 'chat' })
-    await getBridge().saveConversations(next)
+    await enqueueSaveConversations(next)
   },
 
   createKnowledgeBase: async (input) => {
@@ -853,21 +1036,27 @@ export const useAppStore = create<AppStore>((set, get) => ({
       updatedAt: Date.now()
     }
     const next = [kb, ...get().knowledgeBases]
-    set({ knowledgeBases: next })
-    await getBridge().saveKnowledgeBases(next)
+    const saved = await getBridge().saveKnowledgeBases(next)
+    set({ knowledgeBases: saved })
     return kb
   },
 
   updateKnowledgeBase: async (kb) => {
     const next = get().knowledgeBases.map((item) => (item.id === kb.id ? kb : item))
-    set({ knowledgeBases: next })
-    await getBridge().saveKnowledgeBases(next)
+    const saved = await getBridge().saveKnowledgeBases(next)
+    set({ knowledgeBases: saved })
   },
 
   deleteKnowledgeBase: async (id) => {
-    const next = get().knowledgeBases.filter((kb) => kb.id !== id)
-    set({ knowledgeBases: next })
-    await getBridge().saveKnowledgeBases(next)
+    const nextKbs = get().knowledgeBases.filter((kb) => kb.id !== id)
+    const saved = await getBridge().saveKnowledgeBases(nextKbs)
+    const nextConvs = get().conversations.map((c) =>
+      c.settings.kbIds?.includes(id)
+        ? { ...c, settings: { ...c.settings, kbIds: c.settings.kbIds.filter((k) => k !== id) } }
+        : c
+    )
+    set({ knowledgeBases: saved, conversations: nextConvs })
+    await enqueueSaveConversations(nextConvs).catch(() => {})
   },
 
   addFileToKB: async (kbId) => {
@@ -904,15 +1093,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const idx = list.findIndex((s) => s.id === server.id)
     if (idx >= 0) list[idx] = server
     else list.push(server)
-    set({ mcpServers: list })
-    await getBridge().saveMCPServers(list)
+    const saved = await getBridge().saveMCPServers(list)
+    set({ mcpServers: saved })
   },
 
   deleteMCPServer: async (id) => {
     await getBridge().disconnectMCPServer(id).catch(() => undefined)
     const list = get().mcpServers.filter((s) => s.id !== id)
-    set({ mcpServers: list })
-    await getBridge().saveMCPServers(list)
+    const saved = await getBridge().saveMCPServers(list)
+    const nextConvs = get().conversations.map((c) =>
+      c.settings.mcpServerIds?.includes(id)
+        ? {
+            ...c,
+            settings: {
+              ...c.settings,
+              mcpServerIds: c.settings.mcpServerIds.filter((m) => m !== id)
+            }
+          }
+        : c
+    )
+    set((s) => {
+      const nextStatuses = { ...s.mcpStatuses }
+      delete nextStatuses[id]
+      return { mcpServers: saved, mcpStatuses: nextStatuses, conversations: nextConvs }
+    })
+    await enqueueSaveConversations(nextConvs).catch(() => {})
   },
 
   connectMCPServer: async (server) => {
@@ -939,22 +1144,82 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   resolveApproval: async (approvalId, approved) => {
-    await getBridge().resolveAgentApproval(approvalId, approved)
-    set((s) => ({
-      pendingApprovals: s.pendingApprovals.filter((a) => a.approvalId !== approvalId)
-    }))
+    try {
+      await getBridge().resolveAgentApproval(approvalId, approved)
+    } finally {
+      set((s) => ({
+        pendingApprovals: s.pendingApprovals.filter((a) => a.approvalId !== approvalId)
+      }))
+    }
   },
 
-  applySnapshot: (snap) => {
+  importBackup: async () => {
+    const snap = await getBridge().importFullBackup()
+    if (snap) {
+      await get().applySnapshot(snap)
+    }
+    return snap
+  },
+
+  restoreWebDAV: async (config) => {
+    const snap = await getBridge().restoreWebDAV(config)
+    await get().applySnapshot(snap)
+    return snap
+  },
+
+  applySnapshot: async (snap) => {
+    const bridge = getBridge()
+    const activeConvIds = Object.keys(get().streamingByConv)
+    const activeCompareIds = get().compareSessions.map((s) => s.id)
+    await Promise.allSettled([
+      ...activeConvIds.map((cid) => get().stopStreaming(cid)),
+      ...activeCompareIds.map((sid) => get().stopCompareSession(sid))
+    ])
+    streamTargets.clear()
+
+    let conversations = snap.conversations ?? []
+    if (conversations.length === 0) {
+      const def = getActiveModel(snap.providers, snap.settings)
+      const initialConv: Conversation = {
+        id: uid(),
+        title: '新对话',
+        providerId: def.provider?.id,
+        modelId: def.modelId,
+        settings: {
+          temperature: 0.7,
+          contextMessages: 16,
+          enableThinking: true,
+          enableSearch: false,
+          kbIds: [],
+          mcpServerIds: []
+        },
+        messages: [],
+        createdAt: Date.now(),
+        updatedAt: Date.now()
+      }
+      conversations = [initialConv]
+      await enqueueSaveConversations(conversations).catch(() => {})
+    }
+
+    const statuses = await bridge.getMCPStatuses().catch(() => [])
+    const statusMap: Record<string, MCPServerStatus> = {}
+    for (const st of statuses) statusMap[st.id] = st
+
     set({
       settings: snap.settings,
       providers: snap.providers,
       presets: snap.presets,
       snippets: snap.snippets,
-      conversations: snap.conversations,
-      activeConversationId: snap.conversations[0]?.id ?? null,
-      knowledgeBases: snap.knowledgeBases,
-      mcpServers: snap.mcpServers
+      conversations,
+      activeConversationId: conversations[0]?.id ?? null,
+      knowledgeBases: snap.knowledgeBases ?? [],
+      mcpServers: snap.mcpServers ?? [],
+      mcpStatuses: statusMap,
+      streamingByConv: {},
+      pendingApprovals: [],
+      compareSessions: [],
+      quotedText: null,
+      artifact: { open: false, title: '', language: 'html', code: '' }
     })
   }
 }))

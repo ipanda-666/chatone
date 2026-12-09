@@ -41,6 +41,7 @@ export interface ChatPPBridge {
   pickAndParseAttachments(): Promise<Attachment[]>
   parseDroppedFile(filePath: string): Promise<Attachment>
   parsePastedFile(name: string, mimeType: string, base64Data: string): Promise<Attachment>
+  getPathForFile(file: File): string
   pickDirectory(): Promise<string | null>
   listWorkspaceTree(dirPath: string): Promise<FileTreeEntry[]>
 
@@ -56,6 +57,7 @@ export interface ChatPPBridge {
   ): Promise<{ citations: SearchCitation[]; contextText: string }>
 
   getMCPStatuses(): Promise<MCPServerStatus[]>
+  onMCPStatusChange(listener: (statuses: MCPServerStatus[]) => void): () => void
   connectMCPServer(server: MCPServerConfig): Promise<MCPServerStatus>
   disconnectMCPServer(serverId: string): Promise<void>
   callMCPTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<string>
@@ -70,7 +72,7 @@ export interface ChatPPBridge {
   exportFullBackup(includeSecrets: boolean): Promise<{ saved: boolean; path?: string }>
   importFullBackup(): Promise<AppStateSnapshot | null>
   exportMobilePairingJson(includeSecrets: boolean): Promise<string>
-  backupWebDAV(config: WebDAVConfig): Promise<{ ok: boolean; path: string }>
+  backupWebDAV(config: WebDAVConfig, includeSecrets?: boolean): Promise<{ ok: boolean; path: string }>
   restoreWebDAV(config: WebDAVConfig): Promise<AppStateSnapshot>
   openExternal(url: string): Promise<void>
   getPlatformInfo(): Promise<{ platform: string; arch: string; version: string }>
@@ -107,6 +109,7 @@ export const IPC_CHANNELS = {
   WEB_SEARCH: 'chatpp:web-search',
 
   MCP_STATUSES: 'chatpp:mcp-statuses',
+  MCP_STATUS_EVENT: 'chatpp:mcp-status-event',
   MCP_CONNECT: 'chatpp:mcp-connect',
   MCP_DISCONNECT: 'chatpp:mcp-disconnect',
   MCP_CALL_TOOL: 'chatpp:mcp-call-tool',

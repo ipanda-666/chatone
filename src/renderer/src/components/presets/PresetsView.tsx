@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookMarked,
   Copy,
@@ -44,6 +44,8 @@ export function PresetsView() {
   const [search, setSearch] = useState('')
   const [selectedCategory, setSelectedCategory] = useState('全部')
   const [showGlobalPreview, setShowGlobalPreview] = useState(false)
+  const [globalPromptDraft, setGlobalPromptDraft] = useState(settings.globalSystemPrompt)
+  const [notice, setNotice] = useState<string | null>(null)
 
   // Preset modal state
   const [editingPreset, setEditingPreset] = useState<AssistantPreset | null>(null)
@@ -56,6 +58,55 @@ export function PresetsView() {
   const globalTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const presetTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const saveTimerRef = useRef<number | null>(null)
+  const noticeTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    setGlobalPromptDraft(settings.globalSystemPrompt)
+  }, [settings.globalSystemPrompt])
+
+  useEffect(() => {
+    return () => {
+      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!presetModalOpen && !snippetModalOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setPresetModalOpen(false)
+        setSnippetModalOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [presetModalOpen, snippetModalOpen])
+
+  const showNotice = (msg: string) => {
+    setNotice(msg)
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2600)
+  }
+
+  const scheduleGlobalPromptSave = (nextPrompt: string) => {
+    setGlobalPromptDraft(nextPrompt)
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = window.setTimeout(() => {
+      void updateSettings({ globalSystemPrompt: nextPrompt })
+    }, 350)
+  }
+
+  const flushGlobalPromptSave = () => {
+    if (saveTimerRef.current) {
+      clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    if (globalPromptDraft !== settings.globalSystemPrompt) {
+      void updateSettings({ globalSystemPrompt: globalPromptDraft })
+    }
+  }
 
   const categories = useMemo(() => {
     const set = new Set<string>(['全部'])
@@ -92,15 +143,15 @@ export function PresetsView() {
 
   const insertVariableIntoGlobal = (token: string) => {
     const el = globalTextareaRef.current
-    const current = settings.globalSystemPrompt || ''
+    const current = globalPromptDraft || ''
     if (!el) {
-      void updateSettings({ globalSystemPrompt: `${current}${token}` })
+      scheduleGlobalPromptSave(`${current}${token}`)
       return
     }
     const start = el.selectionStart ?? current.length
     const end = el.selectionEnd ?? current.length
     const next = current.slice(0, start) + token + current.slice(end)
-    void updateSettings({ globalSystemPrompt: next })
+    scheduleGlobalPromptSave(next)
     requestAnimationFrame(() => {
       el.focus()
       el.setSelectionRange(start + token.length, start + token.length)
@@ -160,10 +211,26 @@ export function PresetsView() {
 
   const handleSavePreset = async () => {
     if (!editingPreset || !editingPreset.name.trim()) return
+    const temp = Number.isFinite(editingPreset.temperature)
+      ? Math.max(0, Math.min(2, editingPreset.temperature ?? 0.7))
+      : 0.7
+    const ctxMsgs = Number.isFinite(editingPreset.contextMessages)
+      ? Math.max(1, Math.round(editingPreset.contextMessages ?? 16))
+      : 16
+    const maxTok =
+      typeof editingPreset.maxTokens === 'number' &&
+      Number.isFinite(editingPreset.maxTokens) &&
+      editingPreset.maxTokens > 0
+        ? Math.round(editingPreset.maxTokens)
+        : undefined
+
     await upsertPreset({
       ...editingPreset,
       name: editingPreset.name.trim(),
-      category: editingPreset.category.trim() || '自定义'
+      category: editingPreset.category.trim() || '自定义',
+      temperature: temp,
+      contextMessages: ctxMsgs,
+      maxTokens: maxTok
     })
     setPresetModalOpen(false)
     setEditingPreset(null)
@@ -175,8 +242,10 @@ export function PresetsView() {
     const a = document.createElement('a')
     a.href = url
     a.download = `chatpp-presets-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(a)
     a.click()
-    URL.revokeObjectURL(url)
+    document.body.removeChild(a)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const handleImportPresets = async (file: File) => {
@@ -184,28 +253,42 @@ export function PresetsView() {
       const text = await file.text()
       const parsed = JSON.parse(text)
       const arr = Array.isArray(parsed) ? parsed : [parsed]
+      let importedCount = 0
       for (const item of arr) {
         if (!item || typeof item.name !== 'string' || typeof item.systemPrompt !== 'string') continue
         await upsertPreset({
-          id: item.id || uid(),
-          name: item.name,
-          icon: item.icon || '✨',
-          category: item.category || '导入',
-          description: item.description || '',
+          id: typeof item.id === 'string' && item.id.trim() ? item.id : uid(),
+          name: item.name.trim(),
+          icon: typeof item.icon === 'string' && item.icon.trim() ? item.icon : '✨',
+          category: typeof item.category === 'string' && item.category.trim() ? item.category : '导入',
+          description: typeof item.description === 'string' ? item.description : '',
           systemPrompt: item.systemPrompt,
-          defaultProviderId: item.defaultProviderId,
-          defaultModelId: item.defaultModelId,
-          temperature: typeof item.temperature === 'number' ? item.temperature : 0.7,
-          maxTokens: typeof item.maxTokens === 'number' ? item.maxTokens : undefined,
-          contextMessages: typeof item.contextMessages === 'number' ? item.contextMessages : 16,
+          defaultProviderId: typeof item.defaultProviderId === 'string' ? item.defaultProviderId : undefined,
+          defaultModelId: typeof item.defaultModelId === 'string' ? item.defaultModelId : undefined,
+          temperature:
+            typeof item.temperature === 'number' && Number.isFinite(item.temperature)
+              ? Math.max(0, Math.min(2, item.temperature))
+              : 0.7,
+          maxTokens:
+            typeof item.maxTokens === 'number' && Number.isFinite(item.maxTokens) && item.maxTokens > 0
+              ? Math.round(item.maxTokens)
+              : undefined,
+          contextMessages:
+            typeof item.contextMessages === 'number' &&
+            Number.isFinite(item.contextMessages) &&
+            item.contextMessages > 0
+              ? Math.round(item.contextMessages)
+              : 16,
           enableSearch: Boolean(item.enableSearch),
           enableThinking: item.enableThinking ?? true,
           isBuiltin: false,
-          createdAt: item.createdAt || Date.now()
+          createdAt: typeof item.createdAt === 'number' ? item.createdAt : Date.now()
         })
+        importedCount++
       }
+      showNotice(importedCount > 0 ? `成功导入 ${importedCount} 个预设` : '未找到有效的预设条目')
     } catch {
-      // ignore malformed JSON
+      showNotice('导入失败：JSON 文件格式无效')
     }
   }
 
@@ -221,11 +304,15 @@ export function PresetsView() {
 
   const handleSaveSnippet = async () => {
     if (!editingSnippet || !editingSnippet.title.trim()) return
-    const cmdRaw = editingSnippet.command.trim()
-    const command = cmdRaw.startsWith('/') ? cmdRaw : `/${cmdRaw}`
+    const cmdRaw = editingSnippet.command.trim().replace(/\s+/g, '')
+    const normalizedCmd = cmdRaw.startsWith('/') ? cmdRaw : `/${cmdRaw}`
+    if (normalizedCmd.length < 2) {
+      showNotice('触发命令需在 / 后至少包含 1 个字符')
+      return
+    }
     await upsertSnippet({
       ...editingSnippet,
-      command,
+      command: normalizedCmd,
       title: editingSnippet.title.trim()
     })
     setSnippetModalOpen(false)
@@ -253,6 +340,11 @@ export function PresetsView() {
         </div>
 
         <div className="flex items-center gap-2">
+          {notice && (
+            <span className="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+              {notice}
+            </span>
+          )}
           <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
             <button
               type="button"
@@ -323,8 +415,9 @@ export function PresetsView() {
                 <textarea
                   ref={globalTextareaRef}
                   rows={3}
-                  value={settings.globalSystemPrompt}
-                  onChange={(e) => void updateSettings({ globalSystemPrompt: e.target.value })}
+                  value={globalPromptDraft}
+                  onChange={(e) => scheduleGlobalPromptSave(e.target.value)}
+                  onBlur={flushGlobalPromptSave}
                   placeholder="输入全局系统提示词，例如：你是运行在 ChatPP 中的助手，当前日期：{{date}}..."
                   className="mt-3 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-800/70 dark:focus:bg-zinc-900"
                 />
@@ -350,7 +443,7 @@ export function PresetsView() {
                       实时渲染结果：
                     </div>
                     <div className="whitespace-pre-wrap">
-                      {applyPromptVariables(settings.globalSystemPrompt)}
+                      {applyPromptVariables(globalPromptDraft)}
                     </div>
                   </div>
                 )}
@@ -585,8 +678,14 @@ export function PresetsView() {
 
       {/* Preset Modal */}
       {presetModalOpen && editingPreset && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setPresetModalOpen(false)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">编辑助手预设</h3>
               <button
@@ -845,8 +944,14 @@ export function PresetsView() {
 
       {/* Snippet Modal */}
       {snippetModalOpen && editingSnippet && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setSnippetModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">编辑斜杠指令</h3>
               <button

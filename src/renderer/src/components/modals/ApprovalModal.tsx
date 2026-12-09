@@ -1,13 +1,29 @@
+import { useEffect, useState } from 'react'
 import { Check, ShieldAlert, Terminal, X } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore'
 
 export function ApprovalModal() {
   const pendingApprovals = useAppStore((s) => s.pendingApprovals)
   const resolveApproval = useAppStore((s) => s.resolveApproval)
-
-  if (pendingApprovals.length === 0) return null
+  const [submitting, setSubmitting] = useState(false)
 
   const current = pendingApprovals[0]
+
+  useEffect(() => {
+    setSubmitting(false)
+  }, [current?.approvalId])
+
+  if (!current) return null
+
+  const handleDecision = async (approved: boolean) => {
+    if (submitting) return
+    setSubmitting(true)
+    try {
+      await resolveApproval(current.approvalId, approved)
+    } finally {
+      setSubmitting(false)
+    }
+  }
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
@@ -63,16 +79,18 @@ export function ApprovalModal() {
         <div className="flex items-center justify-end gap-2.5 border-t border-zinc-200 bg-zinc-50/70 px-5 py-3.5 dark:border-zinc-800 dark:bg-zinc-900/60">
           <button
             type="button"
-            onClick={() => void resolveApproval(current.approvalId, false)}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+            disabled={submitting}
+            onClick={() => void handleDecision(false)}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-300 bg-white px-4 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-100 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
           >
             <X className="h-3.5 w-3.5 text-rose-500" />
             拒绝执行
           </button>
           <button
             type="button"
-            onClick={() => void resolveApproval(current.approvalId, true)}
-            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-amber-500"
+            disabled={submitting}
+            onClick={() => void handleDecision(true)}
+            className="inline-flex items-center gap-1.5 rounded-xl bg-amber-600 px-4 py-2 text-xs font-medium text-white transition hover:bg-amber-500 disabled:opacity-50"
           >
             <Check className="h-3.5 w-3.5" />
             允许执行

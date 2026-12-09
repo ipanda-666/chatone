@@ -3,7 +3,7 @@
   "version": "1.0.0",
   "description": "ChatPP - Cross-platform AI Workspace & Multi-Model Client",
   "main": "./out/main/index.js",
-  "author": "ChatPP",
+  "author": "ChatPP <dev@chatpp.local>",
   "license": "MIT",
   "scripts": {
     "dev": "electron-vite dev",
@@ -11,7 +11,8 @@
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "package:win": "electron-vite build && electron-builder --win",
-    "package:mac": "electron-vite build && electron-builder --mac"
+    "package:mac": "electron-vite build && electron-builder --mac",
+    "package:linux": "electron-vite build && electron-builder --linux"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.12.1",
@@ -31,6 +32,7 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "tailwind-merge": "^3.0.1",
+    "undici": "^8.14.1",
     "webdav": "^5.8.0",
     "xlsx": "^0.18.5",
     "zustand": "^5.0.3"

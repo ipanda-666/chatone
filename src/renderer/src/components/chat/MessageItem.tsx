@@ -123,8 +123,10 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [previewImage, setPreviewImage] = useState<string | null>(null)
   const [expandedKB, setExpandedKB] = useState<KBCitation | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   const modelMenuRef = useRef<HTMLDivElement>(null)
+  const copyTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     setEditValue(message.content)
@@ -137,8 +139,20 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       }
     }
     document.addEventListener('mousedown', onDocClick)
-    return () => document.removeEventListener('mousedown', onDocClick)
+    return () => {
+      document.removeEventListener('mousedown', onDocClick)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
   }, [])
+
+  useEffect(() => {
+    if (!previewImage) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPreviewImage(null)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [previewImage])
 
   const isUser = message.role === 'user'
   const variantsCount = message.variants?.length ?? 0
@@ -152,24 +166,41 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     .flatMap((p) => p.models.map((m) => ({ provider: p, model: m })))
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(message.content)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+    try {
+      await navigator.clipboard.writeText(message.content)
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore clipboard error
+    }
   }
 
   const handleOpenUrl = (url: string) => {
-    try {
-      void getBridge().openExternal(url)
-    } catch {
-      window.open(url, '_blank', 'noopener,noreferrer')
+    if (/^https?:\/\//i.test(url)) {
+      void getBridge().openExternal(url).catch(() => {})
     }
   }
 
   const handleSaveEdit = async () => {
     const trimmed = editValue.trim()
     if (!trimmed) return
-    setEditing(false)
-    await editAndResendMessage(conversationId, message.id, trimmed)
+    setActionError(null)
+    try {
+      await editAndResendMessage(conversationId, message.id, trimmed)
+      setEditing(false)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const handleRegenerate = async (overrideModel?: { providerId: string; modelId: string }) => {
+    setActionError(null)
+    try {
+      await regenerateMessage(conversationId, message.id, overrideModel)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   if (isUser) {
@@ -221,21 +252,31 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   value={editValue}
                   onChange={(e) => setEditValue(e.target.value)}
                   onKeyDown={(e) => {
+                    if (e.nativeEvent.isComposing) return
                     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                      e.preventDefault()
                       void handleSaveEdit()
                     }
                     if (e.key === 'Escape') {
+                      e.preventDefault()
                       setEditing(false)
+                      setActionError(null)
                       setEditValue(message.content)
                     }
                   }}
                   className="w-full resize-y bg-transparent text-sm text-zinc-900 dark:text-zinc-100 outline-none"
                 />
+                {actionError && (
+                  <div className="rounded-lg bg-red-50 dark:bg-red-500/10 px-2.5 py-1.5 text-xs text-red-600 dark:text-red-300">
+                    {actionError}
+                  </div>
+                )}
                 <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
                     onClick={() => {
                       setEditing(false)
+                      setActionError(null)
                       setEditValue(message.content)
                     }}
                     className="rounded-lg px-2.5 py-1 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
@@ -261,7 +302,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
         {/* User Hover Actions */}
         {!editing && (
-          <div className="mr-9 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+          <div className="mr-9 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <span className="mr-1 text-[11px] text-zinc-400">{formatTime(message.createdAt)}</span>
             <button
               type="button"
@@ -285,7 +326,10 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setEditing(true)}
+              onClick={() => {
+                setActionError(null)
+                setEditing(true)
+              }}
               title="编辑并重发"
               className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
             >
@@ -317,6 +361,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             <img
               src={previewImage}
               alt="preview"
+              onClick={(e) => e.stopPropagation()}
               className="max-h-full max-w-full rounded-xl object-contain"
             />
           </div>
@@ -481,10 +526,10 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         )}
 
         {/* Error Banner */}
-        {message.error && (
+        {(message.error || actionError) && (
           <div className="flex items-start gap-2 rounded-xl border border-red-200 dark:border-red-500/30 bg-red-50/90 dark:bg-red-500/10 px-3 py-2 text-xs text-red-700 dark:text-red-300">
             <AlertCircle className="h-4 w-4 flex-shrink-0 mt-0.5" />
-            <span className="break-all">{message.error}</span>
+            <span className="break-all">{actionError || message.error}</span>
           </div>
         )}
 
@@ -518,7 +563,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
               <button
                 type="button"
-                onClick={() => void regenerateMessage(conversationId, message.id)}
+                onClick={() => void handleRegenerate()}
                 title="重新生成"
                 className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
               >
@@ -552,7 +597,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                           type="button"
                           onClick={() => {
                             setModelPickerOpen(false)
-                            void regenerateMessage(conversationId, message.id, {
+                            void handleRegenerate({
                               providerId: provider.id,
                               modelId: model.id
                             })

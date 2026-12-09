@@ -1,7 +1,10 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, globalShortcut, Menu, nativeImage, shell, Tray } from 'electron'
+import { deflateSync } from 'node:zlib'
+import { app, BrowserWindow, globalShortcut, Menu, nativeImage, session, shell, Tray } from 'electron'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
-import { registerIpcHandlers } from './ipc'
+import { EnvHttpProxyAgent, ProxyAgent, setGlobalDispatcher } from 'undici'
+import type { AppSettings } from '@shared/types'
+import { isAllowedExternalUrl, registerIpcHandlers } from './ipc'
 import { StreamEngine } from './llm/streamEngine'
 import { MCPManager } from './mcp/mcpManager'
 import { LocalStore } from './storage/store'
@@ -9,20 +12,115 @@ import { LocalStore } from './storage/store'
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
 let isQuitting = false
+let mcpCleanedUp = false
+let store: LocalStore | null = null
+let mcpManager: MCPManager | null = null
+let cancelApprovalsHook: (() => void) | null = null
 
-const store = new LocalStore()
-const mcpManager = new MCPManager()
-const streamEngine = new StreamEngine()
+function crc32(buf: Buffer): number {
+  let c = 0xffffffff
+  for (let i = 0; i < buf.length; i++) {
+    c ^= buf[i]
+    for (let k = 0; k < 8; k++) {
+      c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1
+    }
+  }
+  return (c ^ 0xffffffff) >>> 0
+}
 
-function createFallbackIcon() {
-  // Minimal 16x16 indigo rounded square PNG data URL for tray fallback
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">
-    <rect width="64" height="64" rx="16" fill="#4f46e5"/>
-    <path d="M18 22h28v16H30l-8 8v-8h-4z" fill="#ffffff"/>
-  </svg>`
-  return nativeImage.createFromDataURL(
-    `data:image/svg+xml;base64,${Buffer.from(svg).toString('base64')}`
-  )
+function makePngChunk(type: string, data: Buffer): Buffer {
+  const len = Buffer.alloc(4)
+  len.writeUInt32BE(data.length, 0)
+  const typeBuf = Buffer.from(type, 'ascii')
+  const crcInput = Buffer.concat([typeBuf, data])
+  const crcBuf = Buffer.alloc(4)
+  crcBuf.writeUInt32BE(crc32(crcInput), 0)
+  return Buffer.concat([len, typeBuf, data, crcBuf])
+}
+
+function createBrandPngIcon(size = 32): Electron.NativeImage {
+  // Pure-JS 32x32 RGBA PNG encoder (indigo rounded square with crisp white chat bubble)
+  const raw = Buffer.alloc(size * (1 + size * 4))
+  const rCorner = 7
+  for (let y = 0; y < size; y++) {
+    const rowStart = y * (1 + size * 4)
+    raw[rowStart] = 0 // filter type 0
+    for (let x = 0; x < size; x++) {
+      const px = rowStart + 1 + x * 4
+      // Rounded square SDF
+      const dx = Math.max(0, Math.abs(x - (size - 1) / 2) - (size / 2 - rCorner))
+      const dy = Math.max(0, Math.abs(y - (size - 1) / 2) - (size / 2 - rCorner))
+      const insideSquare = dx * dx + dy * dy <= rCorner * rCorner
+
+      if (!insideSquare) {
+        raw[px] = 0
+        raw[px + 1] = 0
+        raw[px + 2] = 0
+        raw[px + 3] = 0
+        continue
+      }
+
+      // White chat bubble inside [7..24] x [8..20] + small tail
+      const inBubbleBody = x >= 8 && x <= 23 && y >= 9 && y <= 19
+      const inTail = x >= 11 && x <= 14 && y >= 20 && y <= 23 && x - 11 <= 23 - y
+      if (inBubbleBody || inTail) {
+        raw[px] = 255
+        raw[px + 1] = 255
+        raw[px + 2] = 255
+        raw[px + 3] = 255
+      } else {
+        raw[px] = 79
+        raw[px + 1] = 70
+        raw[px + 2] = 229
+        raw[px + 3] = 255
+      }
+    }
+  }
+
+  const ihdr = Buffer.alloc(13)
+  ihdr.writeUInt32BE(size, 0)
+  ihdr.writeUInt32BE(size, 4)
+  ihdr[8] = 8 // bit depth
+  ihdr[9] = 6 // RGBA
+  ihdr[10] = 0
+  ihdr[11] = 0
+  ihdr[12] = 0
+
+  const idat = deflateSync(raw)
+  const png = Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    makePngChunk('IHDR', ihdr),
+    makePngChunk('IDAT', idat),
+    makePngChunk('IEND', Buffer.alloc(0))
+  ])
+  return nativeImage.createFromBuffer(png)
+}
+
+const brandIcon = createBrandPngIcon(32)
+
+function showOrCreateMainWindow(): void {
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    createWindow()
+    return
+  }
+  if (mainWindow.isMinimized()) {
+    mainWindow.restore()
+  }
+  mainWindow.show()
+  mainWindow.focus()
+}
+
+function isAllowedRendererNavigation(targetUrl: string): boolean {
+  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+    try {
+      const target = new URL(targetUrl)
+      const devOrigin = new URL(process.env['ELECTRON_RENDERER_URL'])
+      return target.origin === devOrigin.origin
+    } catch {
+      return false
+    }
+  }
+  return targetUrl.startsWith('file://') && targetUrl.includes('index.html')
 }
 
 function createWindow(): void {
@@ -33,29 +131,49 @@ function createWindow(): void {
     minHeight: 640,
     show: false,
     autoHideMenuBar: true,
+    icon: brandIcon.isEmpty() ? undefined : brandIcon,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     title: 'ChatPP',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
-      sandbox: false,
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false
     }
   })
 
   mainWindow.on('ready-to-show', () => {
-    mainWindow?.show()
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show()
+    }
   })
 
   mainWindow.on('close', (e) => {
-    if (!isQuitting && store.getSettings().minimizeToTray) {
+    const minimizeToTray = Boolean(store?.getSettings().minimizeToTray)
+    if (!isQuitting && minimizeToTray && tray !== null) {
       e.preventDefault()
       mainWindow?.hide()
     }
   })
 
+  mainWindow.on('closed', () => {
+    cancelApprovalsHook?.()
+    mainWindow = null
+  })
+
+  mainWindow.webContents.on('will-navigate', (event, navigationUrl) => {
+    if (!isAllowedRendererNavigation(navigationUrl)) {
+      event.preventDefault()
+      if (isAllowedExternalUrl(navigationUrl)) {
+        void shell.openExternal(navigationUrl)
+      }
+    }
+  })
+
   mainWindow.webContents.setWindowOpenHandler((details) => {
-    void shell.openExternal(details.url)
+    if (isAllowedExternalUrl(details.url)) {
+      void shell.openExternal(details.url)
+    }
     return { action: 'deny' }
   })
 
@@ -67,16 +185,14 @@ function createWindow(): void {
 }
 
 function setupTray(): void {
+  if (brandIcon.isEmpty()) return
   try {
-    tray = new Tray(createFallbackIcon())
+    tray = new Tray(brandIcon)
     tray.setToolTip('ChatPP AI Workspace')
     const menu = Menu.buildFromTemplate([
       {
         label: '显示 ChatPP',
-        click: () => {
-          mainWindow?.show()
-          mainWindow?.focus()
-        }
+        click: () => showOrCreateMainWindow()
       },
       { type: 'separator' },
       {
@@ -88,73 +204,116 @@ function setupTray(): void {
       }
     ])
     tray.setContextMenu(menu)
-    tray.on('double-click', () => {
-      mainWindow?.show()
-      mainWindow?.focus()
-    })
+    tray.on('double-click', () => showOrCreateMainWindow())
   } catch {
-    // Tray optional if OS environment disallows it
+    tray = null
   }
 }
 
-function registerShortcut(): void {
-  const shortcut = store.getSettings().globalShortcut || 'Alt+Space'
+function applyRuntimeSettings(settings: AppSettings): void {
+  // 1. Apply proxy settings to Electron session & Node undici fetch
+  const rawProxy = settings.proxyUrl?.trim() || ''
+  if (rawProxy) {
+    try {
+      const parsed = new URL(rawProxy)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        setGlobalDispatcher(new ProxyAgent(parsed.toString()))
+        void session.defaultSession.setProxy({ proxyRules: parsed.toString() }).catch(() => {})
+      } else {
+        void session.defaultSession.setProxy({ proxyRules: rawProxy }).catch(() => {})
+      }
+    } catch {
+      // Ignore malformed proxy while user edits
+    }
+  } else {
+    setGlobalDispatcher(new EnvHttpProxyAgent())
+    void session.defaultSession.setProxy({ mode: 'system' }).catch(() => {})
+  }
+
+  // 2. Re-register global shortcut
+  globalShortcut.unregisterAll()
+  const shortcut = settings.globalShortcut?.trim() || 'CommandOrControl+Shift+Space'
   try {
     globalShortcut.register(shortcut, () => {
-      if (!mainWindow) return
+      if (!mainWindow || mainWindow.isDestroyed()) {
+        createWindow()
+        return
+      }
       if (mainWindow.isVisible() && mainWindow.isFocused()) {
         mainWindow.hide()
       } else {
-        mainWindow.show()
-        mainWindow.focus()
+        showOrCreateMainWindow()
       }
     })
   } catch {
-    // Ignore shortcut registration conflict with another app
+    // Ignore invalid accelerator strings
   }
 }
 
-app.whenReady().then(() => {
-  electronApp.setAppUserModelId('com.chatpp.desktop')
-
-  app.on('browser-window-created', (_, window) => {
-    optimizer.watchWindowShortcuts(window)
+const gotSingleInstanceLock = app.requestSingleInstanceLock()
+if (!gotSingleInstanceLock) {
+  app.quit()
+} else {
+  app.on('second-instance', () => {
+    showOrCreateMainWindow()
   })
 
-  registerIpcHandlers({
-    mainWindowGetter: () => mainWindow,
-    store,
-    mcpManager,
-    streamEngine
-  })
+  app.whenReady().then(() => {
+    electronApp.setAppUserModelId('com.chatpp.desktop')
 
-  createWindow()
-  setupTray()
-  registerShortcut()
+    store = new LocalStore()
+    mcpManager = new MCPManager()
+    const streamEngine = new StreamEngine()
 
-  // Auto-connect enabled MCP servers in background
-  setTimeout(() => {
-    for (const server of store.getMCPServers()) {
-      if (server.enabled) {
-        void mcpManager.connectServer(server)
+    app.on('browser-window-created', (_, window) => {
+      optimizer.watchWindowShortcuts(window)
+    })
+
+    const ipcHooks = registerIpcHandlers({
+      mainWindowGetter: () => mainWindow,
+      store,
+      mcpManager,
+      streamEngine,
+      onSettingsApplied: applyRuntimeSettings
+    })
+    cancelApprovalsHook = ipcHooks.cancelApprovalsForWindow
+
+    createWindow()
+    setupTray()
+    applyRuntimeSettings(store.getSettings())
+
+    const servers = store.getMCPServers()
+    setTimeout(() => {
+      for (const server of servers) {
+        if (server.enabled) {
+          void mcpManager?.connectServer(server)
+        }
       }
-    }
-  }, 600)
+    }, 300)
 
-  app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow()
-    else mainWindow?.show()
+    app.on('activate', () => {
+      showOrCreateMainWindow()
+    })
   })
-})
 
-app.on('before-quit', () => {
-  isQuitting = true
-  globalShortcut.unregisterAll()
-  void mcpManager.disconnectAll()
-})
+  app.on('before-quit', (e) => {
+    isQuitting = true
+    globalShortcut.unregisterAll()
+    if (!mcpCleanedUp && mcpManager) {
+      e.preventDefault()
+      mcpCleanedUp = true
+      void Promise.race([
+        mcpManager.disconnectAll(),
+        new Promise<void>((resolve) => setTimeout(resolve, 2000))
+      ]).finally(() => {
+        app.quit()
+      })
+    }
+  })
 
-app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin' && !store.getSettings().minimizeToTray) {
-    app.quit()
-  }
-})
+  app.on('window-all-closed', () => {
+    if (process.platform !== 'darwin' && !(store?.getSettings().minimizeToTray && tray !== null)) {
+      app.quit()
+    }
+  })
+}

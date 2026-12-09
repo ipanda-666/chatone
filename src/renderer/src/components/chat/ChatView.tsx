@@ -9,6 +9,7 @@ import {
   Download,
   Eye,
   FolderOpen,
+  KeyRound,
   MessageSquarePlus,
   Search,
   SlidersHorizontal,
@@ -33,6 +34,7 @@ export const ChatView: React.FC = () => {
   const artifact = useAppStore((s) => s.artifact)
   const workPanelOpen = useAppStore((s) => s.workPanelOpen)
 
+  const setActiveTab = useAppStore((s) => s.setActiveTab)
   const createConversation = useAppStore((s) => s.createConversation)
   const setConversationModel = useAppStore((s) => s.setConversationModel)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
@@ -59,6 +61,7 @@ export const ChatView: React.FC = () => {
   const exportRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const autoScrollRef = useRef(true)
+  const exportTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -73,8 +76,20 @@ export const ChatView: React.FC = () => {
       }
     }
     document.addEventListener('mousedown', onDocClick)
-    return () => document.removeEventListener('mousedown', onDocClick)
+    return () => {
+      document.removeEventListener('mousedown', onDocClick)
+      if (exportTimerRef.current) clearTimeout(exportTimerRef.current)
+    }
   }, [])
+
+  useEffect(() => {
+    if (!promptModalOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setPromptModalOpen(false)
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [promptModalOpen])
 
   useEffect(() => {
     if (activeConv) {
@@ -120,10 +135,11 @@ export const ChatView: React.FC = () => {
   const currentProvider = useMemo(() => {
     if (!activeConv) return undefined
     const pid = activeConv.providerId || settings.defaultProviderId
+    const matched = pid ? providers.find((p) => p.id === pid && p.enabled) : undefined
     return (
-      providers.find((p) => p.id === pid) ??
+      matched ??
       providers.find((p) => p.enabled && p.models.length > 0) ??
-      providers[0]
+      providers.find((p) => p.enabled)
     )
   }, [activeConv, providers, settings.defaultProviderId])
 
@@ -135,6 +151,17 @@ export const ChatView: React.FC = () => {
 
   const currentModelInfo = currentProvider?.models.find((m) => m.id === currentModelId)
   const activePreset = presets.find((p) => p.id === activeConv?.settings.presetId)
+
+  const hasReadyProvider = useMemo(
+    () =>
+      providers.some(
+        (p) =>
+          p.enabled &&
+          p.models.length > 0 &&
+          (p.protocol === 'ollama' || Boolean(p.apiKey.trim()))
+      ),
+    [providers]
+  )
 
   const filteredProviders = useMemo(() => {
     const q = modelSearch.trim().toLowerCase()
@@ -179,18 +206,22 @@ export const ChatView: React.FC = () => {
     setPromptModalOpen(false)
   }
 
+  const showExportNotice = (msg: string) => {
+    setExportStatus(msg)
+    if (exportTimerRef.current) clearTimeout(exportTimerRef.current)
+    exportTimerRef.current = window.setTimeout(() => setExportStatus(null), 2000)
+  }
+
   const handleExport = async (format: 'markdown' | 'html' | 'json' | 'doc') => {
     if (!activeConv) return
     setExportOpen(false)
     try {
       const res = await getBridge().exportConversation(activeConv, format)
       if (res.saved) {
-        setExportStatus('导出成功')
-        setTimeout(() => setExportStatus(null), 2000)
+        showExportNotice('导出成功')
       }
     } catch {
-      setExportStatus('导出失败')
-      setTimeout(() => setExportStatus(null), 2000)
+      showExportNotice('导出失败')
     }
   }
 
@@ -475,9 +506,14 @@ export const ChatView: React.FC = () => {
                     value={activeConv.settings.maxTokens ?? ''}
                     onChange={(e) => {
                       const val = e.target.value.trim()
-                      void updateConversationSettings(activeConv.id, {
-                        maxTokens: val ? Math.max(1, parseInt(val, 10)) : undefined
-                      })
+                      if (!val) {
+                        void updateConversationSettings(activeConv.id, { maxTokens: undefined })
+                        return
+                      }
+                      const parsed = parseInt(val, 10)
+                      if (Number.isFinite(parsed) && parsed > 0) {
+                        void updateConversationSettings(activeConv.id, { maxTokens: parsed })
+                      }
                     }}
                     className="w-full rounded-lg border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none focus:border-indigo-400"
                   />
@@ -594,16 +630,44 @@ export const ChatView: React.FC = () => {
                 今天想一起解决什么问题？
               </h1>
               <p className="mt-1.5 text-sm text-zinc-500 dark:text-zinc-400 text-center max-w-md">
-                当前模型：<span className="font-medium text-zinc-700 dark:text-zinc-200">{currentModelInfo?.name || currentModelId}</span>
+                当前模型：
+                <span className="font-medium text-zinc-700 dark:text-zinc-200">
+                  {currentModelInfo?.name || currentModelId}
+                </span>
                 {activePreset ? ` · 预设：${activePreset.icon} ${activePreset.name}` : ''}
               </p>
+
+              {!hasReadyProvider && (
+                <div className="mt-6 flex w-full items-center justify-between gap-4 rounded-2xl border border-amber-200 bg-amber-50/80 px-4 py-3.5 text-left dark:border-amber-500/30 dark:bg-amber-500/10">
+                  <div className="flex items-start gap-3">
+                    <div className="mt-0.5 flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-xl bg-amber-500/15 text-amber-600 dark:text-amber-300">
+                      <KeyRound className="h-4 w-4" />
+                    </div>
+                    <div>
+                      <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
+                        欢迎使用 ChatPP！请先配置一个模型服务商
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300/80">
+                        支持 OpenAI、Claude、Gemini、DeepSeek、OpenRouter 或本地 Ollama（无需 Key）。
+                      </div>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('settings')}
+                    className="flex-shrink-0 rounded-xl bg-amber-600 hover:bg-amber-700 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition-colors"
+                  >
+                    立即配置
+                  </button>
+                </div>
+              )}
 
               {/* Quick-Start Preset Cards */}
               {presets.length > 0 && (
                 <div className="mt-8 w-full">
                   <div className="mb-3 flex items-center justify-between text-xs font-medium text-zinc-400 dark:text-zinc-500 px-1">
                     <span>快速选择助手预设</span>
-                    <span>输入 / 调用指令 · @ 切换预设</span>
+                    <span>输入 / 调用指令 · @ 切换预设 · Ctrl+K 全局切换</span>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
                     {presets.slice(0, 6).map((preset) => {

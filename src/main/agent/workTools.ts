@@ -1,6 +1,7 @@
-import { exec } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import {
   existsSync,
+  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
@@ -9,10 +10,10 @@ import {
   writeFileSync
 } from 'node:fs'
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path'
-import { promisify } from 'node:util'
 import type { FileTreeEntry } from '@shared/types'
 
-const execAsync = promisify(exec)
+const MAX_READ_FILE_BYTES = 5 * 1024 * 1024 // 5 MB
+const MAX_SEARCH_FILE_BYTES = 1024 * 1024 // 1 MB
 
 export const WORKSPACE_IGNORED_DIRS = new Set([
   'node_modules',
@@ -139,14 +140,12 @@ function isSubPath(rootReal: string, targetReal: string): boolean {
   return rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
 }
 
-function findNearestExistingAncestor(target: string): string | null {
-  let curr = target
-  while (!existsSync(curr)) {
-    const parent = dirname(curr)
-    if (parent === curr) return null
-    curr = parent
+function lstatSafe(p: string) {
+  try {
+    return lstatSync(p)
+  } catch {
+    return null
   }
-  return curr
 }
 
 export function resolveInsideWorkspace(workDir: string, inputPath = '.'): string {
@@ -167,19 +166,32 @@ export function resolveInsideWorkspace(workDir: string, inputPath = '.'): string
     throw new Error(`路径越界：${inputPath} 不在工作区目录内`)
   }
 
+  // Walk every segment from rootResolved to targetResolved to detect symlinks (including dangling ones)
+  const relParts = relative(rootResolved, targetResolved)
+    .split(sep)
+    .filter((seg) => seg && seg !== '.')
+
+  let curr = rootResolved
+  for (const part of relParts) {
+    curr = resolve(curr, part)
+    const lst = lstatSafe(curr)
+    if (!lst) break
+    if (lst.isSymbolicLink()) {
+      // Reject dangling or escaping symlinks
+      if (!existsSync(curr)) {
+        throw new Error(`安全拒绝：不允许访问悬空符号链接 "${inputPath}"`)
+      }
+      const real = realpathSync(curr)
+      if (!isSubPath(rootReal, real)) {
+        throw new Error(`符号链接越界：${inputPath} 指向工作区外部`)
+      }
+    }
+  }
+
   if (existsSync(targetResolved)) {
     const targetReal = realpathSync(targetResolved)
     if (!isSubPath(rootReal, targetReal)) {
       throw new Error(`符号链接越界：${inputPath} 指向工作区外部`)
-    }
-  } else {
-    const ancestor = findNearestExistingAncestor(dirname(targetResolved))
-    if (!ancestor) {
-      throw new Error(`无效路径：${inputPath}`)
-    }
-    const ancestorReal = realpathSync(ancestor)
-    if (!isSubPath(rootReal, ancestorReal)) {
-      throw new Error(`符号链接越界：${inputPath} 的父目录指向工作区外部`)
     }
   }
 
@@ -216,6 +228,7 @@ export async function listWorkspaceTree(
     const entries: FileTreeEntry[] = []
     for (const d of dirents) {
       if (count >= maxEntries) break
+      if (d.isSymbolicLink()) continue
       if (d.isDirectory() && WORKSPACE_IGNORED_DIRS.has(d.name)) continue
 
       const fullPath = resolve(currentDir, d.name)
@@ -258,7 +271,7 @@ function handleListDir(workDir: string, rawPath?: string): string {
   }
 
   const dirents = readdirSync(target, { withFileTypes: true })
-    .filter((d) => !(d.isDirectory() && WORKSPACE_IGNORED_DIRS.has(d.name)))
+    .filter((d) => !d.isSymbolicLink() && !(d.isDirectory() && WORKSPACE_IGNORED_DIRS.has(d.name)))
     .sort((a, b) => {
       if (a.isDirectory() !== b.isDirectory()) return a.isDirectory() ? -1 : 1
       return a.name.localeCompare(b.name)
@@ -293,13 +306,26 @@ function handleReadFile(
     throw new Error(`文件不存在: ${rawPath}`)
   }
 
-  const content = readFileSync(target, 'utf8')
+  const st = statSync(target)
+  if (st.size > MAX_READ_FILE_BYTES) {
+    throw new Error(`文件过大 (${(st.size / 1024 / 1024).toFixed(2)} MB)，单次最多读取 5 MB 文本文件`)
+  }
+
+  const buf = readFileSync(target)
+  if (buf.subarray(0, 4096).includes(0)) {
+    throw new Error(`文件 "${rawPath}" 为二进制文件，无法作为文本读取`)
+  }
+
+  const content = buf.toString('utf8')
   const lines = content.split(/\r?\n/)
 
-  const start = Math.max(1, Math.floor(startLine ?? 1))
-  const end = Math.min(lines.length, Math.floor(endLine ?? lines.length))
-
-  if (startLine !== undefined || endLine !== undefined) {
+  const hasRange = startLine !== undefined || endLine !== undefined
+  if (hasRange) {
+    const start = Number.isFinite(startLine) ? Math.max(1, Math.floor(startLine!)) : 1
+    const end = Number.isFinite(endLine)
+      ? Math.min(lines.length, Math.floor(endLine!))
+      : lines.length
+    if (end < start) return '(行号范围为空)'
     const slice = lines.slice(start - 1, end)
     return slice.map((line, i) => `${start + i}: ${line}`).join('\n').slice(0, 100000)
   }
@@ -315,8 +341,10 @@ async function handleWriteFile(
   rawPath: string,
   content: string,
   autoApprove: boolean,
-  requestApproval?: AgentApprovalCallback
+  requestApproval?: AgentApprovalCallback,
+  signal?: AbortSignal
 ): Promise<string> {
+  if (signal?.aborted) throw new Error('已取消文件写入')
   const target = resolveInsideWorkspace(workDir, rawPath)
   const relPath = relative(resolve(workDir), target).replace(/\\/g, '/') || rawPath
 
@@ -329,13 +357,18 @@ async function handleWriteFile(
       commandOrPath: relPath,
       description: `写入工作区文件 "${relPath}" (${content.length} 字符)`
     })
+    if (signal?.aborted) {
+      throw new Error('操作已取消，中止文件写入')
+    }
     if (!approved) {
       throw new Error(`用户拒绝了文件写入请求: ${relPath}`)
     }
   }
 
-  mkdirSync(dirname(target), { recursive: true })
-  writeFileSync(target, content, 'utf8')
+  // Re-verify inside workspace after approval to prevent TOCTOU symlink swaps
+  const verifiedTarget = resolveInsideWorkspace(workDir, rawPath)
+  mkdirSync(dirname(verifiedTarget), { recursive: true })
+  writeFileSync(verifiedTarget, content, 'utf8')
   return `已成功写入 ${relPath} (${Buffer.byteLength(content, 'utf8')} 字节)`
 }
 
@@ -350,9 +383,37 @@ function handleSearchFiles(
   }
   const startDir = resolveInsideWorkspace(workDir, rawPath ?? '.')
   const rootResolved = resolve(workDir)
-  const limit = Math.max(1, Math.min(100, Math.floor(maxResults || 30)))
+  const limit = Number.isFinite(maxResults)
+    ? Math.max(1, Math.min(100, Math.floor(maxResults)))
+    : 30
   const lowerQuery = query.toLowerCase()
   const matches: string[] = []
+
+  const scanFile = (full: string): void => {
+    let st
+    try {
+      st = statSync(full)
+    } catch {
+      return
+    }
+    if (!st.isFile() || st.size > MAX_SEARCH_FILE_BYTES) return
+    let text: string
+    try {
+      const buf = readFileSync(full)
+      if (buf.subarray(0, 4096).includes(0)) return
+      text = buf.toString('utf8')
+    } catch {
+      return
+    }
+    const rel = relative(rootResolved, full).replace(/\\/g, '/')
+    const lines = text.split(/\r?\n/)
+    for (let i = 0; i < lines.length; i++) {
+      if (lines[i].toLowerCase().includes(lowerQuery)) {
+        matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 240)}`)
+        if (matches.length >= limit) break
+      }
+    }
+  }
 
   const walk = (dir: string): void => {
     if (matches.length >= limit) return
@@ -364,56 +425,44 @@ function handleSearchFiles(
     }
     for (const d of dirents) {
       if (matches.length >= limit) break
+      if (d.isSymbolicLink()) continue
       if (d.isDirectory()) {
         if (!WORKSPACE_IGNORED_DIRS.has(d.name)) {
           walk(resolve(dir, d.name))
         }
         continue
       }
-
-      const full = resolve(dir, d.name)
-      let stat
-      try {
-        stat = statSync(full)
-      } catch {
-        continue
-      }
-      // Skip large or likely binary files (> 1MB)
-      if (stat.size > 1024 * 1024) continue
-
-      let text: string
-      try {
-        const buf = readFileSync(full)
-        if (buf.includes(0)) continue
-        text = buf.toString('utf8')
-      } catch {
-        continue
-      }
-
-      const rel = relative(rootResolved, full).replace(/\\/g, '/')
-      const lines = text.split(/\r?\n/)
-      for (let i = 0; i < lines.length; i++) {
-        if (lines[i].toLowerCase().includes(lowerQuery)) {
-          matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 240)}`)
-          if (matches.length >= limit) break
-        }
-      }
+      scanFile(resolve(dir, d.name))
     }
   }
 
   if (statSync(startDir).isDirectory()) {
     walk(startDir)
   } else {
-    const text = readFileSync(startDir, 'utf8')
-    const rel = relative(rootResolved, startDir).replace(/\\/g, '/')
-    text.split(/\r?\n/).forEach((line, i) => {
-      if (matches.length < limit && line.toLowerCase().includes(lowerQuery)) {
-        matches.push(`${rel}:${i + 1}: ${line.trim().slice(0, 240)}`)
-      }
-    })
+    scanFile(startDir)
   }
 
   return matches.length > 0 ? matches.join('\n') : `未找到包含 "${query}" 的匹配项`
+}
+
+function killProcessTree(pid: number): void {
+  if (!pid || pid <= 0) return
+  try {
+    if (process.platform === 'win32') {
+      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+        windowsHide: true,
+        stdio: 'ignore'
+      })
+    } else {
+      process.kill(-pid, 'SIGKILL')
+    }
+  } catch {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // ignore
+    }
+  }
 }
 
 async function handleRunCommand(
@@ -421,8 +470,10 @@ async function handleRunCommand(
   command: string,
   rawCwd: string | undefined,
   autoApprove: boolean,
-  requestApproval?: AgentApprovalCallback
+  requestApproval?: AgentApprovalCallback,
+  signal?: AbortSignal
 ): Promise<string> {
+  if (signal?.aborted) throw new Error('已取消命令执行')
   if (!command.trim()) {
     throw new Error('命令不能为空')
   }
@@ -443,32 +494,90 @@ async function handleRunCommand(
       commandOrPath: command,
       description: `在工作区 "${relCwd}" 执行命令: ${command}`
     })
+    if (signal?.aborted) {
+      throw new Error('操作已取消，中止命令执行')
+    }
     if (!approved) {
       throw new Error(`用户拒绝了命令执行请求: ${command}`)
     }
   }
 
-  try {
-    const { stdout, stderr } = await execAsync(command, {
-      cwd,
-      timeout: 30000,
-      maxBuffer: 1024 * 1024 * 2,
-      windowsHide: true
+  // Re-verify cwd after approval
+  const verifiedCwd = resolveInsideWorkspace(workDir, rawCwd ?? '.')
+
+  return new Promise<string>((resolvePromise, rejectPromise) => {
+    const child = spawn(command, {
+      cwd: verifiedCwd,
+      shell: true,
+      windowsHide: true,
+      detached: process.platform !== 'win32'
     })
-    const out = [stdout?.trim() ? `[stdout]\n${stdout.trim()}` : '', stderr?.trim() ? `[stderr]\n${stderr.trim()}` : '']
-      .filter(Boolean)
-      .join('\n\n')
-    return (out || '(命令执行成功，无输出)').slice(0, 60000)
-  } catch (err: unknown) {
-    const e = err as { code?: number; stdout?: string; stderr?: string; message?: string }
-    const parts = [
-      `退出码: ${e.code ?? 'error'}`,
-      e.stdout?.trim() ? `[stdout]\n${e.stdout.trim()}` : '',
-      e.stderr?.trim() ? `[stderr]\n${e.stderr.trim()}` : '',
-      !e.stdout && !e.stderr && e.message ? e.message : ''
-    ].filter(Boolean)
-    throw new Error(parts.join('\n\n').slice(0, 60000))
-  }
+
+    const maxBytes = 1024 * 1024 * 2
+    let stdout = ''
+    let stderr = ''
+    let settled = false
+    let timedOut = false
+    let aborted = false
+
+    const cleanup = () => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', onAbort)
+    }
+
+    const onAbort = () => {
+      if (settled) return
+      aborted = true
+      if (child.pid) killProcessTree(child.pid)
+    }
+
+    const timer = setTimeout(() => {
+      if (settled) return
+      timedOut = true
+      if (child.pid) killProcessTree(child.pid)
+    }, 30000)
+
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stdout.length < maxBytes) stdout += chunk.toString('utf8')
+    })
+    child.stderr?.on('data', (chunk: Buffer) => {
+      if (stderr.length < maxBytes) stderr += chunk.toString('utf8')
+    })
+
+    child.on('error', (err) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      rejectPromise(new Error(`命令启动失败: ${err.message}`))
+    })
+
+    child.on('close', (code) => {
+      if (settled) return
+      settled = true
+      cleanup()
+      if (aborted) {
+        rejectPromise(new Error('命令执行被用户中止'))
+        return
+      }
+      if (timedOut) {
+        rejectPromise(new Error(`命令执行超时 (30s)\n${stdout.trim()}\n${stderr.trim()}`.slice(0, 60000)))
+        return
+      }
+      const out = [
+        stdout.trim() ? `[stdout]\n${stdout.trim()}` : '',
+        stderr.trim() ? `[stderr]\n${stderr.trim()}` : ''
+      ]
+        .filter(Boolean)
+        .join('\n\n')
+      if (code === 0) {
+        resolvePromise((out || '(命令执行成功，无输出)').slice(0, 60000))
+      } else {
+        rejectPromise(new Error(`退出码: ${code ?? 'error'}\n\n${out}`.slice(0, 60000)))
+      }
+    })
+  })
 }
 
 export async function executeWorkTool(
@@ -478,41 +587,63 @@ export async function executeWorkTool(
     workDir: string
     autoApproveAgent: boolean
     requestApproval?: AgentApprovalCallback
+    signal?: AbortSignal
   }
 ): Promise<string> {
   switch (toolName) {
     case 'list_dir':
       return handleListDir(opts.workDir, typeof args.path === 'string' ? args.path : undefined)
-    case 'read_file':
+    case 'read_file': {
+      if (typeof args.path !== 'string' || !args.path.trim()) {
+        throw new Error('read_file 参数错误：缺少有效的 path 字符串')
+      }
       return handleReadFile(
         opts.workDir,
-        String(args.path ?? ''),
+        args.path,
         typeof args.startLine === 'number' ? args.startLine : undefined,
         typeof args.endLine === 'number' ? args.endLine : undefined
       )
-    case 'write_file':
+    }
+    case 'write_file': {
+      if (typeof args.path !== 'string' || !args.path.trim()) {
+        throw new Error('write_file 参数错误：缺少有效的 path 字符串')
+      }
+      if (typeof args.content !== 'string') {
+        throw new Error('write_file 参数错误：content 必须是字符串')
+      }
       return handleWriteFile(
         opts.workDir,
-        String(args.path ?? ''),
-        String(args.content ?? ''),
+        args.path,
+        args.content,
         opts.autoApproveAgent,
-        opts.requestApproval
+        opts.requestApproval,
+        opts.signal
       )
-    case 'search_files':
+    }
+    case 'search_files': {
+      if (typeof args.query !== 'string' || !args.query.trim()) {
+        throw new Error('search_files 参数错误：缺少有效的 query 字符串')
+      }
       return handleSearchFiles(
         opts.workDir,
-        String(args.query ?? ''),
+        args.query,
         typeof args.path === 'string' ? args.path : undefined,
         typeof args.maxResults === 'number' ? args.maxResults : undefined
       )
-    case 'run_command':
+    }
+    case 'run_command': {
+      if (typeof args.command !== 'string' || !args.command.trim()) {
+        throw new Error('run_command 参数错误：缺少有效的 command 字符串')
+      }
       return handleRunCommand(
         opts.workDir,
-        String(args.command ?? ''),
+        args.command,
         typeof args.cwd === 'string' ? args.cwd : undefined,
         opts.autoApproveAgent,
-        opts.requestApproval
+        opts.requestApproval,
+        opts.signal
       )
+    }
     default:
       throw new Error(`未知的工作区工具: ${toolName}`)
   }

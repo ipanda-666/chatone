@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react'
-import { Loader2 } from 'lucide-react'
-import { useAppStore } from '@/store/useAppStore'
+import { Loader2, RefreshCw } from 'lucide-react'
+import { useAppStore, type NavTab } from '@/store/useAppStore'
 import { Sidebar } from '@/components/layout/Sidebar'
+import { ArtifactDrawer } from '@/components/layout/ArtifactDrawer'
+import { WorkPanel } from '@/components/layout/WorkPanel'
 import { ChatView } from '@/components/chat/ChatView'
 import { CompareView } from '@/components/compare/CompareView'
 import { PresetsView } from '@/components/presets/PresetsView'
@@ -10,6 +12,7 @@ import { MCPView } from '@/components/mcp/MCPView'
 import { SettingsView } from '@/components/settings/SettingsView'
 import { QuickSwitcher } from '@/components/modals/QuickSwitcher'
 import { ApprovalModal } from '@/components/modals/ApprovalModal'
+import { cn } from '@/lib/utils'
 
 export default function App() {
   const initialized = useAppStore((s) => s.initialized)
@@ -20,12 +23,27 @@ export default function App() {
   const setQuickSwitcherOpen = useAppStore((s) => s.setQuickSwitcherOpen)
 
   const [bootError, setBootError] = useState<string | null>(null)
+  const [visitedTabs, setVisitedTabs] = useState<Set<NavTab>>(() => new Set(['chat']))
 
-  useEffect(() => {
+  const runBootstrap = () => {
+    setBootError(null)
     bootstrap().catch((err) => {
       setBootError(err instanceof Error ? err.message : String(err))
     })
-  }, [bootstrap])
+  }
+
+  useEffect(() => {
+    runBootstrap()
+  }, [])
+
+  useEffect(() => {
+    setVisitedTabs((prev) => {
+      if (prev.has(activeTab)) return prev
+      const next = new Set(prev)
+      next.add(activeTab)
+      return next
+    })
+  }, [activeTab])
 
   useEffect(() => {
     const root = document.documentElement
@@ -44,12 +62,13 @@ export default function App() {
   }, [theme])
 
   useEffect(() => {
-    document.documentElement.dataset.fontSize = fontSize
+    document.documentElement.dataset.fontSize = fontSize || 'md'
   }, [fontSize])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        if (useAppStore.getState().pendingApprovals.length > 0) return
         e.preventDefault()
         const currentlyOpen = useAppStore.getState().quickSwitcherOpen
         setQuickSwitcherOpen(!currentlyOpen)
@@ -67,6 +86,14 @@ export default function App() {
             ChatPP 初始化失败
           </h1>
           <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">{bootError}</p>
+          <button
+            type="button"
+            onClick={runBootstrap}
+            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 transition-colors"
+          >
+            <RefreshCw className="h-3.5 w-3.5" />
+            <span>重试加载</span>
+          </button>
         </div>
       </div>
     )
@@ -84,13 +111,49 @@ export default function App() {
   return (
     <div className="flex h-screen w-screen overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
       <Sidebar />
-      <main className="min-w-0 flex-1 overflow-hidden">
-        {activeTab === 'chat' && <ChatView />}
-        {activeTab === 'compare' && <CompareView />}
-        {activeTab === 'presets' && <PresetsView />}
-        {activeTab === 'knowledge' && <KnowledgeView />}
-        {activeTab === 'mcp' && <MCPView />}
-        {activeTab === 'settings' && <SettingsView />}
+      <main className="relative flex min-w-0 flex-1 overflow-hidden">
+        <div
+          className={cn(
+            'relative flex min-w-0 flex-1 overflow-hidden',
+            activeTab !== 'chat' && 'hidden'
+          )}
+        >
+          <div className="min-w-0 flex-1 overflow-hidden">
+            <ChatView />
+          </div>
+          <WorkPanel />
+          <ArtifactDrawer />
+        </div>
+
+        {visitedTabs.has('compare') && (
+          <div className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'compare' && 'hidden')}>
+            <CompareView />
+          </div>
+        )}
+        {visitedTabs.has('presets') && (
+          <div className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'presets' && 'hidden')}>
+            <PresetsView />
+          </div>
+        )}
+        {visitedTabs.has('knowledge') && (
+          <div
+            className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'knowledge' && 'hidden')}
+          >
+            <KnowledgeView />
+          </div>
+        )}
+        {visitedTabs.has('mcp') && (
+          <div className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'mcp' && 'hidden')}>
+            <MCPView />
+          </div>
+        )}
+        {visitedTabs.has('settings') && (
+          <div
+            className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'settings' && 'hidden')}
+          >
+            <SettingsView />
+          </div>
+        )}
       </main>
       <QuickSwitcher />
       <ApprovalModal />

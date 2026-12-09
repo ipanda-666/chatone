@@ -10,10 +10,15 @@ files:
   - "!tsconfig.*"
 asarUnpack:
   - resources/**
+  - node_modules/pdfjs-dist/**
 win:
   executableName: ChatPP
+  signAndEditExecutable: false
   target:
     - target: nsis
+      arch:
+        - x64
+    - target: portable
       arch:
         - x64
 nsis:
@@ -30,6 +35,7 @@ mac:
         - arm64
         - x64
 linux:
+  maintainer: ChatPP <dev@chatpp.local>
   target:
     - AppImage
     - deb

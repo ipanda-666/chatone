@@ -1,5 +1,6 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
+  AlertCircle,
   ChevronDown,
   ChevronRight,
   Edit3,
@@ -29,7 +30,7 @@ const MCP_TEMPLATES: MCPTemplate[] = [
     label: 'Filesystem (本地文件)',
     config: {
       name: 'Filesystem',
-      description: '读写指定本地目录的文件',
+      description: '读写指定本地目录的文件（请按需修改末尾目录路径）',
       transport: 'stdio',
       command: 'npx',
       args: ['-y', '@modelcontextprotocol/server-filesystem', '.'],
@@ -70,6 +71,41 @@ const MCP_TEMPLATES: MCPTemplate[] = [
   }
 ]
 
+function parseCommandArgs(input: string): string[] {
+  const args: string[] = []
+  let current = ''
+  let quote: '"' | "'" | null = null
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]
+    if (quote) {
+      if (ch === '\\' && quote === '"' && i + 1 < input.length) {
+        current += input[++i]
+      } else if (ch === quote) {
+        quote = null
+      } else {
+        current += ch
+      }
+    } else if (ch === '"' || ch === "'") {
+      quote = ch
+    } else if (/\s/.test(ch)) {
+      if (current.length > 0) {
+        args.push(current)
+        current = ''
+      }
+    } else {
+      current += ch
+    }
+  }
+  if (current.length > 0) args.push(current)
+  return args
+}
+
+function formatCommandArgs(args: string[]): string {
+  return args
+    .map((a) => (/[\s"']/.test(a) ? `"${a.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"` : a))
+    .join(' ')
+}
+
 function buildDefaultArgsJson(tool: MCPToolInfo): string {
   const schema = tool.inputSchema as
     | { properties?: Record<string, { type?: string; default?: unknown }> }
@@ -98,6 +134,7 @@ export function MCPView() {
 
   const [connectingIds, setConnectingIds] = useState<Record<string, boolean>>({})
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({})
+  const [viewError, setViewError] = useState<string | null>(null)
 
   // Server editor modal
   const [modalOpen, setModalOpen] = useState(false)
@@ -114,9 +151,21 @@ export function MCPView() {
   const [toolOutput, setToolOutput] = useState<string | null>(null)
   const [toolError, setToolError] = useState<string | null>(null)
 
+  useEffect(() => {
+    if (!modalOpen && !tester) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setModalOpen(false)
+        setTester(null)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [modalOpen, tester])
+
   const openEditor = (server: MCPServerConfig) => {
     setEditing({ ...server })
-    setArgsText((server.args ?? []).join(' '))
+    setArgsText(formatCommandArgs(server.args ?? []))
     setEnvText(
       server.env
         ? Object.entries(server.env)
@@ -149,10 +198,27 @@ export function MCPView() {
       setFormError('请填写服务器名称')
       return
     }
+    if (editing.transport === 'stdio' && !editing.command?.trim()) {
+      setFormError('stdio 传输协议必须填写启动命令 (Command)')
+      return
+    }
+    if (editing.transport !== 'stdio' && !/^https?:\/\//i.test((editing.url || '').trim())) {
+      setFormError('远程传输协议必须填写有效的 http:// 或 https:// URL')
+      return
+    }
+
     let parsedHeaders: Record<string, string> | undefined
     if (headersText.trim()) {
       try {
-        parsedHeaders = JSON.parse(headersText) as Record<string, string>
+        const raw = JSON.parse(headersText) as unknown
+        if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+          setFormError('Headers 必须是 JSON 键值对对象')
+          return
+        }
+        parsedHeaders = {}
+        for (const [k, v] of Object.entries(raw as Record<string, unknown>)) {
+          parsedHeaders[k] = String(v ?? '')
+        }
       } catch {
         setFormError('Headers 必须是合法的 JSON 对象')
         return
@@ -172,37 +238,43 @@ export function MCPView() {
     const next: MCPServerConfig = {
       ...editing,
       name: editing.name.trim(),
-      args:
-        editing.transport === 'stdio'
-          ? argsText
-              .trim()
-              .split(/\s+/)
-              .filter(Boolean)
-          : undefined,
+      command: editing.transport === 'stdio' ? editing.command?.trim() : undefined,
+      url: editing.transport !== 'stdio' ? editing.url?.trim() : undefined,
+      args: editing.transport === 'stdio' ? parseCommandArgs(argsText) : undefined,
       env:
         editing.transport === 'stdio' && Object.keys(envMap).length > 0 ? envMap : undefined,
       headers: editing.transport !== 'stdio' ? parsedHeaders : undefined
     }
 
-    await upsertMCPServer(next)
-    setModalOpen(false)
-    setEditing(null)
+    try {
+      await upsertMCPServer(next)
+      setModalOpen(false)
+      setEditing(null)
+    } catch (err) {
+      setFormError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   const handleConnect = async (server: MCPServerConfig) => {
+    setViewError(null)
     setConnectingIds((prev) => ({ ...prev, [server.id]: true }))
     try {
       await connectMCPServer(server)
       setExpandedTools((prev) => ({ ...prev, [server.id]: true }))
+    } catch (err) {
+      setViewError(err instanceof Error ? err.message : String(err))
     } finally {
       setConnectingIds((prev) => ({ ...prev, [server.id]: false }))
     }
   }
 
   const handleDisconnect = async (serverId: string) => {
+    setViewError(null)
     setConnectingIds((prev) => ({ ...prev, [serverId]: true }))
     try {
       await disconnectMCPServer(serverId)
+    } catch (err) {
+      setViewError(err instanceof Error ? err.message : String(err))
     } finally {
       setConnectingIds((prev) => ({ ...prev, [serverId]: false }))
     }
@@ -219,7 +291,12 @@ export function MCPView() {
     if (!tester) return
     let parsedArgs: Record<string, unknown>
     try {
-      parsedArgs = toolArgsJson.trim() ? (JSON.parse(toolArgsJson) as Record<string, unknown>) : {}
+      const raw = toolArgsJson.trim() ? (JSON.parse(toolArgsJson) as unknown) : {}
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        setToolError('参数必须是 JSON 对象')
+        return
+      }
+      parsedArgs = raw as Record<string, unknown>
     } catch {
       setToolError('参数必须是合法的 JSON 对象')
       return
@@ -275,6 +352,13 @@ export function MCPView() {
 
       <div className="flex-1 overflow-y-auto p-6">
         <div className="mx-auto max-w-5xl space-y-6">
+          {viewError && (
+            <div className="flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-4 py-2.5 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+              <AlertCircle className="h-4 w-4 shrink-0" />
+              <span>{viewError}</span>
+            </div>
+          )}
+
           {/* Quick Templates */}
           <section className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
             <div className="mb-2.5 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
@@ -343,7 +427,7 @@ export function MCPView() {
 
                         <div className="mt-1 truncate font-mono text-[11px] text-zinc-500 dark:text-zinc-400">
                           {server.transport === 'stdio'
-                            ? `${server.command || ''} ${(server.args ?? []).join(' ')}`
+                            ? `${server.command || ''} ${formatCommandArgs(server.args ?? [])}`
                             : server.url || ''}
                         </div>
 
@@ -463,8 +547,14 @@ export function MCPView() {
 
       {/* Add/Edit Server Modal */}
       {modalOpen && editing && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setModalOpen(false)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">配置 MCP 服务器</h3>
               <button
@@ -533,13 +623,13 @@ export function MCPView() {
                     </div>
                     <div className="col-span-2">
                       <label className="mb-1 block font-medium text-zinc-500">
-                        参数 (空格分隔)
+                        参数 (空格分隔，含空格路径请加双引号)
                       </label>
                       <input
                         type="text"
                         value={argsText}
                         onChange={(e) => setArgsText(e.target.value)}
-                        placeholder="-y @modelcontextprotocol/server-filesystem ."
+                        placeholder='-y @modelcontextprotocol/server-filesystem "D:\My Folder"'
                         className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                       />
                     </div>
@@ -609,8 +699,14 @@ export function MCPView() {
 
       {/* Tool Call Tester Modal */}
       {tester && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setTester(null)}
+        >
+          <div
+            className="flex max-h-[90vh] w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <div>
                 <h3 className="font-mono text-sm font-semibold text-violet-600 dark:text-violet-400">

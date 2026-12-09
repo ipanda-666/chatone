@@ -1,6 +1,6 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import { IPC_CHANNELS, type ChatPPBridge } from '@shared/ipc-contract'
-import type { AgentApprovalRequest, ChatStreamEvent } from '@shared/types'
+import type { AgentApprovalRequest, ChatStreamEvent, MCPServerStatus } from '@shared/types'
 
 const bridge: ChatPPBridge = {
   getBootstrap: () => ipcRenderer.invoke(IPC_CHANNELS.GET_BOOTSTRAP),
@@ -27,6 +27,13 @@ const bridge: ChatPPBridge = {
   parseDroppedFile: (filePath) => ipcRenderer.invoke(IPC_CHANNELS.PARSE_DROPPED_FILE, filePath),
   parsePastedFile: (name, mimeType, base64Data) =>
     ipcRenderer.invoke(IPC_CHANNELS.PARSE_PASTED_FILE, name, mimeType, base64Data),
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(file) || ''
+    } catch {
+      return ''
+    }
+  },
   pickDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.PICK_DIRECTORY),
   listWorkspaceTree: (dirPath) => ipcRenderer.invoke(IPC_CHANNELS.LIST_WORKSPACE_TREE, dirPath),
 
@@ -40,6 +47,11 @@ const bridge: ChatPPBridge = {
   webSearch: (query, config) => ipcRenderer.invoke(IPC_CHANNELS.WEB_SEARCH, query, config),
 
   getMCPStatuses: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_STATUSES),
+  onMCPStatusChange: (listener) => {
+    const handler = (_: Electron.IpcRendererEvent, statuses: MCPServerStatus[]) => listener(statuses)
+    ipcRenderer.on(IPC_CHANNELS.MCP_STATUS_EVENT, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.MCP_STATUS_EVENT, handler)
+  },
   connectMCPServer: (server) => ipcRenderer.invoke(IPC_CHANNELS.MCP_CONNECT, server),
   disconnectMCPServer: (serverId) => ipcRenderer.invoke(IPC_CHANNELS.MCP_DISCONNECT, serverId),
   callMCPTool: (serverId, toolName, args) =>
@@ -59,7 +71,8 @@ const bridge: ChatPPBridge = {
   importFullBackup: () => ipcRenderer.invoke(IPC_CHANNELS.IMPORT_BACKUP),
   exportMobilePairingJson: (includeSecrets) =>
     ipcRenderer.invoke(IPC_CHANNELS.EXPORT_PAIRING, includeSecrets),
-  backupWebDAV: (config) => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_BACKUP, config),
+  backupWebDAV: (config, includeSecrets) =>
+    ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_BACKUP, config, includeSecrets),
   restoreWebDAV: (config) => ipcRenderer.invoke(IPC_CHANNELS.WEBDAV_RESTORE, config),
   openExternal: (url) => ipcRenderer.invoke(IPC_CHANNELS.OPEN_EXTERNAL, url),
   getPlatformInfo: () => ipcRenderer.invoke(IPC_CHANNELS.GET_PLATFORM_INFO)

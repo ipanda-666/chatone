@@ -1,4 +1,4 @@
-import React, { useEffect, useId, useMemo, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
@@ -27,6 +27,14 @@ function extractText(node: React.ReactNode): string {
   return ''
 }
 
+function sanitizeMermaidSvg(svg: string): string {
+  return svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<(?:iframe|object|embed)[\s\S]*?<\/(?:iframe|object|embed)>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '')
+}
+
 const PREVIEWABLE_LANGS = new Set(['html', 'htm', 'svg', 'mermaid'])
 
 interface MermaidBlockProps {
@@ -42,28 +50,43 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [showCode, setShowCode] = useState(false)
+  const [systemIsDark, setSystemIsDark] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
+  )
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => setSystemIsDark(media.matches)
+    onChange()
+    media.addEventListener('change', onChange)
+    return () => {
+      media.removeEventListener('change', onChange)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
+  const isDark = theme === 'dark' || (theme === 'system' && systemIsDark)
 
   useEffect(() => {
     let cancelled = false
+    const renderId = `mmd-${rawId}-${Date.now()}`
     const timer = setTimeout(
       async () => {
         try {
-          const isDark =
-            theme === 'dark' ||
-            (theme === 'system' &&
-              typeof window !== 'undefined' &&
-              window.matchMedia('(prefers-color-scheme: dark)').matches)
           mermaid.initialize({
             startOnLoad: false,
             theme: isDark ? 'dark' : 'default',
-            securityLevel: 'strict'
+            securityLevel: 'strict',
+            suppressErrorRendering: true
           })
-          const { svg: rendered } = await mermaid.render(`mmd-${rawId}-${Date.now()}`, code)
+          const { svg: rendered } = await mermaid.render(renderId, code)
           if (!cancelled) {
-            setSvg(rendered)
+            setSvg(sanitizeMermaidSvg(rendered))
             setError(null)
           }
         } catch (err) {
+          document.getElementById(`d${renderId}`)?.remove()
           if (!cancelled) {
             setError(err instanceof Error ? err.message : String(err))
           }
@@ -75,13 +98,19 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
     return () => {
       cancelled = true
       clearTimeout(timer)
+      document.getElementById(`d${renderId}`)?.remove()
     }
-  }, [code, theme, rawId, streaming])
+  }, [code, isDark, rawId, streaming])
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(code)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+    try {
+      await navigator.clipboard.writeText(code)
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore clipboard errors
+    }
   }
 
   return (
@@ -150,13 +179,25 @@ interface CodeBlockWrapperProps {
 const CodeBlockWrapper: React.FC<CodeBlockWrapperProps> = ({ language, rawCode, children }) => {
   const openArtifact = useAppStore((s) => s.openArtifact)
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
   const normalizedLang = language.toLowerCase()
   const canPreview = PREVIEWABLE_LANGS.has(normalizedLang)
 
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(rawCode)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+    try {
+      await navigator.clipboard.writeText(rawCode)
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore clipboard errors
+    }
   }
 
   return (
@@ -233,13 +274,9 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               {...props}
               href={href}
               onClick={(e) => {
+                e.preventDefault()
                 if (href && /^https?:\/\//i.test(href)) {
-                  e.preventDefault()
-                  try {
-                    void getBridge().openExternal(href)
-                  } catch {
-                    window.open(href, '_blank', 'noopener,noreferrer')
-                  }
+                  void getBridge().openExternal(href).catch(() => {})
                 }
               }}
             >

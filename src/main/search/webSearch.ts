@@ -2,6 +2,33 @@ import * as cheerio from 'cheerio'
 import type { SearchCitation, WebSearchConfig } from '@shared/types'
 import { fetchReadableWebpage } from '../parsers/documentParser'
 
+function safeDecodeURIComponent(str: string): string {
+  try {
+    return decodeURIComponent(str)
+  } catch {
+    return str
+  }
+}
+
+function decodeBingTrackingUrl(href: string): string {
+  try {
+    const u = new URL(href)
+    if (u.hostname.endsWith('bing.com') && u.pathname === '/ck/a') {
+      const encoded = u.searchParams.get('u')
+      if (encoded && encoded.startsWith('a1')) {
+        const b64 = encoded.slice(2).replace(/-/g, '+').replace(/_/g, '/')
+        const decoded = Buffer.from(b64, 'base64').toString('utf8')
+        if (decoded.startsWith('http://') || decoded.startsWith('https://')) {
+          return decoded
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return href
+}
+
 async function searchDuckDuckGo(query: string, maxResults: number): Promise<SearchCitation[]> {
   const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`
   const res = await fetch(url, {
@@ -23,11 +50,11 @@ async function searchDuckDuckGo(query: string, maxResults: number): Promise<Sear
     let href = titleEl.attr('href') || ''
     if (href.includes('uddg=')) {
       const m = href.match(/uddg=([^&]+)/)
-      if (m) href = decodeURIComponent(m[1])
+      if (m) href = safeDecodeURIComponent(m[1])
     }
     const title = titleEl.text().trim()
     const snippet = snippetEl.text().trim()
-    if (title && href.startsWith('http')) {
+    if (title && (href.startsWith('http://') || href.startsWith('https://'))) {
       items.push({ title, url: href, snippet })
     }
   })
@@ -52,9 +79,10 @@ async function searchBing(query: string, maxResults: number): Promise<SearchCita
     if (items.length >= maxResults) return
     const a = $(el).find('h2 a').first()
     const title = a.text().trim()
-    const href = a.attr('href') || ''
+    const rawHref = a.attr('href') || ''
+    const href = decodeBingTrackingUrl(rawHref)
     const snippet = $(el).find('.b_caption p').first().text().trim()
-    if (title && href.startsWith('http')) {
+    if (title && (href.startsWith('http://') || href.startsWith('https://'))) {
       items.push({ title, url: href, snippet })
     }
   })
@@ -78,15 +106,20 @@ async function searchTavily(
     }),
     signal: AbortSignal.timeout(15000)
   })
-  if (!res.ok) throw new Error(`Tavily 请求失败: HTTP ${res.status}`)
-  const json = (await res.json()) as {
-    results?: Array<{ title: string; url: string; content: string }>
+  if (!res.ok) {
+    const text = await res.text().catch(() => '')
+    throw new Error(`Tavily 请求失败: HTTP ${res.status}${text ? ` - ${text.slice(0, 160)}` : ''}`)
   }
-  return (json.results ?? []).map((r) => ({
-    title: r.title,
-    url: r.url,
-    snippet: r.content
-  }))
+  const json = (await res.json()) as {
+    results?: Array<{ title?: string; url?: string; content?: string }>
+  }
+  return (json.results ?? [])
+    .filter((r) => Boolean(r.url && (r.url.startsWith('http://') || r.url.startsWith('https://'))))
+    .map((r) => ({
+      title: r.title || r.url || 'Search Result',
+      url: r.url!,
+      snippet: r.content ?? ''
+    }))
 }
 
 async function searchSearXNG(
@@ -95,26 +128,40 @@ async function searchSearXNG(
   maxResults: number
 ): Promise<SearchCitation[]> {
   if (!baseUrl) throw new Error('未配置 SearXNG 地址')
-  const cleanUrl = baseUrl.replace(/\/$/, '')
+  let parsed: URL
+  try {
+    parsed = new URL(baseUrl.trim())
+  } catch {
+    throw new Error('SearXNG 地址格式无效')
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new Error('SearXNG 地址必须使用 http 或 https')
+  }
+  const cleanUrl = parsed.toString().replace(/\/+$/, '')
   const res = await fetch(`${cleanUrl}/search?q=${encodeURIComponent(query)}&format=json`, {
     signal: AbortSignal.timeout(15000)
   })
   if (!res.ok) throw new Error(`SearXNG 请求失败: HTTP ${res.status}`)
   const json = (await res.json()) as {
-    results?: Array<{ title: string; url: string; content?: string }>
+    results?: Array<{ title?: string; url?: string; content?: string }>
   }
-  return (json.results ?? []).slice(0, maxResults).map((r) => ({
-    title: r.title,
-    url: r.url,
-    snippet: r.content ?? ''
-  }))
+  return (json.results ?? [])
+    .filter((r) => Boolean(r.url && (r.url.startsWith('http://') || r.url.startsWith('https://'))))
+    .slice(0, maxResults)
+    .map((r) => ({
+      title: r.title || r.url || 'Search Result',
+      url: r.url!,
+      snippet: r.content ?? ''
+    }))
 }
 
 export async function executeWebSearch(
   query: string,
-  config: WebSearchConfig
+  config: WebSearchConfig,
+  signal?: AbortSignal
 ): Promise<{ citations: SearchCitation[]; contextText: string }> {
-  const maxResults = Math.max(1, Math.min(10, config.maxResults || 5))
+  if (signal?.aborted) throw new Error('已取消联网搜索')
+  const maxResults = Math.max(1, Math.min(10, Number(config.maxResults) || 5))
   let citations: SearchCitation[] = []
 
   if (config.provider === 'tavily') {
@@ -126,6 +173,9 @@ export async function executeWebSearch(
   } else {
     try {
       citations = await searchDuckDuckGo(query, maxResults)
+      if (citations.length === 0) {
+        citations = await searchBing(query, maxResults)
+      }
     } catch {
       citations = await searchBing(query, maxResults)
     }
@@ -133,8 +183,8 @@ export async function executeWebSearch(
 
   const enriched = await Promise.all(
     citations.map(async (item, idx) => {
-      let detail = item.snippet
-      if (config.fetchPageContent && idx < 3) {
+      let detail = item.snippet || ''
+      if (config.fetchPageContent && idx < 3 && !signal?.aborted) {
         try {
           const page = await fetchReadableWebpage(item.url)
           if (page.text.length > detail.length) {

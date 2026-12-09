@@ -1,5 +1,6 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
   Check,
   ChevronDown,
   ChevronRight,
@@ -54,6 +55,14 @@ export function CompareView() {
   const [activeSessionId, setActiveSessionId] = useState<string | null>(null)
   const [expandedReasoning, setExpandedReasoning] = useState<Record<string, boolean>>({})
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [runError, setRunError] = useState<string | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   const effectiveSelectedKeys = useMemo(() => {
     const valid = selectedKeys.filter((k) => modelOptions.some((o) => o.key === k))
@@ -98,14 +107,27 @@ export function CompareView() {
       .map(({ providerId, modelId, label }) => ({ providerId, modelId, label }))
 
     if (targets.length < 2) return
+    setRunError(null)
     setActiveSessionId(null)
-    await runComparePrompt(trimmed, targets)
+    try {
+      await runComparePrompt(trimmed, targets)
+    } catch (err) {
+      setRunError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   const handleCopy = async (id: string, text: string) => {
-    await navigator.clipboard.writeText(text)
-    setCopiedId(id)
-    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1600)
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedId(id)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(
+        () => setCopiedId((prev) => (prev === id ? null : prev)),
+        1600
+      )
+    } catch {
+      // ignore clipboard errors
+    }
   }
 
   const gridColsClass =
@@ -212,6 +234,13 @@ export function CompareView() {
 
       {/* Main Comparison Columns */}
       <div className="flex-1 overflow-y-auto p-4">
+        {runError && (
+          <div className="mb-3 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
+            <AlertCircle className="h-4 w-4 shrink-0" />
+            <span>{runError}</span>
+          </div>
+        )}
+
         {modelOptions.length < 2 ? (
           <div className="flex h-full flex-col items-center justify-center text-center text-zinc-500">
             <Sparkles className="mb-2 h-8 w-8 text-zinc-400" />
@@ -324,7 +353,7 @@ export function CompareView() {
                           {target.error}
                         </div>
                       ) : target.content ? (
-                        <MarkdownRenderer content={target.content} />
+                        <MarkdownRenderer content={target.content} streaming={isTargetStreaming} />
                       ) : isTargetStreaming ? (
                         <div className="flex items-center gap-2 text-xs text-zinc-400">
                           <span className="h-2 w-2 animate-bounce rounded-full bg-zinc-400" />
@@ -340,7 +369,7 @@ export function CompareView() {
                       <button
                         type="button"
                         disabled={!target.content}
-                        onClick={() => handleCopy(target.id, target.content)}
+                        onClick={() => void handleCopy(target.id, target.content)}
                         className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-zinc-600 transition hover:bg-zinc-200/70 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800"
                       >
                         {copiedId === target.id ? (
@@ -360,7 +389,7 @@ export function CompareView() {
                         type="button"
                         disabled={!target.content || isTargetStreaming}
                         onClick={() =>
-                          continueCompareInChat(
+                          void continueCompareInChat(
                             currentSession.prompt,
                             target.providerId,
                             target.modelId,
@@ -389,7 +418,7 @@ export function CompareView() {
             value={prompt}
             onChange={(e) => setPrompt(e.target.value)}
             onKeyDown={(e) => {
-              if ((e.ctrlKey || e.metaKey) && e.key === 'Enter') {
+              if (!e.nativeEvent.isComposing && (e.ctrlKey || e.metaKey) && e.key === 'Enter') {
                 e.preventDefault()
                 void handleRun()
               }
@@ -401,7 +430,7 @@ export function CompareView() {
           {isStreaming && currentSession ? (
             <button
               type="button"
-              onClick={() => stopCompareSession(currentSession.id)}
+              onClick={() => void stopCompareSession(currentSession.id)}
               className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-sm font-medium text-white transition hover:bg-rose-500"
             >
               <Square className="h-4 w-4 fill-current" />

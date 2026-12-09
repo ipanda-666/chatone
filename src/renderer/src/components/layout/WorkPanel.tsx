@@ -1,6 +1,5 @@
-import React, { useCallback, useEffect, useState } from 'react'
+import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
-  Check,
   ChevronDown,
   ChevronRight,
   File,
@@ -84,7 +83,6 @@ export const WorkPanel: React.FC = () => {
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const pendingApprovals = useAppStore((s) => s.pendingApprovals)
-  const resolveApproval = useAppStore((s) => s.resolveApproval)
 
   const activeConv = conversations.find((c) => c.id === activeConversationId)
   const workDir = activeConv?.settings.workDir ?? ''
@@ -93,22 +91,33 @@ export const WorkPanel: React.FC = () => {
   const [tree, setTree] = useState<FileTreeEntry[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [toggling, setToggling] = useState(false)
+  const treeSeqRef = useRef(0)
 
   const loadTree = useCallback(async (dirPath: string) => {
+    const seq = ++treeSeqRef.current
     if (!dirPath) {
       setTree([])
+      setError(null)
+      setLoading(false)
       return
     }
     setLoading(true)
     setError(null)
     try {
       const entries = await getBridge().listWorkspaceTree(dirPath)
-      setTree(entries)
+      if (treeSeqRef.current === seq) {
+        setTree(entries)
+      }
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err))
-      setTree([])
+      if (treeSeqRef.current === seq) {
+        setError(err instanceof Error ? err.message : String(err))
+        setTree([])
+      }
     } finally {
-      setLoading(false)
+      if (treeSeqRef.current === seq) {
+        setLoading(false)
+      }
     }
   }, [])
 
@@ -116,7 +125,10 @@ export const WorkPanel: React.FC = () => {
     if (workPanelOpen && workDir) {
       void loadTree(workDir)
     } else if (!workDir) {
+      treeSeqRef.current++
       setTree([])
+      setError(null)
+      setLoading(false)
     }
   }, [workPanelOpen, workDir, loadTree])
 
@@ -124,27 +136,42 @@ export const WorkPanel: React.FC = () => {
 
   const handlePickDirectory = async () => {
     if (!activeConv) return
-    const selected = await getBridge().pickDirectory()
-    if (selected) {
-      await updateConversationSettings(activeConv.id, { workDir: selected })
+    try {
+      const selected = await getBridge().pickDirectory()
+      if (selected) {
+        await updateConversationSettings(activeConv.id, { workDir: selected })
+      }
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
     }
   }
 
   const handleClearDirectory = async () => {
     if (!activeConv) return
-    await updateConversationSettings(activeConv.id, { workDir: undefined })
-    setTree([])
+    try {
+      treeSeqRef.current++
+      await updateConversationSettings(activeConv.id, { workDir: undefined })
+      setTree([])
+      setError(null)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    }
   }
 
   const handleToggleAutoApprove = async () => {
-    if (!activeConv) return
-    await updateConversationSettings(activeConv.id, {
-      autoApproveAgent: !autoApproveAgent
-    })
+    if (!activeConv || toggling) return
+    setToggling(true)
+    try {
+      await updateConversationSettings(activeConv.id, {
+        autoApproveAgent: !autoApproveAgent
+      })
+    } finally {
+      setToggling(false)
+    }
   }
 
   return (
-    <aside className="flex h-full w-80 flex-shrink-0 flex-col border-l border-zinc-200 dark:border-white/[0.08] bg-zinc-50/90 dark:bg-[#13161f] z-20">
+    <aside className="max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:bottom-0 flex h-full w-80 max-w-[90vw] flex-shrink-0 flex-col border-l border-zinc-200 dark:border-white/[0.08] bg-zinc-50/95 dark:bg-[#13161f] shadow-lg lg:shadow-none z-20">
       {/* Header */}
       <div className="flex items-center justify-between border-b border-zinc-200 dark:border-white/[0.08] px-4 py-3">
         <div className="flex items-center gap-2">
@@ -204,7 +231,12 @@ export const WorkPanel: React.FC = () => {
         )}
 
         {/* Auto Approve Toggle */}
-        <label className="flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-zinc-900/50 px-3 py-2 cursor-pointer">
+        <div
+          className={cn(
+            'flex items-center justify-between gap-2 rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-zinc-900/50 px-3 py-2',
+            !activeConv && 'opacity-60'
+          )}
+        >
           <div className="flex items-center gap-2 min-w-0">
             {autoApproveAgent ? (
               <ShieldAlert className="h-4 w-4 flex-shrink-0 text-amber-500" />
@@ -225,10 +257,10 @@ export const WorkPanel: React.FC = () => {
             type="button"
             role="switch"
             aria-checked={autoApproveAgent}
-            disabled={!activeConv}
+            disabled={!activeConv || toggling}
             onClick={() => void handleToggleAutoApprove()}
             className={cn(
-              'relative inline-flex h-5 w-9 flex-shrink-0 rounded-full transition-colors',
+              'relative inline-flex h-5 w-9 flex-shrink-0 rounded-full transition-colors disabled:cursor-not-allowed',
               autoApproveAgent ? 'bg-indigo-600' : 'bg-zinc-300 dark:bg-zinc-700'
             )}
           >
@@ -239,47 +271,13 @@ export const WorkPanel: React.FC = () => {
               )}
             />
           </button>
-        </label>
+        </div>
       </div>
 
-      {/* Pending Approvals */}
+      {/* Pending Approvals Indicator */}
       {pendingApprovals.length > 0 && (
-        <div className="border-b border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 p-3 space-y-2">
-          <div className="text-xs font-semibold text-amber-800 dark:text-amber-300">
-            待审批的 Agent 操作 ({pendingApprovals.length})
-          </div>
-          {pendingApprovals.map((req) => (
-            <div
-              key={req.approvalId}
-              className="rounded-lg border border-amber-200 dark:border-amber-500/30 bg-white dark:bg-zinc-900 p-2.5 space-y-1.5 text-xs"
-            >
-              <div className="font-medium text-zinc-900 dark:text-zinc-100">{req.toolName}</div>
-              <div className="font-mono text-[11px] text-zinc-600 dark:text-zinc-400 break-all">
-                {req.commandOrPath}
-              </div>
-              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
-                {req.description}
-              </div>
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={() => void resolveApproval(req.approvalId, true)}
-                  className="flex-1 flex items-center justify-center gap-1 rounded-md bg-emerald-600 hover:bg-emerald-700 text-white py-1 text-[11px] font-medium"
-                >
-                  <Check className="h-3 w-3" />
-                  <span>允许</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void resolveApproval(req.approvalId, false)}
-                  className="flex-1 flex items-center justify-center gap-1 rounded-md bg-zinc-200 hover:bg-zinc-300 dark:bg-zinc-800 dark:hover:bg-zinc-700 text-zinc-800 dark:text-zinc-200 py-1 text-[11px] font-medium"
-                >
-                  <X className="h-3 w-3" />
-                  <span>拒绝</span>
-                </button>
-              </div>
-            </div>
-          ))}
+        <div className="border-b border-amber-200 dark:border-amber-500/30 bg-amber-50/80 dark:bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+          当前有 {pendingApprovals.length} 项 Agent 操作等待弹窗审批...
         </div>
       )}
 

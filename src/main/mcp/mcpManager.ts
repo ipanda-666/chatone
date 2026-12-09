@@ -1,3 +1,6 @@
+import { existsSync } from 'node:fs'
+import { delimiter, join } from 'node:path'
+import { homedir } from 'node:os'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import {
   SSEClientTransport,
@@ -27,19 +30,68 @@ export interface EnabledMCPTool {
   tool: MCPToolInfo
 }
 
+function buildAugmentedEnv(extraEnv?: Record<string, string>): Record<string, string> {
+  const base = { ...getDefaultEnvironment() }
+  const home = homedir()
+  const extraPaths: string[] =
+    process.platform === 'win32'
+      ? [
+          join(home, '.local', 'bin'),
+          join(home, 'AppData', 'Roaming', 'npm'),
+          join(home, 'AppData', 'Local', 'pnpm')
+        ]
+      : [
+          '/opt/homebrew/bin',
+          '/usr/local/bin',
+          join(home, '.local', 'bin'),
+          join(home, '.nvm', 'current', 'bin'),
+          join(home, '.volta', 'bin'),
+          join(home, '.fnm', 'aliases', 'default', 'bin')
+        ]
+
+  const currentPath = base.PATH || base.Path || process.env.PATH || ''
+  const pathSet = new Set(currentPath.split(delimiter).filter(Boolean))
+  for (const p of extraPaths) {
+    if (existsSync(p)) pathSet.add(p)
+  }
+  const mergedPath = Array.from(pathSet).join(delimiter)
+  base.PATH = mergedPath
+  if (process.platform === 'win32') base.Path = mergedPath
+
+  return {
+    ...base,
+    ...(extraEnv ?? {})
+  }
+}
+
+function resolveStdioCommand(command: string, args: string[]): { command: string; args: string[] } {
+  const trimmed = command.trim()
+  if (process.platform === 'win32') {
+    const lower = trimmed.toLowerCase()
+    const needsCmdShim =
+      ['npx', 'npm', 'pnpm', 'yarn', 'uvx', 'bunx'].includes(lower) ||
+      lower.endsWith('.cmd') ||
+      lower.endsWith('.bat')
+    if (needsCmdShim) {
+      return {
+        command: process.env.COMSPEC || 'cmd.exe',
+        args: ['/d', '/s', '/c', trimmed, ...args]
+      }
+    }
+  }
+  return { command: trimmed, args }
+}
+
 function createTransport(config: MCPServerConfig): Transport {
   if (config.transport === 'stdio') {
     if (!config.command?.trim()) {
       throw new Error(`MCP 服务器 "${config.name}" 缺少启动命令 (command)`)
     }
-    const env =
-      config.env && Object.keys(config.env).length > 0
-        ? { ...getDefaultEnvironment(), ...config.env }
-        : undefined
+    const resolved = resolveStdioCommand(config.command, config.args ?? [])
     return new StdioClientTransport({
-      command: config.command.trim(),
-      args: config.args ?? [],
-      env,
+      command: resolved.command,
+      args: resolved.args,
+      env: buildAugmentedEnv(config.env),
       stderr: 'pipe'
     })
   }
@@ -48,6 +100,9 @@ function createTransport(config: MCPServerConfig): Transport {
     throw new Error(`MCP 服务器 "${config.name}" 缺少服务地址 (url)`)
   }
   const url = new URL(config.url.trim())
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    throw new Error(`MCP 服务地址必须使用 http 或 https 协议`)
+  }
   const headers =
     config.headers && Object.keys(config.headers).length > 0 ? config.headers : undefined
 
@@ -115,59 +170,144 @@ function formatCallToolResult(res: Awaited<ReturnType<Client['callTool']>>): str
 export class MCPManager {
   private entries = new Map<string, ConnectedEntry>()
   private statuses = new Map<string, MCPServerStatus>()
+  private generations = new Map<string, number>()
+  private serverLocks = new Map<string, Promise<unknown>>()
+  private statusListener?: (statuses: MCPServerStatus[]) => void
+
+  setStatusListener(listener: (statuses: MCPServerStatus[]) => void): void {
+    this.statusListener = listener
+  }
+
+  private emitStatuses(): void {
+    this.statusListener?.(this.getStatuses())
+  }
+
+  private withServerLock<T>(serverId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.serverLocks.get(serverId) ?? Promise.resolve()
+    const run = prev.catch(() => {}).then(fn)
+    this.serverLocks.set(serverId, run)
+    void run.finally(() => {
+      if (this.serverLocks.get(serverId) === run) {
+        this.serverLocks.delete(serverId)
+      }
+    })
+    return run
+  }
 
   async connectServer(config: MCPServerConfig): Promise<MCPServerStatus> {
-    await this.disconnectServer(config.id)
+    const gen = (this.generations.get(config.id) ?? 0) + 1
+    this.generations.set(config.id, gen)
 
-    let client: Client | null = null
-    let transport: Transport | null = null
-
-    try {
-      transport = createTransport(config)
-      client = new Client({ name: 'ChatPP', version: '1.0.0' }, { capabilities: {} })
-
-      transport.onclose = () => {
-        if (this.entries.get(config.id)?.transport === transport) {
-          this.entries.delete(config.id)
-          this.statuses.set(config.id, {
+    return this.withServerLock(config.id, async () => {
+      if (this.generations.get(config.id) !== gen) {
+        return (
+          this.statuses.get(config.id) ?? {
             id: config.id,
             connected: false,
             tools: []
+          }
+        )
+      }
+
+      await this.disconnectInternal(config.id)
+
+      let client: Client | null = null
+      let transport: Transport | null = null
+      let stderrTail = ''
+
+      try {
+        transport = createTransport(config)
+        if (transport instanceof StdioClientTransport && transport.stderr) {
+          transport.stderr.on('data', (chunk: Buffer | string) => {
+            const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+            stderrTail = (stderrTail + text).slice(-6000)
           })
         }
-      }
 
-      await client.connect(transport)
-      const listed = await client.listTools()
-      const tools: MCPToolInfo[] = (listed.tools ?? []).map((t) => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: t.inputSchema as Record<string, unknown>
-      }))
+        client = new Client({ name: 'ChatPP', version: '1.0.0' }, { capabilities: {} })
 
-      this.entries.set(config.id, { config, client, transport, tools })
-      const status: MCPServerStatus = {
-        id: config.id,
-        connected: true,
-        tools
+        transport.onclose = () => {
+          if (this.entries.get(config.id)?.transport === transport) {
+            this.entries.delete(config.id)
+            this.statuses.set(config.id, {
+              id: config.id,
+              connected: false,
+              tools: []
+            })
+            this.emitStatuses()
+          }
+        }
+
+        transport.onerror = (err) => {
+          if (this.entries.get(config.id)?.transport === transport) {
+            this.statuses.set(config.id, {
+              id: config.id,
+              connected: false,
+              error: err.message,
+              tools: []
+            })
+            this.emitStatuses()
+          }
+        }
+
+        await client.connect(transport)
+        if (this.generations.get(config.id) !== gen) {
+          await Promise.allSettled([client.close(), transport.close()])
+          return (
+            this.statuses.get(config.id) ?? {
+              id: config.id,
+              connected: false,
+              tools: []
+            }
+          )
+        }
+
+        const listed = await client.listTools()
+        if (this.generations.get(config.id) !== gen) {
+          await Promise.allSettled([client.close(), transport.close()])
+          return (
+            this.statuses.get(config.id) ?? {
+              id: config.id,
+              connected: false,
+              tools: []
+            }
+          )
+        }
+
+        const tools: MCPToolInfo[] = (listed.tools ?? []).map((t) => ({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.inputSchema as Record<string, unknown>
+        }))
+
+        this.entries.set(config.id, { config, client, transport, tools })
+        const status: MCPServerStatus = {
+          id: config.id,
+          connected: true,
+          tools
+        }
+        this.statuses.set(config.id, status)
+        this.emitStatuses()
+        return status
+      } catch (err) {
+        await Promise.allSettled([client?.close(), transport?.close()])
+        const baseMsg = err instanceof Error ? err.message : String(err)
+        const tail = stderrTail.trim()
+        const errorMsg = tail ? `${baseMsg}\n[stderr]\n${tail.slice(-600)}` : baseMsg
+        const status: MCPServerStatus = {
+          id: config.id,
+          connected: false,
+          error: errorMsg,
+          tools: []
+        }
+        this.statuses.set(config.id, status)
+        this.emitStatuses()
+        return status
       }
-      this.statuses.set(config.id, status)
-      return status
-    } catch (err) {
-      await Promise.allSettled([client?.close(), transport?.close()])
-      const errorMsg = err instanceof Error ? err.message : String(err)
-      const status: MCPServerStatus = {
-        id: config.id,
-        connected: false,
-        error: errorMsg,
-        tools: []
-      }
-      this.statuses.set(config.id, status)
-      return status
-    }
+    })
   }
 
-  async disconnectServer(serverId: string): Promise<void> {
+  private async disconnectInternal(serverId: string): Promise<void> {
     const entry = this.entries.get(serverId)
     this.entries.delete(serverId)
     if (entry) {
@@ -180,8 +320,28 @@ export class MCPManager {
     })
   }
 
+  async disconnectServer(serverId: string): Promise<void> {
+    this.generations.set(serverId, (this.generations.get(serverId) ?? 0) + 1)
+    await this.withServerLock(serverId, async () => {
+      await this.disconnectInternal(serverId)
+      this.emitStatuses()
+    })
+  }
+
+  async syncServerConfigs(servers: MCPServerConfig[]): Promise<void> {
+    const map = new Map(servers.map((s) => [s.id, s]))
+    for (const [id, entry] of Array.from(this.entries.entries())) {
+      const next = map.get(id)
+      if (!next || !next.enabled) {
+        await this.disconnectServer(id)
+      } else {
+        entry.config = next
+      }
+    }
+  }
+
   async disconnectAll(): Promise<void> {
-    const ids = Array.from(this.entries.keys())
+    const ids = Array.from(new Set([...this.entries.keys(), ...this.generations.keys()]))
     await Promise.allSettled(ids.map((id) => this.disconnectServer(id)))
   }
 
@@ -192,17 +352,23 @@ export class MCPManager {
   async callTool(
     serverId: string,
     toolName: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<string> {
+    if (signal?.aborted) throw new Error('已取消 MCP 工具调用')
     const entry = this.entries.get(serverId)
     if (!entry) {
       throw new Error(`MCP 服务器未连接: ${serverId}`)
     }
 
-    const res = await entry.client.callTool({
-      name: toolName,
-      arguments: args
-    })
+    const res = await entry.client.callTool(
+      {
+        name: toolName,
+        arguments: args
+      },
+      undefined,
+      signal ? { signal } : undefined
+    )
 
     const output = formatCallToolResult(res)
     if ('isError' in res && res.isError) {

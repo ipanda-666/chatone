@@ -1,5 +1,6 @@
 import { app, safeStorage } from 'electron'
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import JSZip from 'jszip'
 import { createClient } from 'webdav'
@@ -21,18 +22,49 @@ import type {
   WebDAVConfig
 } from '@shared/types'
 
+interface EncryptedProviderRecord extends Omit<ProviderConfig, 'apiKey'> {
+  apiKey?: string
+  apiKeyEncrypted?: string
+}
+
 interface EncryptedProviderFile {
-  providers: Array<
-    Omit<ProviderConfig, 'apiKey'> & {
-      apiKey?: string
-      apiKeyEncrypted?: string
-    }
-  >
+  providers: EncryptedProviderRecord[]
+}
+
+const MAX_IMPORT_BYTES = 100 * 1024 * 1024 // 100 MB safety cap
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function mergeSettings(partial?: Partial<AppSettings> | null): AppSettings {
+  const src = isPlainObject(partial) ? (partial as Partial<AppSettings>) : {}
+  return {
+    ...DEFAULT_APP_SETTINGS,
+    ...src,
+    webSearch: {
+      ...DEFAULT_APP_SETTINGS.webSearch,
+      ...(isPlainObject(src.webSearch) ? src.webSearch : {})
+    },
+    webdav: src.webdav
+      ? {
+          url: String(src.webdav.url ?? ''),
+          username: String(src.webdav.username ?? ''),
+          password: String(src.webdav.password ?? ''),
+          remotePath: String(src.webdav.remotePath ?? '/chatpp-backup.zip'),
+          ...(typeof src.webdav.lastBackupAt === 'number'
+            ? { lastBackupAt: src.webdav.lastBackupAt }
+            : {})
+        }
+      : DEFAULT_APP_SETTINGS.webdav
+  }
 }
 
 export class LocalStore {
   private baseDir: string
   private state!: AppStateSnapshot
+  // Preserves encrypted blobs if safeStorage decryption temporarily fails (e.g., locked keyring)
+  private unreadableEncryptedKeys = new Map<string, string>()
 
   constructor(customBaseDir?: string) {
     this.baseDir = customBaseDir ?? join(app.getPath('userData'), 'chatpp-data')
@@ -48,19 +80,58 @@ export class LocalStore {
 
   private writeAtomic(name: string, data: unknown): void {
     const target = this.filePath(name)
-    const tmp = `${target}.tmp`
-    writeFileSync(tmp, JSON.stringify(data, null, 2), 'utf8')
-    renameSync(tmp, target)
+    const tmp = `${target}.${randomUUID()}.tmp`
+    const json = JSON.stringify(data, null, 2)
+    try {
+      writeFileSync(tmp, json, 'utf8')
+      let lastErr: unknown
+      for (let attempt = 0; attempt < 5; attempt++) {
+        try {
+          renameSync(tmp, target)
+          return
+        } catch (err) {
+          lastErr = err
+          const code = (err as NodeJS.ErrnoException)?.code
+          if (code !== 'EPERM' && code !== 'EBUSY' && code !== 'EACCES') {
+            throw err
+          }
+          // Brief spin wait for Windows Defender / indexer lock release
+          const waitUntil = Date.now() + 25 * (attempt + 1)
+          while (Date.now() < waitUntil) {
+            // spin
+          }
+        }
+      }
+      throw lastErr
+    } catch (err) {
+      try {
+        if (existsSync(tmp)) unlinkSync(tmp)
+      } catch {
+        // ignore cleanup error
+      }
+      throw err
+    }
   }
 
-  private readJson<T>(name: string, fallback: T): T {
+  private readJson<T>(
+    name: string,
+    fallback: T,
+    validator: (val: unknown) => val is T
+  ): T {
     const target = this.filePath(name)
     if (!existsSync(target)) return fallback
     try {
-      return JSON.parse(readFileSync(target, 'utf8')) as T
+      const parsed: unknown = JSON.parse(readFileSync(target, 'utf8'))
+      if (validator(parsed)) return parsed
     } catch {
-      return fallback
+      // fall through to corrupt backup
     }
+    try {
+      copyFileSync(target, `${target}.corrupt.${Date.now()}`)
+    } catch {
+      // ignore backup failure
+    }
+    return fallback
   }
 
   private encryptSecret(secret: string): { plain?: string; encrypted?: string } {
@@ -71,46 +142,83 @@ export class LocalStore {
         return { encrypted: buf.toString('base64') }
       }
     } catch {
-      // fallback to plain
+      // fallback below
     }
     return { plain: secret }
   }
 
-  private decryptSecret(plain?: string, encrypted?: string): string {
+  private decryptSecret(
+    id: string,
+    plain?: string,
+    encrypted?: string
+  ): string {
     if (encrypted) {
       try {
         if (safeStorage.isEncryptionAvailable()) {
+          this.unreadableEncryptedKeys.delete(id)
           return safeStorage.decryptString(Buffer.from(encrypted, 'base64'))
         }
       } catch {
-        // ignore decryption failure
+        // preserve unreadable blob so saveProviders doesn't wipe it
       }
+      this.unreadableEncryptedKeys.set(id, encrypted)
+      return ''
     }
+    this.unreadableEncryptedKeys.delete(id)
     return plain ?? ''
   }
 
   private loadAll(): void {
-    const settings = {
-      ...DEFAULT_APP_SETTINGS,
-      ...this.readJson<Partial<AppSettings>>('settings', {})
-    }
+    const rawSettings = this.readJson<Partial<AppSettings>>(
+      'settings',
+      {},
+      (v): v is Partial<AppSettings> => isPlainObject(v)
+    )
+    const settings = mergeSettings(rawSettings)
 
-    const rawProviders = this.readJson<EncryptedProviderFile | null>('providers', null)
+    const rawProviders = this.readJson<EncryptedProviderFile | null>(
+      'providers',
+      null,
+      (v): v is EncryptedProviderFile => isPlainObject(v) && Array.isArray(v.providers)
+    )
     let providers: ProviderConfig[]
-    if (!rawProviders?.providers?.length) {
+    if (rawProviders === null) {
       providers = structuredClone(BUILTIN_PROVIDERS)
     } else {
-      providers = rawProviders.providers.map((p) => ({
-        ...p,
-        apiKey: this.decryptSecret(p.apiKey, p.apiKeyEncrypted)
-      }))
+      providers = rawProviders.providers.map((p) => {
+        const { apiKey, apiKeyEncrypted, ...rest } = p
+        return {
+          ...rest,
+          apiKey: this.decryptSecret(p.id, apiKey, apiKeyEncrypted)
+        }
+      })
     }
 
-    const presets = this.readJson<AssistantPreset[]>('presets', structuredClone(BUILTIN_PRESETS))
-    const snippets = this.readJson<SlashSnippet[]>('snippets', structuredClone(BUILTIN_SNIPPETS))
-    const conversations = this.readJson<Conversation[]>('conversations', [])
-    const knowledgeBases = this.readJson<KnowledgeBase[]>('knowledge-bases', [])
-    const mcpServers = this.readJson<MCPServerConfig[]>('mcp-servers', [])
+    const presets = this.readJson<AssistantPreset[]>(
+      'presets',
+      structuredClone(BUILTIN_PRESETS),
+      (v): v is AssistantPreset[] => Array.isArray(v)
+    )
+    const snippets = this.readJson<SlashSnippet[]>(
+      'snippets',
+      structuredClone(BUILTIN_SNIPPETS),
+      (v): v is SlashSnippet[] => Array.isArray(v)
+    )
+    const conversations = this.readJson<Conversation[]>(
+      'conversations',
+      [],
+      (v): v is Conversation[] => Array.isArray(v)
+    )
+    const knowledgeBases = this.readJson<KnowledgeBase[]>(
+      'knowledge-bases',
+      [],
+      (v): v is KnowledgeBase[] => Array.isArray(v)
+    )
+    const mcpServers = this.readJson<MCPServerConfig[]>(
+      'mcp-servers',
+      [],
+      (v): v is MCPServerConfig[] => Array.isArray(v)
+    )
 
     this.state = {
       schemaVersion: 1,
@@ -126,94 +234,131 @@ export class LocalStore {
   }
 
   getSnapshot(includeSecrets = true): AppStateSnapshot {
-    return {
-      ...this.state,
-      exportedAt: Date.now(),
-      providers: this.state.providers.map((p) => ({
+    const snap = structuredClone(this.state)
+    snap.exportedAt = Date.now()
+    if (!includeSecrets) {
+      snap.providers = snap.providers.map((p) => ({
         ...p,
-        apiKey: includeSecrets ? p.apiKey : ''
+        apiKey: ''
+      }))
+      snap.settings = {
+        ...snap.settings,
+        webSearch: {
+          ...snap.settings.webSearch,
+          tavilyApiKey: ''
+        },
+        ...(snap.settings.webdav
+          ? {
+              webdav: {
+                ...snap.settings.webdav,
+                password: ''
+              }
+            }
+          : {})
+      }
+      snap.mcpServers = snap.mcpServers.map((s) => ({
+        ...s,
+        env: undefined,
+        headers: undefined
       }))
     }
+    return snap
   }
 
   getSettings(): AppSettings {
-    return this.state.settings
+    return structuredClone(this.state.settings)
   }
 
   saveSettings(settings: AppSettings): AppSettings {
-    this.state.settings = settings
-    this.writeAtomic('settings', settings)
-    return settings
+    const normalized = mergeSettings(settings)
+    this.writeAtomic('settings', normalized)
+    this.state.settings = normalized
+    return structuredClone(normalized)
   }
 
   getProviders(): ProviderConfig[] {
-    return this.state.providers
+    return structuredClone(this.state.providers)
   }
 
   saveProviders(providers: ProviderConfig[]): ProviderConfig[] {
-    this.state.providers = providers
+    const clean = providers.map((p) => {
+      const copy = { ...p } as ProviderConfig & { apiKeyEncrypted?: string }
+      delete copy.apiKeyEncrypted
+      return copy
+    })
+
     const serialized: EncryptedProviderFile = {
-      providers: providers.map((p) => {
+      providers: clean.map((p) => {
         const { apiKey, ...rest } = p
-        const sec = this.encryptSecret(apiKey)
-        return {
-          ...rest,
-          ...(sec.encrypted ? { apiKeyEncrypted: sec.encrypted } : { apiKey: sec.plain ?? '' })
+        if (apiKey) {
+          this.unreadableEncryptedKeys.delete(p.id)
+          const sec = this.encryptSecret(apiKey)
+          return {
+            ...rest,
+            ...(sec.encrypted ? { apiKeyEncrypted: sec.encrypted } : { apiKey: sec.plain ?? '' })
+          }
         }
+        const preservedEncrypted = this.unreadableEncryptedKeys.get(p.id)
+        if (preservedEncrypted) {
+          return { ...rest, apiKeyEncrypted: preservedEncrypted }
+        }
+        return { ...rest, apiKey: '' }
       })
     }
+
     this.writeAtomic('providers', serialized)
-    return providers
+    this.state.providers = clean
+    return structuredClone(clean)
   }
 
   getPresets(): AssistantPreset[] {
-    return this.state.presets
+    return structuredClone(this.state.presets)
   }
 
   savePresets(presets: AssistantPreset[]): AssistantPreset[] {
-    this.state.presets = presets
     this.writeAtomic('presets', presets)
-    return presets
+    this.state.presets = structuredClone(presets)
+    return structuredClone(presets)
   }
 
   getSnippets(): SlashSnippet[] {
-    return this.state.snippets
+    return structuredClone(this.state.snippets)
   }
 
   saveSnippets(snippets: SlashSnippet[]): SlashSnippet[] {
-    this.state.snippets = snippets
     this.writeAtomic('snippets', snippets)
-    return snippets
+    this.state.snippets = structuredClone(snippets)
+    return structuredClone(snippets)
   }
 
   getConversations(): Conversation[] {
-    return this.state.conversations
+    return structuredClone(this.state.conversations)
   }
 
   saveConversations(conversations: Conversation[]): Conversation[] {
-    this.state.conversations = conversations
     this.writeAtomic('conversations', conversations)
-    return conversations
+    this.state.conversations = structuredClone(conversations)
+    return structuredClone(conversations)
   }
 
   getKnowledgeBases(): KnowledgeBase[] {
-    return this.state.knowledgeBases
+    return structuredClone(this.state.knowledgeBases)
   }
 
   saveKnowledgeBases(kbs: KnowledgeBase[]): KnowledgeBase[] {
-    this.state.knowledgeBases = kbs
     this.writeAtomic('knowledge-bases', kbs)
-    return kbs
+    this.state.knowledgeBases = structuredClone(kbs)
+    return structuredClone(kbs)
   }
 
   getMCPServers(): MCPServerConfig[] {
-    return this.state.mcpServers
+    return structuredClone(this.state.mcpServers)
   }
 
   saveMCPServers(servers: MCPServerConfig[]): MCPServerConfig[] {
-    this.state.mcpServers = servers
     this.writeAtomic('mcp-servers', servers)
-    return servers
+    this.state.mcpServers = structuredClone(servers)
+    return structuredClone(servers)
   }
 
   async exportZipBuffer(includeSecrets = false): Promise<Buffer> {
@@ -224,59 +369,144 @@ export class LocalStore {
   }
 
   async importFromBuffer(buf: Buffer): Promise<AppStateSnapshot> {
+    if (buf.byteLength > MAX_IMPORT_BYTES) {
+      throw new Error('备份文件过大（超过 100MB 限制）')
+    }
+
+    const looksLikeZip =
+      buf.byteLength >= 4 && buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 0x03 || buf[2] === 0x05)
+
     let jsonText = ''
-    try {
+    if (looksLikeZip) {
       const zip = await JSZip.loadAsync(buf)
       const entry = zip.file('chatpp-backup.json')
-      if (entry) {
-        jsonText = await entry.async('string')
+      if (!entry) {
+        throw new Error('无效的 ChatPP ZIP 备份：未找到 chatpp-backup.json')
       }
-    } catch {
+      const rawBytes = await entry.async('nodebuffer')
+      if (rawBytes.byteLength > MAX_IMPORT_BYTES) {
+        throw new Error('解压后的备份内容过大（超过 100MB 限制）')
+      }
+      jsonText = rawBytes.toString('utf8')
+    } else {
       jsonText = buf.toString('utf8')
     }
 
-    const parsed = JSON.parse(jsonText) as Partial<AppStateSnapshot>
-    if (parsed.settings) this.saveSettings({ ...DEFAULT_APP_SETTINGS, ...parsed.settings })
-    if (Array.isArray(parsed.providers)) this.saveProviders(parsed.providers)
-    if (Array.isArray(parsed.presets)) this.savePresets(parsed.presets)
-    if (Array.isArray(parsed.snippets)) this.saveSnippets(parsed.snippets)
-    if (Array.isArray(parsed.conversations)) this.saveConversations(parsed.conversations)
-    if (Array.isArray(parsed.knowledgeBases)) this.saveKnowledgeBases(parsed.knowledgeBases)
-    if (Array.isArray(parsed.mcpServers)) this.saveMCPServers(parsed.mcpServers)
+    const parsed: unknown = JSON.parse(jsonText)
+    if (!isPlainObject(parsed)) {
+      throw new Error('备份文件格式无效：根节点必须是 JSON 对象')
+    }
+
+    const snap = parsed as Partial<AppStateSnapshot>
+    const hasKnownField =
+      isPlainObject(snap.settings) ||
+      Array.isArray(snap.providers) ||
+      Array.isArray(snap.presets) ||
+      Array.isArray(snap.snippets) ||
+      Array.isArray(snap.conversations) ||
+      Array.isArray(snap.knowledgeBases) ||
+      Array.isArray(snap.mcpServers)
+
+    if (!hasKnownField) {
+      throw new Error('备份文件不包含任何有效的 ChatPP 数据字段')
+    }
+
+    // Validate all sections before mutating disk state
+    const nextSettings = isPlainObject(snap.settings) ? mergeSettings(snap.settings) : null
+    const nextProviders = Array.isArray(snap.providers)
+      ? snap.providers.filter((p): p is ProviderConfig => isPlainObject(p) && typeof p.id === 'string')
+      : null
+    const nextPresets = Array.isArray(snap.presets)
+      ? snap.presets.filter((p): p is AssistantPreset => isPlainObject(p) && typeof p.id === 'string')
+      : null
+    const nextSnippets = Array.isArray(snap.snippets)
+      ? snap.snippets.filter((s): s is SlashSnippet => isPlainObject(s) && typeof s.id === 'string')
+      : null
+    const nextConvs = Array.isArray(snap.conversations)
+      ? snap.conversations.filter((c): c is Conversation => isPlainObject(c) && typeof c.id === 'string')
+      : null
+    const nextKBs = Array.isArray(snap.knowledgeBases)
+      ? snap.knowledgeBases.filter((k): k is KnowledgeBase => isPlainObject(k) && typeof k.id === 'string')
+      : null
+    const nextMCPs = Array.isArray(snap.mcpServers)
+      ? snap.mcpServers.filter((m): m is MCPServerConfig => isPlainObject(m) && typeof m.id === 'string')
+      : null
+
+    if (nextSettings) this.saveSettings(nextSettings)
+    if (nextProviders) this.saveProviders(nextProviders)
+    if (nextPresets) this.savePresets(nextPresets)
+    if (nextSnippets) this.saveSnippets(nextSnippets)
+    if (nextConvs) this.saveConversations(nextConvs)
+    if (nextKBs) this.saveKnowledgeBases(nextKBs)
+    if (nextMCPs) this.saveMCPServers(nextMCPs)
 
     return this.getSnapshot(true)
   }
 
-  async backupToWebDAV(config: WebDAVConfig): Promise<{ ok: boolean; path: string }> {
-    const client = createClient(config.url, {
+  private validateWebDAVConfig(config: WebDAVConfig): { url: string; remotePath: string } {
+    let parsed: URL
+    try {
+      parsed = new URL(config.url.trim())
+    } catch {
+      throw new Error('WebDAV 服务器地址格式无效')
+    }
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+      throw new Error('WebDAV 地址必须使用 http 或 https 协议')
+    }
+    const rawPath = (config.remotePath || '').trim().replace(/\\/g, '/')
+    if (!rawPath || rawPath === '/' || rawPath.endsWith('/')) {
+      throw new Error('WebDAV 远程文件路径无效，请指定具体文件名（如 /chatpp-backup.zip）')
+    }
+    const remotePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
+    return { url: parsed.toString(), remotePath }
+  }
+
+  async backupToWebDAV(
+    config: WebDAVConfig,
+    includeSecrets = false
+  ): Promise<{ ok: boolean; path: string }> {
+    const { url, remotePath } = this.validateWebDAVConfig(config)
+    const client = createClient(url, {
       username: config.username,
       password: config.password
     })
-    const remotePath = config.remotePath.startsWith('/') ? config.remotePath : `/${config.remotePath}`
     const dir = remotePath.slice(0, remotePath.lastIndexOf('/')) || '/'
     if (dir !== '/') {
-      const exists = await client.exists(dir).catch(() => false)
-      if (!exists) {
+      let dirExists = false
+      try {
+        dirExists = await client.exists(dir)
+      } catch (err) {
+        const status = (err as { status?: number })?.status
+        if (status !== 404) throw err
+      }
+      if (!dirExists) {
         await client.createDirectory(dir, { recursive: true })
       }
     }
-    const zipBuf = await this.exportZipBuffer(true)
-    await client.putFileContents(remotePath, zipBuf, { overwrite: true })
+    const zipBuf = await this.exportZipBuffer(includeSecrets)
+    await client.putFileContents(remotePath, zipBuf, {
+      overwrite: true,
+      signal: AbortSignal.timeout(30000)
+    })
+    const latest = this.state.settings
     const updatedSettings: AppSettings = {
-      ...this.state.settings,
-      webdav: { ...config, lastBackupAt: Date.now() }
+      ...latest,
+      webdav: { ...config, remotePath, lastBackupAt: Date.now() }
     }
     this.saveSettings(updatedSettings)
     return { ok: true, path: remotePath }
   }
 
   async restoreFromWebDAV(config: WebDAVConfig): Promise<AppStateSnapshot> {
-    const client = createClient(config.url, {
+    const { url, remotePath } = this.validateWebDAVConfig(config)
+    const client = createClient(url, {
       username: config.username,
       password: config.password
     })
-    const remotePath = config.remotePath.startsWith('/') ? config.remotePath : `/${config.remotePath}`
-    const content = await client.getFileContents(remotePath)
+    const content = await client.getFileContents(remotePath, {
+      format: 'binary',
+      signal: AbortSignal.timeout(30000)
+    })
     const buf =
       content instanceof ArrayBuffer
         ? Buffer.from(content)

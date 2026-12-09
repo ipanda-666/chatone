@@ -1,12 +1,24 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import mermaid from 'mermaid'
 import { Check, Code2, Copy, Download, Eye, RefreshCw, X } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore'
 import { cn, uid } from '@/lib/utils'
 
-function buildHtmlSrcDoc(code: string): string {
+function sanitizeSvgMarkup(svg: string): string {
+  return svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(/javascript:/gi, '')
+}
+
+function buildHtmlSrcDoc(code: string, isDark: boolean): string {
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;" />`
   const trimmed = code.trim()
   if (/<!doctype|<html/i.test(trimmed)) {
+    if (/<head>/i.test(trimmed)) {
+      return trimmed.replace(/<head>/i, `<head>\n${cspMeta}`)
+    }
     return trimmed
   }
   return `<!doctype html>
@@ -14,12 +26,13 @@ function buildHtmlSrcDoc(code: string): string {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  ${cspMeta}
   <style>
     body {
       margin: 16px;
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      color: #18181b;
-      background: #ffffff;
+      color: ${isDark ? '#e4e4e7' : '#18181b'};
+      background: ${isDark ? '#0d1117' : '#ffffff'};
     }
   </style>
 </head>
@@ -29,11 +42,13 @@ ${trimmed}
 </html>`
 }
 
-function buildSvgSrcDoc(svgMarkup: string): string {
+function buildSvgSrcDoc(svgMarkup: string, isDark: boolean): string {
+  const safeSvg = sanitizeSvgMarkup(svgMarkup)
   return `<!doctype html>
 <html>
 <head>
   <meta charset="utf-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:;" />
   <style>
     html, body {
       margin: 0;
@@ -43,7 +58,8 @@ function buildSvgSrcDoc(svgMarkup: string): string {
       display: flex;
       align-items: center;
       justify-content: center;
-      background: #ffffff;
+      background: ${isDark ? '#0d1117' : '#ffffff'};
+      color: ${isDark ? '#e4e4e7' : '#18181b'};
     }
     svg {
       max-width: 100%;
@@ -52,7 +68,7 @@ function buildSvgSrcDoc(svgMarkup: string): string {
   </style>
 </head>
 <body>
-${svgMarkup}
+${safeSvg}
 </body>
 </html>`
 }
@@ -67,38 +83,58 @@ export const ArtifactDrawer: React.FC = () => {
   const [mermaidSvg, setMermaidSvg] = useState<string>('')
   const [mermaidError, setMermaidError] = useState<string | null>(null)
   const [renderKey, setRenderKey] = useState(0)
+  const [systemIsDark, setSystemIsDark] = useState(() =>
+    typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
+  )
+
+  const prevOpenRef = useRef(false)
+  const copyTimerRef = useRef<number | null>(null)
 
   const lang = artifact.language.toLowerCase()
   const isMermaid = lang === 'mermaid'
   const isSvg = lang === 'svg'
+  const isDark = theme === 'dark' || (theme === 'system' && systemIsDark)
 
   useEffect(() => {
-    if (artifact.open) {
+    const media = window.matchMedia('(prefers-color-scheme: dark)')
+    const onChange = () => setSystemIsDark(media.matches)
+    onChange()
+    media.addEventListener('change', onChange)
+    return () => media.removeEventListener('change', onChange)
+  }, [])
+
+  useEffect(() => {
+    if (artifact.open && !prevOpenRef.current) {
       setTab('preview')
     }
-  }, [artifact.open, artifact.code, artifact.language])
+    prevOpenRef.current = artifact.open
+  }, [artifact.open])
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   useEffect(() => {
     if (!artifact.open || !isMermaid) return
     let cancelled = false
+    const tempId = `artifact-mermaid-${uid()}`
     const renderDiagram = async () => {
       try {
         setMermaidError(null)
-        const isDark =
-          theme === 'dark' ||
-          (theme === 'system' &&
-            typeof window !== 'undefined' &&
-            window.matchMedia('(prefers-color-scheme: dark)').matches)
         mermaid.initialize({
           startOnLoad: false,
           theme: isDark ? 'dark' : 'default',
-          securityLevel: 'strict'
+          securityLevel: 'strict',
+          suppressErrorRendering: true
         })
-        const { svg } = await mermaid.render(`artifact-mermaid-${uid()}`, artifact.code)
+        const { svg } = await mermaid.render(tempId, artifact.code)
         if (!cancelled) {
           setMermaidSvg(svg)
         }
       } catch (err) {
+        document.getElementById(`d${tempId}`)?.remove()
         if (!cancelled) {
           setMermaidError(err instanceof Error ? err.message : String(err))
           setMermaidSvg('')
@@ -108,32 +144,42 @@ export const ArtifactDrawer: React.FC = () => {
     void renderDiagram()
     return () => {
       cancelled = true
+      document.getElementById(`d${tempId}`)?.remove()
     }
-  }, [artifact.open, artifact.code, isMermaid, theme, renderKey])
+  }, [artifact.open, artifact.code, isMermaid, isDark, renderKey])
 
   const srcDoc = useMemo(() => {
     if (isMermaid) {
-      return mermaidSvg ? buildSvgSrcDoc(mermaidSvg) : ''
+      return mermaidSvg ? buildSvgSrcDoc(mermaidSvg, isDark) : ''
     }
     if (isSvg) {
-      return buildSvgSrcDoc(artifact.code)
+      return buildSvgSrcDoc(artifact.code, isDark)
     }
-    return buildHtmlSrcDoc(artifact.code)
-  }, [artifact.code, isMermaid, isSvg, mermaidSvg])
+    return buildHtmlSrcDoc(artifact.code, isDark)
+  }, [artifact.code, isMermaid, isSvg, mermaidSvg, isDark])
 
   if (!artifact.open) return null
 
   const handleCopy = async () => {
-    await navigator.clipboard.writeText(artifact.code)
-    setCopied(true)
-    setTimeout(() => setCopied(false), 1800)
+    try {
+      await navigator.clipboard.writeText(artifact.code)
+      setCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
+    } catch {
+      // ignore clipboard errors
+    }
   }
 
   const handleDownload = () => {
-    const isSvgExport = isSvg || isMermaid
+    const canExportSvg = isSvg || (isMermaid && Boolean(mermaidSvg))
     const content = isMermaid ? mermaidSvg || artifact.code : artifact.code
-    const ext = isSvgExport ? 'svg' : 'html'
-    const mime = isSvgExport ? 'image/svg+xml;charset=utf-8' : 'text/html;charset=utf-8'
+    const ext = canExportSvg ? 'svg' : isMermaid ? 'mmd' : 'html'
+    const mime = canExportSvg
+      ? 'image/svg+xml;charset=utf-8'
+      : isMermaid
+        ? 'text/plain;charset=utf-8'
+        : 'text/html;charset=utf-8'
     const blob = new Blob([content], { type: mime })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -142,11 +188,11 @@ export const ArtifactDrawer: React.FC = () => {
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
-    URL.revokeObjectURL(url)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   return (
-    <aside className="flex h-full w-[460px] max-w-[48vw] flex-shrink-0 flex-col border-l border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#13161f] shadow-xl z-20">
+    <aside className="max-xl:absolute max-xl:right-0 max-xl:top-0 max-xl:bottom-0 flex h-full w-[440px] max-w-[92vw] xl:max-w-[44vw] flex-shrink-0 flex-col border-l border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#13161f] shadow-xl z-30">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-zinc-200 dark:border-white/[0.08] px-4 py-3">
         <div className="min-w-0 flex-1">
@@ -184,7 +230,7 @@ export const ArtifactDrawer: React.FC = () => {
           <button
             type="button"
             onClick={handleDownload}
-            title={isSvg || isMermaid ? '下载 SVG' : '下载 HTML'}
+            title={isSvg || (isMermaid && mermaidSvg) ? '下载 SVG' : isMermaid ? '下载 Mermaid' : '下载 HTML'}
             className="rounded-lg p-1.5 text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
           >
             <Download className="h-4 w-4" />
@@ -245,11 +291,11 @@ export const ArtifactDrawer: React.FC = () => {
             </div>
           ) : (
             <iframe
-              key={`${renderKey}-${lang}`}
+              key={`${renderKey}-${lang}-${isDark ? 'dark' : 'light'}`}
               title={artifact.title || 'Artifact Preview'}
-              sandbox="allow-scripts"
+              sandbox={isSvg || isMermaid ? '' : 'allow-scripts'}
               srcDoc={srcDoc}
-              className="h-full w-full border-0 bg-white"
+              className="h-full w-full border-0 bg-transparent"
             />
           )
         ) : (

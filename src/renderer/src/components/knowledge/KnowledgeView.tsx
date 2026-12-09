@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   Database,
   FileText,
@@ -61,6 +61,25 @@ export function KnowledgeView() {
     [knowledgeBases, selectedKbId]
   )
 
+  useEffect(() => {
+    if (selectedKbId && !knowledgeBases.some((k) => k.id === selectedKbId)) {
+      setSelectedKbId(knowledgeBases[0]?.id ?? null)
+    }
+  }, [knowledgeBases, selectedKbId])
+
+  useEffect(() => {
+    if (!createOpen && !urlModalOpen && !noteModalOpen) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setCreateOpen(false)
+        setUrlModalOpen(false)
+        setNoteModalOpen(false)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [createOpen, urlModalOpen, noteModalOpen])
+
   const embeddingProviders = useMemo(
     () => providers.filter((p) => p.enabled && p.models.length > 0),
     [providers]
@@ -73,11 +92,16 @@ export function KnowledgeView() {
 
   const handleCreateKB = async () => {
     if (!kbName.trim()) return
+    const safeChunkSize = Math.max(100, Math.min(4000, Math.round(Number(chunkSize) || 600)))
+    const safeChunkOverlap = Math.max(
+      0,
+      Math.min(safeChunkSize - 20, Math.round(Number(chunkOverlap) || 0))
+    )
     const created = await createKnowledgeBase({
       name: kbName.trim(),
       description: kbDesc.trim(),
-      chunkSize: Number(chunkSize) || 600,
-      chunkOverlap: Number(chunkOverlap) || 100,
+      chunkSize: safeChunkSize,
+      chunkOverlap: safeChunkOverlap,
       embeddingProviderId: embProviderId || undefined,
       embeddingModelId: embModelId || undefined
     })
@@ -105,11 +129,16 @@ export function KnowledgeView() {
   }
 
   const handleAddUrl = async () => {
-    if (!selectedKb || !urlInput.trim()) return
+    const trimmedUrl = urlInput.trim()
+    if (!selectedKb || !trimmedUrl) return
+    if (!/^https?:\/\//i.test(trimmedUrl)) {
+      setIngestError('网页 URL 必须以 http:// 或 https:// 开头')
+      return
+    }
     setIngesting(true)
     setIngestError(null)
     try {
-      await addUrlToKB(selectedKb.id, urlInput.trim())
+      await addUrlToKB(selectedKb.id, trimmedUrl)
       setUrlInput('')
       setUrlModalOpen(false)
     } catch (err) {
@@ -377,7 +406,7 @@ export function KnowledgeView() {
                     value={recallQuery}
                     onChange={(e) => setRecallQuery(e.target.value)}
                     onKeyDown={(e) => {
-                      if (e.key === 'Enter') void handleRecallTest()
+                      if (!e.nativeEvent.isComposing && e.key === 'Enter') void handleRecallTest()
                     }}
                     placeholder="输入测试查询语句，检验 BM25 + 向量混合召回效果..."
                     className="h-9 w-full rounded-xl border border-zinc-200 bg-zinc-50 pr-3 pl-9 text-xs outline-none focus:border-indigo-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-800 dark:focus:bg-zinc-900"
@@ -452,8 +481,14 @@ export function KnowledgeView() {
 
       {/* Create KB Modal */}
       {createOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setCreateOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">新建知识库</h3>
               <button
@@ -573,8 +608,14 @@ export function KnowledgeView() {
 
       {/* Add URL Modal */}
       {urlModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setUrlModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-md overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">抓取网页导入知识库</h3>
               <button
@@ -619,8 +660,14 @@ export function KnowledgeView() {
 
       {/* Add Text Note Modal */}
       {noteModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
-          <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
+          onClick={() => setNoteModalOpen(false)}
+        >
+          <div
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">添加文本笔记</h3>
               <button

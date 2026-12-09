@@ -5,6 +5,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  color-scheme: light;
   --bg-app: #ffffff;
   --bg-rail: #f4f4f5;
   --bg-sidebar: #fafafa;
@@ -24,6 +25,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --bg-app: #0f1117;
   --bg-rail: #090a0f;
   --bg-sidebar: #13161f;
@@ -34,7 +36,7 @@
   --border-strong: rgba(255, 255, 255, 0.16);
   --text-primary: #f4f4f5;
   --text-secondary: #a1a1aa;
-  --text-muted: #71717a;
+  --text-muted: #94a3b8;
   --accent: #6366f1;
   --accent-hover: #818cf8;
   --accent-soft: rgba(99, 102, 241, 0.16);
@@ -42,27 +44,44 @@
   --scrollbar-thumb-hover: rgba(161, 161, 170, 0.38);
 }
 
-html,
-body,
-#root {
-  height: 100%;
-  width: 100%;
-  margin: 0;
-  padding: 0;
-  overflow: hidden;
-  background-color: var(--bg-app);
-  color: var(--text-primary);
-  font-family:
-    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
-    'Microsoft YaHei', 'Noto Sans CJK SC', Roboto, Helvetica, Arial, sans-serif;
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+    background-color: var(--bg-app);
+    color: var(--text-primary);
+    font-family:
+      -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB',
+      'Microsoft YaHei', 'Noto Sans CJK SC', Roboto, Helvetica, Arial, sans-serif;
+  }
+}
+
+html[data-font-size='sm'] {
+  font-size: 14px;
+}
+
+html[data-font-size='md'] {
+  font-size: 16px;
+}
+
+html[data-font-size='lg'] {
+  font-size: 18px;
+}
+
+.drag-region {
+  -webkit-app-region: drag;
+}
+
+.no-drag {
+  -webkit-app-region: no-drag;
 }
 
 /* Custom subtle scrollbars */
-* {
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
-}
-
 *::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -126,6 +145,10 @@ body,
   font-size: 1.08em;
 }
 
+.chatpp-prose h4 {
+  font-size: 1em;
+}
+
 .chatpp-prose ul,
 .chatpp-prose ol {
   margin: 0.6em 0;
@@ -174,11 +197,12 @@ body,
 }
 
 .chatpp-prose table {
-  width: 100%;
+  display: block;
+  max-width: 100%;
+  overflow-x: auto;
   border-collapse: collapse;
   margin: 0.85em 0;
   font-size: 0.9em;
-  overflow: hidden;
   border-radius: 0.5rem;
   border: 1px solid var(--border-subtle);
 }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   Cloud,
@@ -64,6 +64,7 @@ export function SettingsView() {
   const [selectedProviderId, setSelectedProviderId] = useState<string>(
     () => providers[0]?.id ?? ''
   )
+  const [providerDraft, setProviderDraft] = useState<ProviderConfig | null>(null)
   const [showApiKey, setShowApiKey] = useState(false)
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<{
@@ -79,8 +80,14 @@ export function SettingsView() {
   const [newModelContext, setNewModelContext] = useState('')
   const [newModelCaps, setNewModelCaps] = useState<ModelCapabilities>({ tools: true })
 
+  // Debounced general/search/webdav drafts
+  const [shortcutDraft, setShortcutDraft] = useState(settings.globalShortcut)
+  const [proxyDraft, setProxyDraft] = useState(settings.proxyUrl || '')
+  const [tavilyKeyDraft, setTavilyKeyDraft] = useState(settings.webSearch.tavilyApiKey || '')
+  const [searxngUrlDraft, setSearxngUrlDraft] = useState(settings.webSearch.searxngUrl || '')
+
   // Backup & Sync states
-  const [includeSecrets, setIncludeSecrets] = useState(true)
+  const [includeSecrets, setIncludeSecrets] = useState(false)
   const [backupMsg, setBackupMsg] = useState<string | null>(null)
   const [backupBusy, setBackupBusy] = useState(false)
   const [pairingJson, setPairingJson] = useState<string | null>(null)
@@ -91,10 +98,36 @@ export function SettingsView() {
     version: string
   } | null>(null)
 
+  const providerSaveTimerRef = useRef<number | null>(null)
+  const settingsSaveTimerRef = useRef<number | null>(null)
+  const copyTimerRef = useRef<number | null>(null)
+
   const selectedProvider = useMemo(
     () => providers.find((p) => p.id === selectedProviderId) ?? providers[0] ?? null,
     [providers, selectedProviderId]
   )
+
+  useEffect(() => {
+    if (selectedProvider && selectedProvider.id !== selectedProviderId) {
+      setSelectedProviderId(selectedProvider.id)
+    }
+  }, [selectedProvider, selectedProviderId])
+
+  useEffect(() => {
+    setProviderDraft(selectedProvider ? { ...selectedProvider } : null)
+  }, [selectedProvider?.id, selectedProvider?.models.length])
+
+  useEffect(() => {
+    setShortcutDraft(settings.globalShortcut)
+    setProxyDraft(settings.proxyUrl || '')
+    setTavilyKeyDraft(settings.webSearch.tavilyApiKey || '')
+    setSearxngUrlDraft(settings.webSearch.searxngUrl || '')
+  }, [
+    settings.globalShortcut,
+    settings.proxyUrl,
+    settings.webSearch.tavilyApiKey,
+    settings.webSearch.searxngUrl
+  ])
 
   const webdavConfig: WebDAVConfig = settings.webdav ?? {
     url: 'https://dav.jianguoyun.com/dav/',
@@ -102,15 +135,72 @@ export function SettingsView() {
     password: '',
     remotePath: '/ChatPP/chatpp-backup.zip'
   }
+  const [webdavDraft, setWebdavDraft] = useState<WebDAVConfig>(webdavConfig)
+
+  useEffect(() => {
+    setWebdavDraft(webdavConfig)
+  }, [
+    webdavConfig.url,
+    webdavConfig.username,
+    webdavConfig.password,
+    webdavConfig.remotePath,
+    webdavConfig.lastBackupAt
+  ])
 
   useEffect(() => {
     getBridge()
       .getPlatformInfo()
       .then(setPlatformInfo)
       .catch(() => undefined)
+    return () => {
+      if (providerSaveTimerRef.current) clearTimeout(providerSaveTimerRef.current)
+      if (settingsSaveTimerRef.current) clearTimeout(settingsSaveTimerRef.current)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
   }, [])
 
+  const currentProvider = providerDraft ?? selectedProvider
+
+  const flushProviderDraft = async (override?: ProviderConfig) => {
+    if (providerSaveTimerRef.current) {
+      clearTimeout(providerSaveTimerRef.current)
+      providerSaveTimerRef.current = null
+    }
+    const target = override ?? providerDraft
+    if (target) {
+      await upsertProvider(target)
+    }
+  }
+
+  const handleProviderChange = (patch: Partial<ProviderConfig>, immediate = false) => {
+    if (!currentProvider) return
+    const next = { ...currentProvider, ...patch }
+    setProviderDraft(next)
+    if (providerSaveTimerRef.current) clearTimeout(providerSaveTimerRef.current)
+    if (immediate) {
+      void upsertProvider(next)
+    } else {
+      providerSaveTimerRef.current = window.setTimeout(() => {
+        void upsertProvider(next)
+      }, 300)
+    }
+  }
+
+  const scheduleWebdavSave = (patch: Partial<WebDAVConfig>, immediate = false) => {
+    const next = { ...webdavDraft, ...patch }
+    setWebdavDraft(next)
+    if (settingsSaveTimerRef.current) clearTimeout(settingsSaveTimerRef.current)
+    if (immediate) {
+      void updateSettings({ webdav: next })
+    } else {
+      settingsSaveTimerRef.current = window.setTimeout(() => {
+        void updateSettings({ webdav: next })
+      }, 350)
+    }
+  }
+
   const handleAddCustomProvider = async () => {
+    await flushProviderDraft()
     const custom: ProviderConfig = {
       id: `custom-${uid().slice(0, 8)}`,
       name: '自定义服务商',
@@ -126,17 +216,13 @@ export function SettingsView() {
     setTestResult(null)
   }
 
-  const handleProviderChange = (patch: Partial<ProviderConfig>) => {
-    if (!selectedProvider) return
-    void upsertProvider({ ...selectedProvider, ...patch })
-  }
-
   const handleTestConnection = async () => {
-    if (!selectedProvider) return
+    if (!currentProvider) return
     setTesting(true)
     setTestResult(null)
     try {
-      const res = await testProvider(selectedProvider)
+      await flushProviderDraft(currentProvider)
+      const res = await testProvider(currentProvider)
       setTestResult(res)
     } catch (err) {
       setTestResult({
@@ -149,11 +235,13 @@ export function SettingsView() {
   }
 
   const handleFetchModels = async () => {
-    if (!selectedProvider) return
+    if (!currentProvider) return
     setFetchingModels(true)
     setTestResult(null)
     try {
-      const models = await fetchModels(selectedProvider)
+      await flushProviderDraft(currentProvider)
+      const models = await fetchModels(currentProvider)
+      setProviderDraft((prev) => (prev && prev.id === currentProvider.id ? { ...prev, models } : prev))
       setTestResult({ ok: true, message: `已拉取 ${models.length} 个可用模型` })
     } catch (err) {
       setTestResult({
@@ -166,19 +254,25 @@ export function SettingsView() {
   }
 
   const handleAddModel = async () => {
-    if (!selectedProvider || !newModelId.trim()) return
+    if (!currentProvider || !newModelId.trim()) return
     const id = newModelId.trim()
+    const ctxNum = Number(newModelContext)
     const nextModel: ModelInfo = {
       id,
       name: newModelName.trim() || id,
-      contextLength: newModelContext ? Number(newModelContext) : undefined,
+      contextLength:
+        newModelContext.trim() && Number.isFinite(ctxNum) && ctxNum > 0
+          ? Math.round(ctxNum)
+          : undefined,
       capabilities: { ...newModelCaps }
     }
-    const existing = selectedProvider.models.filter((m) => m.id !== id)
-    await upsertProvider({
-      ...selectedProvider,
+    const existing = currentProvider.models.filter((m) => m.id !== id)
+    const updated: ProviderConfig = {
+      ...currentProvider,
       models: [...existing, nextModel]
-    })
+    }
+    setProviderDraft(updated)
+    await flushProviderDraft(updated)
     setNewModelId('')
     setNewModelName('')
     setNewModelContext('')
@@ -186,11 +280,13 @@ export function SettingsView() {
   }
 
   const handleRemoveModel = async (modelId: string) => {
-    if (!selectedProvider) return
-    await upsertProvider({
-      ...selectedProvider,
-      models: selectedProvider.models.filter((m) => m.id !== modelId)
-    })
+    if (!currentProvider) return
+    const updated: ProviderConfig = {
+      ...currentProvider,
+      models: currentProvider.models.filter((m) => m.id !== modelId)
+    }
+    setProviderDraft(updated)
+    await flushProviderDraft(updated)
   }
 
   const handleExportZip = async () => {
@@ -212,7 +308,7 @@ export function SettingsView() {
     try {
       const snap = await getBridge().importFullBackup()
       if (snap) {
-        applySnapshot(snap)
+        await applySnapshot(snap)
         setBackupMsg('备份恢复成功，已同步全部配置与对话记录。')
       } else {
         setBackupMsg('已取消导入')
@@ -228,8 +324,9 @@ export function SettingsView() {
     setBackupBusy(true)
     setBackupMsg(null)
     try {
-      const res = await getBridge().backupWebDAV(webdavConfig)
-      await updateSettings({ webdav: { ...webdavConfig, lastBackupAt: Date.now() } })
+      await updateSettings({ webdav: webdavDraft })
+      const res = await getBridge().backupWebDAV(webdavDraft, includeSecrets)
+      await updateSettings({ webdav: { ...webdavDraft, lastBackupAt: Date.now() } })
       setBackupMsg(`WebDAV 备份成功: ${res.path}`)
     } catch (err) {
       setBackupMsg(`WebDAV 备份失败: ${err instanceof Error ? err.message : String(err)}`)
@@ -242,8 +339,8 @@ export function SettingsView() {
     setBackupBusy(true)
     setBackupMsg(null)
     try {
-      const snap = await getBridge().restoreWebDAV(webdavConfig)
-      applySnapshot(snap)
+      const snap = await getBridge().restoreWebDAV(webdavDraft)
+      await applySnapshot(snap)
       setBackupMsg('已从 WebDAV 成功恢复全部数据。')
     } catch (err) {
       setBackupMsg(`WebDAV 恢复失败: ${err instanceof Error ? err.message : String(err)}`)
@@ -254,6 +351,7 @@ export function SettingsView() {
 
   const handleGeneratePairing = async () => {
     setBackupBusy(true)
+    setBackupMsg(null)
     try {
       const json = await getBridge().exportMobilePairingJson(includeSecrets)
       setPairingJson(json)
@@ -266,9 +364,14 @@ export function SettingsView() {
 
   const handleCopyPairing = async () => {
     if (!pairingJson) return
-    await navigator.clipboard.writeText(pairingJson)
-    setPairingCopied(true)
-    setTimeout(() => setPairingCopied(false), 1600)
+    try {
+      await navigator.clipboard.writeText(pairingJson)
+      setPairingCopied(true)
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setPairingCopied(false), 1600)
+    } catch {
+      // ignore clipboard errors
+    }
   }
 
   const handleDownloadPairing = () => {
@@ -278,8 +381,10 @@ export function SettingsView() {
     const a = document.createElement('a')
     a.href = url
     a.download = `chatpp-mobile-pairing-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(a)
     a.click()
-    URL.revokeObjectURL(url)
+    document.body.removeChild(a)
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
   }
 
   const defaultProvider = providers.find((p) => p.id === settings.defaultProviderId)
@@ -308,7 +413,10 @@ export function SettingsView() {
               <button
                 key={item.id}
                 type="button"
-                onClick={() => setTab(item.id)}
+                onClick={() => {
+                  void flushProviderDraft()
+                  setTab(item.id)
+                }}
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
                   active
@@ -343,12 +451,13 @@ export function SettingsView() {
               </div>
               <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
                 {providers.map((p) => {
-                  const active = selectedProvider?.id === p.id
+                  const active = currentProvider?.id === p.id
                   return (
                     <button
                       key={p.id}
                       type="button"
                       onClick={() => {
+                        void flushProviderDraft()
                         setSelectedProviderId(p.id)
                         setTestResult(null)
                       }}
@@ -415,18 +524,19 @@ export function SettingsView() {
 
             {/* Provider Editor */}
             <div className="flex-1 overflow-y-auto p-6">
-              {selectedProvider && (
+              {currentProvider && (
                 <div className="mx-auto max-w-3xl space-y-6">
                   <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4 dark:border-zinc-800">
                       <div className="flex items-center gap-2.5">
                         <input
                           type="text"
-                          value={selectedProvider.name}
+                          value={currentProvider.name}
                           onChange={(e) => handleProviderChange({ name: e.target.value })}
+                          onBlur={() => void flushProviderDraft()}
                           className="rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold outline-none hover:border-zinc-200 focus:border-indigo-500 dark:hover:border-zinc-700"
                         />
-                        {selectedProvider.isBuiltin && (
+                        {currentProvider.isBuiltin && (
                           <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800">
                             内置
                           </span>
@@ -437,16 +547,18 @@ export function SettingsView() {
                         <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
                           <input
                             type="checkbox"
-                            checked={selectedProvider.enabled}
-                            onChange={(e) => handleProviderChange({ enabled: e.target.checked })}
+                            checked={currentProvider.enabled}
+                            onChange={(e) =>
+                              handleProviderChange({ enabled: e.target.checked }, true)
+                            }
                             className="h-4 w-4 rounded accent-indigo-600"
                           />
                           启用服务商
                         </label>
-                        {!selectedProvider.isBuiltin && (
+                        {!currentProvider.isBuiltin && (
                           <button
                             type="button"
-                            onClick={() => void deleteProvider(selectedProvider.id)}
+                            onClick={() => void deleteProvider(currentProvider.id)}
                             className="rounded-lg p-1.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
                             title="删除自定义服务商"
                           >
@@ -462,11 +574,12 @@ export function SettingsView() {
                           接口协议
                         </label>
                         <select
-                          value={selectedProvider.protocol}
+                          value={currentProvider.protocol}
                           onChange={(e) =>
-                            handleProviderChange({
-                              protocol: e.target.value as ProviderProtocol
-                            })
+                            handleProviderChange(
+                              { protocol: e.target.value as ProviderProtocol },
+                              true
+                            )
                           }
                           className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
                         >
@@ -484,8 +597,9 @@ export function SettingsView() {
                         </label>
                         <input
                           type="url"
-                          value={selectedProvider.baseUrl}
+                          value={currentProvider.baseUrl}
                           onChange={(e) => handleProviderChange({ baseUrl: e.target.value })}
+                          onBlur={() => void flushProviderDraft()}
                           placeholder="https://api.openai.com/v1"
                           className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
                         />
@@ -498,9 +612,14 @@ export function SettingsView() {
                         <div className="relative">
                           <input
                             type={showApiKey ? 'text' : 'password'}
-                            value={selectedProvider.apiKey}
+                            value={currentProvider.apiKey}
                             onChange={(e) => handleProviderChange({ apiKey: e.target.value })}
-                            placeholder="sk-..."
+                            onBlur={() => void flushProviderDraft()}
+                            placeholder={
+                              currentProvider.protocol === 'ollama'
+                                ? 'Ollama 本地模型可留空'
+                                : 'sk-...'
+                            }
                             className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 pr-10 pl-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
                           />
                           <button
@@ -566,7 +685,7 @@ export function SettingsView() {
                   {/* Models Management */}
                   <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
                     <h3 className="mb-3 text-sm font-semibold">
-                      模型列表 ({selectedProvider.models.length})
+                      模型列表 ({currentProvider.models.length})
                     </h3>
 
                     {/* Add Model Form */}
@@ -588,6 +707,7 @@ export function SettingsView() {
                         />
                         <input
                           type="number"
+                          min={1}
                           value={newModelContext}
                           onChange={(e) => setNewModelContext(e.target.value)}
                           placeholder="上下文长度 (如 128000)"
@@ -630,13 +750,13 @@ export function SettingsView() {
                       </div>
                     </div>
 
-                    {selectedProvider.models.length === 0 ? (
+                    {currentProvider.models.length === 0 ? (
                       <div className="py-6 text-center text-xs text-zinc-400">
                         暂无模型，可点击「拉取模型列表」或手动添加。
                       </div>
                     ) : (
                       <div className="divide-y divide-zinc-100 dark:divide-zinc-800">
-                        {selectedProvider.models.map((m) => (
+                        {currentProvider.models.map((m) => (
                           <div
                             key={m.id}
                             className="flex items-center justify-between gap-3 py-2.5 text-xs"
@@ -722,10 +842,11 @@ export function SettingsView() {
                     </label>
                     <input
                       type="password"
-                      value={settings.webSearch.tavilyApiKey || ''}
-                      onChange={(e) =>
+                      value={tavilyKeyDraft}
+                      onChange={(e) => setTavilyKeyDraft(e.target.value)}
+                      onBlur={() =>
                         void updateSettings({
-                          webSearch: { ...settings.webSearch, tavilyApiKey: e.target.value }
+                          webSearch: { ...settings.webSearch, tavilyApiKey: tavilyKeyDraft }
                         })
                       }
                       placeholder="tvly-..."
@@ -741,10 +862,11 @@ export function SettingsView() {
                     </label>
                     <input
                       type="url"
-                      value={settings.webSearch.searxngUrl || ''}
-                      onChange={(e) =>
+                      value={searxngUrlDraft}
+                      onChange={(e) => setSearxngUrlDraft(e.target.value)}
+                      onBlur={() =>
                         void updateSettings({
-                          webSearch: { ...settings.webSearch, searxngUrl: e.target.value }
+                          webSearch: { ...settings.webSearch, searxngUrl: searxngUrlDraft }
                         })
                       }
                       placeholder="https://searx.example.com"
@@ -875,12 +997,17 @@ export function SettingsView() {
                   <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                     <div>
                       <label className="mb-1.5 block font-medium text-zinc-500">
-                        全局唤起快捷键
+                        全局唤起快捷键（失焦保存）
                       </label>
                       <input
                         type="text"
-                        value={settings.globalShortcut}
-                        onChange={(e) => void updateSettings({ globalShortcut: e.target.value })}
+                        value={shortcutDraft}
+                        onChange={(e) => setShortcutDraft(e.target.value)}
+                        onBlur={() => {
+                          if (shortcutDraft.trim() !== settings.globalShortcut) {
+                            void updateSettings({ globalShortcut: shortcutDraft.trim() || 'Alt+Space' })
+                          }
+                        }}
                         placeholder="Alt+Space"
                         className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                       />
@@ -888,12 +1015,17 @@ export function SettingsView() {
 
                     <div>
                       <label className="mb-1.5 block font-medium text-zinc-500">
-                        HTTP/SOCKS 代理地址 (可选)
+                        HTTP/SOCKS 代理地址（失焦保存）
                       </label>
                       <input
                         type="text"
-                        value={settings.proxyUrl || ''}
-                        onChange={(e) => void updateSettings({ proxyUrl: e.target.value })}
+                        value={proxyDraft}
+                        onChange={(e) => setProxyDraft(e.target.value)}
+                        onBlur={() => {
+                          if (proxyDraft.trim() !== (settings.proxyUrl || '')) {
+                            void updateSettings({ proxyUrl: proxyDraft.trim() })
+                          }
+                        }}
                         placeholder="http://127.0.0.1:7890"
                         className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                       />
@@ -928,7 +1060,7 @@ export function SettingsView() {
                   onChange={(e) => setIncludeSecrets(e.target.checked)}
                   className="h-4 w-4 rounded accent-indigo-600"
                 />
-                备份与配对导出中包含 API Key 及凭据（请妥善保管导出文件）
+                备份与配对导出中包含 API Key 及凭据（默认脱敏；开启后请妥善保管导出文件）
               </label>
 
               {/* Local ZIP Backup */}
@@ -980,12 +1112,9 @@ export function SettingsView() {
                     <label className="mb-1 block font-medium text-zinc-500">WebDAV 地址</label>
                     <input
                       type="url"
-                      value={webdavConfig.url}
-                      onChange={(e) =>
-                        void updateSettings({
-                          webdav: { ...webdavConfig, url: e.target.value }
-                        })
-                      }
+                      value={webdavDraft.url}
+                      onChange={(e) => scheduleWebdavSave({ url: e.target.value })}
+                      onBlur={() => scheduleWebdavSave({}, true)}
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
                   </div>
@@ -993,12 +1122,9 @@ export function SettingsView() {
                     <label className="mb-1 block font-medium text-zinc-500">远端路径</label>
                     <input
                       type="text"
-                      value={webdavConfig.remotePath}
-                      onChange={(e) =>
-                        void updateSettings({
-                          webdav: { ...webdavConfig, remotePath: e.target.value }
-                        })
-                      }
+                      value={webdavDraft.remotePath}
+                      onChange={(e) => scheduleWebdavSave({ remotePath: e.target.value })}
+                      onBlur={() => scheduleWebdavSave({}, true)}
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
                   </div>
@@ -1006,12 +1132,9 @@ export function SettingsView() {
                     <label className="mb-1 block font-medium text-zinc-500">账号 / 邮箱</label>
                     <input
                       type="text"
-                      value={webdavConfig.username}
-                      onChange={(e) =>
-                        void updateSettings({
-                          webdav: { ...webdavConfig, username: e.target.value }
-                        })
-                      }
+                      value={webdavDraft.username}
+                      onChange={(e) => scheduleWebdavSave({ username: e.target.value })}
+                      onBlur={() => scheduleWebdavSave({}, true)}
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
                   </div>
@@ -1019,12 +1142,9 @@ export function SettingsView() {
                     <label className="mb-1 block font-medium text-zinc-500">应用密码</label>
                     <input
                       type="password"
-                      value={webdavConfig.password}
-                      onChange={(e) =>
-                        void updateSettings({
-                          webdav: { ...webdavConfig, password: e.target.value }
-                        })
-                      }
+                      value={webdavDraft.password}
+                      onChange={(e) => scheduleWebdavSave({ password: e.target.value })}
+                      onBlur={() => scheduleWebdavSave({}, true)}
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
                   </div>
@@ -1033,7 +1153,7 @@ export function SettingsView() {
                 <div className="mt-4 flex flex-wrap gap-2.5">
                   <button
                     type="button"
-                    disabled={backupBusy || !webdavConfig.url || !webdavConfig.username}
+                    disabled={backupBusy || !webdavDraft.url || !webdavDraft.username}
                     onClick={() => void handleWebDAVBackup()}
                     className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500 disabled:opacity-40"
                   >
@@ -1042,7 +1162,7 @@ export function SettingsView() {
                   </button>
                   <button
                     type="button"
-                    disabled={backupBusy || !webdavConfig.url || !webdavConfig.username}
+                    disabled={backupBusy || !webdavDraft.url || !webdavDraft.username}
                     onClick={() => void handleWebDAVRestore()}
                     className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-40 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >

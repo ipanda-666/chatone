@@ -31,6 +31,7 @@ interface ParsedToolCall {
   id: string
   apiName: string
   args: Record<string, unknown>
+  thoughtSignature?: string
 }
 
 interface RoundResult {
@@ -38,6 +39,11 @@ interface RoundResult {
   reasoning: string
   toolCalls: ParsedToolCall[]
 }
+
+type LoopMsg =
+  | { role: 'user'; msg: ChatMessage }
+  | { role: 'assistant'; content: string; reasoning?: string; toolCalls?: ParsedToolCall[] }
+  | { role: 'tool'; toolCallId: string; apiName: string; content: string }
 
 function cleanBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '')
@@ -52,20 +58,22 @@ function buildHeaders(provider: ProviderConfig, extra?: Record<string, string>):
   if (provider.protocol === 'anthropic') {
     if (provider.apiKey) headers['x-api-key'] = provider.apiKey
     headers['anthropic-version'] = '2023-06-01'
-  } else if (provider.protocol === 'openai' || provider.protocol === 'openai-responses') {
+  } else if (provider.protocol === 'gemini') {
+    if (provider.apiKey) headers['x-goog-api-key'] = provider.apiKey
+  } else {
     if (provider.apiKey) headers['Authorization'] = `Bearer ${provider.apiKey}`
   }
   return headers
 }
 
 function sanitizeToolName(raw: string): string {
-  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 48)
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 44)
 }
 
 function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
-  const m = dataUrl.match(/^data:([^;]+);base64,(.+)$/)
+  const m = dataUrl.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]+)$/)
   if (!m) return null
-  return { mimeType: m[1], base64: m[2] }
+  return { mimeType: m[1].trim(), base64: m[2].replace(/\s+/g, '') }
 }
 
 function buildUserTextWithAttachments(msg: ChatMessage): string {
@@ -79,12 +87,64 @@ function buildUserTextWithAttachments(msg: ChatMessage): string {
   return parts.join('\n')
 }
 
+function sanitizeGeminiSchema(schema: unknown): Record<string, unknown> | undefined {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return undefined
+  const src = schema as Record<string, unknown>
+  const out: Record<string, unknown> = {}
+  const skipKeys = new Set([
+    '$schema',
+    '$id',
+    '$ref',
+    '$defs',
+    'definitions',
+    'additionalProperties',
+    'default',
+    'examples',
+    'title'
+  ])
+
+  for (const [k, v] of Object.entries(src)) {
+    if (skipKeys.has(k)) continue
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const cleanedProps: Record<string, unknown> = {}
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+        const sub = sanitizeGeminiSchema(pv)
+        if (sub) cleanedProps[pk] = sub
+      }
+      out.properties = cleanedProps
+    } else if (k === 'items') {
+      const sub = sanitizeGeminiSchema(v)
+      if (sub) out.items = sub
+    } else {
+      out[k] = v
+    }
+  }
+
+  if (
+    out.type === 'object' &&
+    out.properties &&
+    typeof out.properties === 'object' &&
+    Object.keys(out.properties as object).length === 0
+  ) {
+    return undefined
+  }
+  return out
+}
+
+function isOpenAIReasoningModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase()
+  return /^o[1-9](?:$|[-_])/.test(lower) || lower.includes('/o1') || lower.includes('/o3') || lower.includes('/o4')
+}
+
 export async function fetchProviderModels(provider: ProviderConfig): Promise<ModelInfo[]> {
   const base = cleanBaseUrl(provider.baseUrl)
   if (!base) throw new Error('服务商 Base URL 不能为空')
 
   if (provider.protocol === 'ollama') {
-    const res = await fetch(`${base}/api/tags`, { signal: AbortSignal.timeout(10000) })
+    const res = await fetch(`${base}/api/tags`, {
+      headers: buildHeaders(provider),
+      signal: AbortSignal.timeout(10000)
+    })
     if (!res.ok) throw new Error(`Ollama 连接失败: HTTP ${res.status}`)
     const data = (await res.json()) as { models?: Array<{ name: string; model?: string }> }
     return (data.models ?? []).map((m) => ({
@@ -96,7 +156,8 @@ export async function fetchProviderModels(provider: ProviderConfig): Promise<Mod
 
   if (provider.protocol === 'gemini') {
     if (!provider.apiKey) throw new Error('Gemini 需要填写 API Key 才能拉取模型列表')
-    const res = await fetch(`${base}/models?key=${encodeURIComponent(provider.apiKey)}`, {
+    const res = await fetch(`${base}/models`, {
+      headers: buildHeaders(provider),
       signal: AbortSignal.timeout(12000)
     })
     if (!res.ok) throw new Error(`Gemini 拉取模型失败: HTTP ${res.status}`)
@@ -121,8 +182,8 @@ export async function fetchProviderModels(provider: ProviderConfig): Promise<Mod
       signal: AbortSignal.timeout(12000)
     })
     if (!res.ok) {
-      if (provider.models.length > 0) return provider.models
-      throw new Error(`Anthropic 拉取模型失败: HTTP ${res.status}`)
+      const body = await res.text().catch(() => '')
+      throw new Error(`Anthropic 拉取模型失败: HTTP ${res.status}${body ? ` - ${body.slice(0, 180)}` : ''}`)
     }
     const data = (await res.json()) as { data?: Array<{ id: string; display_name?: string }> }
     return (data.data ?? []).map((m) => ({
@@ -132,7 +193,6 @@ export async function fetchProviderModels(provider: ProviderConfig): Promise<Mod
     }))
   }
 
-  // OpenAI / OpenAI-Responses
   const res = await fetch(`${base}/models`, {
     headers: buildHeaders(provider),
     signal: AbortSignal.timeout(12000)
@@ -149,7 +209,7 @@ export async function fetchProviderModels(provider: ProviderConfig): Promise<Mod
       name: m.id,
       capabilities: {
         vision: lower.includes('4o') || lower.includes('vision') || lower.includes('vl') || lower.includes('4.1') || lower.includes('gemini') || lower.includes('claude'),
-        reasoning: lower.includes('r1') || lower.includes('o1') || lower.includes('o3') || lower.includes('reason') || lower.includes('think'),
+        reasoning: lower.includes('r1') || lower.includes('o1') || lower.includes('o3') || lower.includes('o4') || lower.includes('reason') || lower.includes('think'),
         tools: !lower.includes('embedding') && !lower.includes('bge'),
         embedding: lower.includes('embed') || lower.includes('bge')
       }
@@ -189,22 +249,29 @@ class ThinkTagSplitter {
     this.buffer += chunk
     while (this.buffer.length > 0) {
       if (!this.inThink) {
-        const idx = this.buffer.indexOf('<think>')
-        if (idx === -1) {
-          const safeLen = Math.max(0, this.buffer.length - 7)
+        const openIdx = this.buffer.indexOf('<think>')
+        const strayCloseIdx = this.buffer.indexOf('</think>')
+        if (strayCloseIdx !== -1 && (openIdx === -1 || strayCloseIdx < openIdx)) {
+          // Strip stray closing tag
+          if (strayCloseIdx > 0) onText(this.buffer.slice(0, strayCloseIdx))
+          this.buffer = this.buffer.slice(strayCloseIdx + 8)
+          continue
+        }
+        if (openIdx === -1) {
+          const safeLen = Math.max(0, this.buffer.length - 8)
           if (safeLen > 0) {
             onText(this.buffer.slice(0, safeLen))
             this.buffer = this.buffer.slice(safeLen)
           }
           break
         } else {
-          if (idx > 0) onText(this.buffer.slice(0, idx))
-          this.buffer = this.buffer.slice(idx + 7)
+          if (openIdx > 0) onText(this.buffer.slice(0, openIdx))
+          this.buffer = this.buffer.slice(openIdx + 7)
           this.inThink = true
         }
       } else {
-        const idx = this.buffer.indexOf('</think>')
-        if (idx === -1) {
+        const closeIdx = this.buffer.indexOf('</think>')
+        if (closeIdx === -1) {
           const safeLen = Math.max(0, this.buffer.length - 8)
           if (safeLen > 0) {
             onReasoning(this.buffer.slice(0, safeLen))
@@ -212,8 +279,8 @@ class ThinkTagSplitter {
           }
           break
         } else {
-          if (idx > 0) onReasoning(this.buffer.slice(0, idx))
-          this.buffer = this.buffer.slice(idx + 8)
+          if (closeIdx > 0) onReasoning(this.buffer.slice(0, closeIdx))
+          this.buffer = this.buffer.slice(closeIdx + 8)
           this.inThink = false
         }
       }
@@ -222,8 +289,11 @@ class ThinkTagSplitter {
 
   flush(onText: (t: string) => void, onReasoning: (r: string) => void): void {
     if (!this.buffer) return
-    if (this.inThink) onReasoning(this.buffer)
-    else onText(this.buffer)
+    const cleaned = this.buffer.replace(/<\/?think>/g, '')
+    if (cleaned) {
+      if (this.inThink) onReasoning(cleaned)
+      else onText(cleaned)
+    }
     this.buffer = ''
   }
 }
@@ -237,25 +307,57 @@ async function readSSEStream(
   const decoder = new TextDecoder('utf-8')
   let buf = ''
   let currentEvent = 'message'
+  let dataLines: string[] = []
 
-  while (true) {
-    const { done, value } = await reader.read()
-    if (done) break
-    buf += decoder.decode(value, { stream: true })
-    const lines = buf.split(/\r?\n/)
-    buf = lines.pop() ?? ''
+  const flushEvent = () => {
+    if (dataLines.length > 0) {
+      onEvent(currentEvent, dataLines.join('\n'))
+      dataLines = []
+    }
+    currentEvent = 'message'
+  }
 
-    for (const line of lines) {
-      if (line.startsWith('event:')) {
-        currentEvent = line.slice(6).trim()
-      } else if (line.startsWith('data:')) {
-        const payload = line.slice(5).trim()
-        if (payload) onEvent(currentEvent, payload)
-      } else if (line === '') {
-        currentEvent = 'message'
-      }
+  const processLine = (line: string) => {
+    if (line === '') {
+      flushEvent()
+    } else if (line.startsWith('event:')) {
+      currentEvent = line.slice(6).trim()
+    } else if (line.startsWith('data:')) {
+      dataLines.push(line.slice(5).trimStart())
     }
   }
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        buf += decoder.decode()
+        break
+      }
+      buf += decoder.decode(value, { stream: true })
+      const lines = buf.split(/\r?\n/)
+      buf = lines.pop() ?? ''
+      for (const line of lines) {
+        processLine(line)
+      }
+    }
+    if (buf) {
+      for (const line of buf.split(/\r?\n/)) {
+        processLine(line)
+      }
+    }
+    flushEvent()
+  } finally {
+    try {
+      await reader.cancel().catch(() => {})
+    } finally {
+      reader.releaseLock()
+    }
+  }
+}
+
+function combineSignals(a: AbortSignal, timeoutMs: number): AbortSignal {
+  return AbortSignal.any([a, AbortSignal.timeout(timeoutMs)])
 }
 
 export class StreamEngine {
@@ -280,6 +382,7 @@ export class StreamEngine {
         toolName: string
         commandOrPath: string
         description: string
+        signal: AbortSignal
       }) => Promise<boolean>
     }
   ): Promise<void> {
@@ -317,8 +420,7 @@ export class StreamEngine {
       let searchCitations: SearchCitation[] | undefined
       let kbCitations: KBCitation[] | undefined
 
-      // 1. Optional Web Search
-      if (req.settings.enableSearch && lastUserText) {
+      if (req.settings.enableSearch && lastUserText && !ctrl.signal.aborted) {
         const tc: ToolCallRecord = {
           id: randomUUID(),
           name: 'web_search',
@@ -329,7 +431,7 @@ export class StreamEngine {
         emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: tc })
         const t0 = Date.now()
         try {
-          const searchRes = await executeWebSearch(lastUserText, req.webSearchConfig)
+          const searchRes = await executeWebSearch(lastUserText, req.webSearchConfig, ctrl.signal)
           searchCitations = searchRes.citations
           emitEvent({
             requestId: req.requestId,
@@ -361,8 +463,7 @@ export class StreamEngine {
         }
       }
 
-      // 2. Optional Knowledge Base RAG
-      if (req.settings.kbIds && req.settings.kbIds.length > 0 && lastUserText) {
+      if (req.settings.kbIds && req.settings.kbIds.length > 0 && lastUserText && !ctrl.signal.aborted) {
         const tc: ToolCallRecord = {
           id: randomUUID(),
           name: 'knowledge_search',
@@ -373,7 +474,7 @@ export class StreamEngine {
         emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: tc })
         const t0 = Date.now()
         try {
-          const hits = await searchKB(deps.store, req.settings.kbIds, lastUserText, 6)
+          const hits = await searchKB(deps.store, req.settings.kbIds, lastUserText, 6, ctrl.signal)
           kbCitations = hits.map((h) => ({
             kbId: h.kbId,
             kbName: h.kbName,
@@ -417,7 +518,6 @@ export class StreamEngine {
         }
       }
 
-      // 3. Collect enabled tools (MCP + Work Mode)
       const unifiedTools: UnifiedToolDef[] = []
       const mcpEnabledIds = req.settings.mcpServerIds ?? []
       if (mcpEnabledIds.length > 0) {
@@ -452,51 +552,65 @@ export class StreamEngine {
         }
       }
 
+      // Extract any system messages embedded in req.messages into systemParts
+      for (const m of req.messages) {
+        if (m.role === 'system' && m.content?.trim()) {
+          systemParts.push(m.content.trim())
+        }
+      }
+
       const combinedSystemPrompt = systemParts.join('\n\n')
       const maxContext = req.settings.contextMessages ?? 20
+      const nonSystemMessages = req.messages.filter((m) => m.role !== 'system')
       const trimmedMessages =
-        maxContext > 0 && req.messages.length > maxContext
-          ? req.messages.slice(-maxContext)
-          : [...req.messages]
+        maxContext > 0 && nonSystemMessages.length > maxContext
+          ? nonSystemMessages.slice(-maxContext)
+          : [...nonSystemMessages]
 
-      // Internal conversation state for tool-calling loop
-      type LoopMsg =
-        | { role: 'user'; msg: ChatMessage }
-        | { role: 'assistant'; content: string; toolCalls?: ParsedToolCall[] }
-        | { role: 'tool'; toolCallId: string; apiName: string; content: string }
-
-      const loopMessages: LoopMsg[] = trimmedMessages.map((m) =>
-        m.role === 'user'
-          ? { role: 'user', msg: m }
-          : { role: 'assistant', content: m.content }
-      )
+      const loopMessages: LoopMsg[] = trimmedMessages
+        .filter(
+          (m) =>
+            m.role === 'user' ||
+            (m.role === 'assistant' && Boolean(m.content?.trim()))
+        )
+        .map((m) =>
+          m.role === 'user'
+            ? { role: 'user', msg: m }
+            : { role: 'assistant', content: m.content }
+        )
 
       const maxRounds = unifiedTools.length > 0 ? 8 : 1
 
       for (let round = 0; round < maxRounds; round++) {
         if (ctrl.signal.aborted) break
 
+        // On the final round, omit tools so the model outputs a final text response
+        const roundTools = round === maxRounds - 1 ? [] : unifiedTools
+
         const roundResult = await this.executeSingleRound({
           req,
           systemPrompt: combinedSystemPrompt,
           loopMessages,
-          tools: unifiedTools,
+          tools: roundTools,
           signal: ctrl.signal,
           onDelta: emitDelta,
           onReasoning: emitReasoning
         })
 
-        if (roundResult.toolCalls.length === 0 || unifiedTools.length === 0) {
+        if (ctrl.signal.aborted) break
+        if (roundResult.toolCalls.length === 0 || roundTools.length === 0) {
           break
         }
 
         loopMessages.push({
           role: 'assistant',
           content: roundResult.text,
+          reasoning: roundResult.reasoning,
           toolCalls: roundResult.toolCalls
         })
 
         for (const call of roundResult.toolCalls) {
+          if (ctrl.signal.aborted) break
           const toolDef = unifiedTools.find((t) => t.apiName === call.apiName)
           const tcRecord: ToolCallRecord = {
             id: call.id,
@@ -515,13 +629,23 @@ export class StreamEngine {
               throw new Error(`未找到工具定义: ${call.apiName}`)
             }
             if (toolDef.kind === 'mcp' && toolDef.serverId) {
-              resultStr = await deps.mcpManager.callTool(toolDef.serverId, toolDef.originalName, call.args)
+              resultStr = await deps.mcpManager.callTool(
+                toolDef.serverId,
+                toolDef.originalName,
+                call.args,
+                ctrl.signal
+              )
             } else if (toolDef.kind === 'work' && req.settings.workDir) {
               resultStr = await executeWorkTool(toolDef.originalName, call.args, {
                 workDir: req.settings.workDir,
                 autoApproveAgent: Boolean(req.settings.autoApproveAgent),
+                signal: ctrl.signal,
                 requestApproval: (info) =>
-                  deps.requestApproval({ requestId: req.requestId, ...info })
+                  deps.requestApproval({
+                    requestId: req.requestId,
+                    signal: ctrl.signal,
+                    ...info
+                  })
               })
             }
             emitEvent({
@@ -588,11 +712,7 @@ export class StreamEngine {
   private async executeSingleRound(params: {
     req: ChatStreamRequest
     systemPrompt: string
-    loopMessages: Array<
-      | { role: 'user'; msg: ChatMessage }
-      | { role: 'assistant'; content: string; toolCalls?: ParsedToolCall[] }
-      | { role: 'tool'; toolCallId: string; apiName: string; content: string }
-    >
+    loopMessages: LoopMsg[]
     tools: UnifiedToolDef[]
     signal: AbortSignal
     onDelta: (t: string) => void
@@ -622,11 +742,7 @@ export class StreamEngine {
     provider: ProviderConfig
     modelId: string
     systemPrompt: string
-    loopMessages: Array<
-      | { role: 'user'; msg: ChatMessage }
-      | { role: 'assistant'; content: string; toolCalls?: ParsedToolCall[] }
-      | { role: 'tool'; toolCallId: string; apiName: string; content: string }
-    >
+    loopMessages: LoopMsg[]
     tools: UnifiedToolDef[]
     settings: ChatStreamRequest['settings']
     signal: AbortSignal
@@ -657,6 +773,7 @@ export class StreamEngine {
           apiMessages.push({
             role: 'assistant',
             content: item.content || null,
+            ...(item.reasoning ? { reasoning_content: item.reasoning } : {}),
             tool_calls: item.toolCalls.map((tc) => ({
               id: tc.id,
               type: 'function',
@@ -671,14 +788,20 @@ export class StreamEngine {
       }
     }
 
+    const isReasoningModel = isOpenAIReasoningModel(modelId)
     const body: Record<string, unknown> = {
       model: modelId,
       messages: apiMessages,
       stream: true
     }
-    if (settings.temperature !== undefined) body.temperature = settings.temperature
-    if (settings.topP !== undefined) body.top_p = settings.topP
-    if (settings.maxTokens !== undefined && settings.maxTokens > 0) body.max_tokens = settings.maxTokens
+    if (!isReasoningModel) {
+      if (settings.temperature !== undefined) body.temperature = settings.temperature
+      if (settings.topP !== undefined) body.top_p = settings.topP
+    }
+    if (settings.maxTokens !== undefined && settings.maxTokens > 0) {
+      if (isReasoningModel) body.max_completion_tokens = settings.maxTokens
+      else body.max_tokens = settings.maxTokens
+    }
     if (tools.length > 0) {
       body.tools = tools.map((t) => ({
         type: 'function',
@@ -690,7 +813,7 @@ export class StreamEngine {
       method: 'POST',
       headers: buildHeaders(provider),
       body: JSON.stringify(body),
-      signal
+      signal: combineSignals(signal, 180000)
     })
 
     if (!res.ok) {
@@ -701,11 +824,13 @@ export class StreamEngine {
     let fullText = ''
     let fullReasoning = ''
     const splitter = new ThinkTagSplitter()
-    const toolAcc = new Map<number, { id: string; name: string; argsText: string }>()
+    const toolAcc = new Map<string, { order: number; id: string; name: string; argsText: string }>()
+    let nextSlot = 0
 
     await readSSEStream(res, (_, data) => {
       if (data === '[DONE]') return
       let json: {
+        error?: { message?: string } | string
         choices?: Array<{
           delta?: {
             content?: string | null
@@ -723,6 +848,10 @@ export class StreamEngine {
         json = JSON.parse(data)
       } catch {
         return
+      }
+      if (json.error) {
+        const msg = typeof json.error === 'string' ? json.error : json.error.message || JSON.stringify(json.error)
+        throw new Error(`上游流式报错: ${msg}`)
       }
       const delta = json.choices?.[0]?.delta
       if (!delta) return
@@ -747,12 +876,23 @@ export class StreamEngine {
       }
       if (delta.tool_calls) {
         for (const tc of delta.tool_calls) {
-          const idx = tc.index ?? 0
-          const prev = toolAcc.get(idx) ?? { id: tc.id || randomUUID(), name: '', argsText: '' }
+          const mapKey =
+            tc.index !== undefined
+              ? `idx_${tc.index}`
+              : tc.id
+                ? `id_${tc.id}`
+                : `auto_${nextSlot++}`
+          const order = tc.index !== undefined ? tc.index : nextSlot
+          const prev = toolAcc.get(mapKey) ?? {
+            order,
+            id: tc.id || randomUUID(),
+            name: '',
+            argsText: ''
+          }
           if (tc.id) prev.id = tc.id
           if (tc.function?.name) prev.name += tc.function.name
           if (tc.function?.arguments) prev.argsText += tc.function.arguments
-          toolAcc.set(idx, prev)
+          toolAcc.set(mapKey, prev)
         }
       }
     })
@@ -768,15 +908,19 @@ export class StreamEngine {
       }
     )
 
-    const toolCalls: ParsedToolCall[] = Array.from(toolAcc.values()).map((t) => {
-      let args: Record<string, unknown> = {}
-      try {
-        args = t.argsText ? (JSON.parse(t.argsText) as Record<string, unknown>) : {}
-      } catch {
-        args = { raw: t.argsText }
-      }
-      return { id: t.id, apiName: t.name, args }
-    })
+    const toolCalls: ParsedToolCall[] = Array.from(toolAcc.values())
+      .sort((a, b) => a.order - b.order)
+      .map((t) => {
+        let args: Record<string, unknown> = {}
+        if (t.argsText.trim()) {
+          try {
+            args = JSON.parse(t.argsText) as Record<string, unknown>
+          } catch {
+            throw new Error(`模型工具 "${t.name}" 返回的参数 JSON 解析失败`)
+          }
+        }
+        return { id: t.id, apiName: t.name, args }
+      })
 
     return { text: fullText, reasoning: fullReasoning, toolCalls }
   }
@@ -786,11 +930,7 @@ export class StreamEngine {
     provider: ProviderConfig
     modelId: string
     systemPrompt: string
-    loopMessages: Array<
-      | { role: 'user'; msg: ChatMessage }
-      | { role: 'assistant'; content: string; toolCalls?: ParsedToolCall[] }
-      | { role: 'tool'; toolCallId: string; apiName: string; content: string }
-    >
+    loopMessages: LoopMsg[]
     tools: UnifiedToolDef[]
     settings: ChatStreamRequest['settings']
     signal: AbortSignal
@@ -801,7 +941,19 @@ export class StreamEngine {
     const input: Array<Record<string, unknown>> = []
     for (const item of loopMessages) {
       if (item.role === 'user') {
-        input.push({ role: 'user', content: buildUserTextWithAttachments(item.msg) })
+        const text = buildUserTextWithAttachments(item.msg)
+        const images = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl)
+        if (images.length > 0) {
+          input.push({
+            role: 'user',
+            content: [
+              { type: 'input_text', text: text || '请查看图片' },
+              ...images.map((img) => ({ type: 'input_image', image_url: img.dataUrl! }))
+            ]
+          })
+        } else {
+          input.push({ role: 'user', content: text })
+        }
       } else if (item.role === 'assistant') {
         if (item.content) input.push({ role: 'assistant', content: item.content })
         for (const tc of item.toolCalls ?? []) {
@@ -824,8 +976,13 @@ export class StreamEngine {
       store: false
     }
     if (systemPrompt) body.instructions = systemPrompt
-    if (settings.temperature !== undefined) body.temperature = settings.temperature
-    if (settings.maxTokens !== undefined && settings.maxTokens > 0) body.max_output_tokens = settings.maxTokens
+    if (!isOpenAIReasoningModel(modelId)) {
+      if (settings.temperature !== undefined) body.temperature = settings.temperature
+      if (settings.topP !== undefined) body.top_p = settings.topP
+    }
+    if (settings.maxTokens !== undefined && settings.maxTokens > 0) {
+      body.max_output_tokens = settings.maxTokens
+    }
     if (tools.length > 0) {
       body.tools = tools.map((t) => ({
         type: 'function',
@@ -839,7 +996,7 @@ export class StreamEngine {
       method: 'POST',
       headers: buildHeaders(provider),
       body: JSON.stringify(body),
-      signal
+      signal: combineSignals(signal, 180000)
     })
     if (!res.ok) {
       const errText = await res.text().catch(() => '')
@@ -859,6 +1016,15 @@ export class StreamEngine {
         return
       }
       const type = String(json.type || evName)
+      if (type === 'error' || type === 'response.failed' || json.error) {
+        const errObj = json.error as { message?: string } | string | undefined
+        const respErr = (json.response as { error?: { message?: string } } | undefined)?.error
+        const msg =
+          (typeof errObj === 'string' ? errObj : errObj?.message) ||
+          respErr?.message ||
+          String(json.message || 'Responses 流式请求失败')
+        throw new Error(msg)
+      }
       if (type === 'response.output_text.delta' && typeof json.delta === 'string') {
         fullText += json.delta
         onDelta(json.delta)
@@ -869,10 +1035,12 @@ export class StreamEngine {
         const item = json.item as { type?: string; call_id?: string; name?: string; arguments?: string } | undefined
         if (item?.type === 'function_call' && item.name) {
           let args: Record<string, unknown> = {}
-          try {
-            args = item.arguments ? (JSON.parse(item.arguments) as Record<string, unknown>) : {}
-          } catch {
-            args = {}
+          if (item.arguments?.trim()) {
+            try {
+              args = JSON.parse(item.arguments) as Record<string, unknown>
+            } catch {
+              throw new Error(`工具 "${item.name}" 参数 JSON 解析失败`)
+            }
           }
           toolCalls.push({ id: item.call_id || randomUUID(), apiName: item.name, args })
         }
@@ -887,11 +1055,7 @@ export class StreamEngine {
     provider: ProviderConfig
     modelId: string
     systemPrompt: string
-    loopMessages: Array<
-      | { role: 'user'; msg: ChatMessage }
-      | { role: 'assistant'; content: string; toolCalls?: ParsedToolCall[] }
-      | { role: 'tool'; toolCallId: string; apiName: string; content: string }
-    >
+    loopMessages: LoopMsg[]
     tools: UnifiedToolDef[]
     settings: ChatStreamRequest['settings']
     signal: AbortSignal
@@ -901,9 +1065,16 @@ export class StreamEngine {
     const { base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning } = params
     const messages: Array<{ role: 'user' | 'assistant'; content: unknown }> = []
 
-    for (const item of loopMessages) {
+    // Anthropic requires first turn to be 'user' and consecutive tool results coalesced into one 'user' message
+    let i = 0
+    while (i < loopMessages.length && loopMessages[i].role !== 'user') {
+      i++
+    }
+
+    for (; i < loopMessages.length; i++) {
+      const item = loopMessages[i]
       if (item.role === 'user') {
-        const text = buildUserTextWithAttachments(item.msg)
+        const text = buildUserTextWithAttachments(item.msg) || ' '
         const images = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl)
         if (images.length > 0) {
           const blocks: Array<Record<string, unknown>> = images
@@ -913,7 +1084,7 @@ export class StreamEngine {
               type: 'image',
               source: { type: 'base64', media_type: parsed.mimeType, data: parsed.base64 }
             }))
-          blocks.push({ type: 'text', text: text || '请查看图片' })
+          blocks.push({ type: 'text', text: text.trim() || '请查看图片' })
           messages.push({ role: 'user', content: blocks })
         } else {
           messages.push({ role: 'user', content: text })
@@ -926,26 +1097,41 @@ export class StreamEngine {
             blocks.push({ type: 'tool_use', id: tc.id, name: tc.apiName, input: tc.args })
           }
           messages.push({ role: 'assistant', content: blocks })
-        } else {
+        } else if (item.content) {
           messages.push({ role: 'assistant', content: item.content })
         }
       } else if (item.role === 'tool') {
-        messages.push({
-          role: 'user',
-          content: [{ type: 'tool_result', tool_use_id: item.toolCallId, content: item.content }]
-        })
+        const toolResultBlocks: Array<Record<string, unknown>> = []
+        while (i < loopMessages.length && loopMessages[i].role === 'tool') {
+          const tItem = loopMessages[i] as Extract<LoopMsg, { role: 'tool' }>
+          toolResultBlocks.push({
+            type: 'tool_result',
+            tool_use_id: tItem.toolCallId,
+            content: tItem.content || '(empty)'
+          })
+          i++
+        }
+        i-- // outer loop will increment
+        messages.push({ role: 'user', content: toolResultBlocks })
       }
     }
 
+    const maxTokens = settings.maxTokens && settings.maxTokens > 0 ? settings.maxTokens : 8192
     const body: Record<string, unknown> = {
       model: modelId,
-      max_tokens: settings.maxTokens && settings.maxTokens > 0 ? settings.maxTokens : 8192,
+      max_tokens: maxTokens,
       messages,
       stream: true
     }
     if (systemPrompt) body.system = systemPrompt
-    if (settings.temperature !== undefined && !settings.enableThinking) {
-      body.temperature = settings.temperature
+    if (settings.enableThinking) {
+      const budget = Math.max(1024, Math.min(maxTokens - 256, 4096))
+      if (maxTokens > 1280) {
+        body.thinking = { type: 'enabled', budget_tokens: budget }
+      }
+    } else {
+      if (settings.temperature !== undefined) body.temperature = settings.temperature
+      if (settings.topP !== undefined) body.top_p = settings.topP
     }
     if (tools.length > 0) {
       body.tools = tools.map((t) => ({
@@ -959,7 +1145,7 @@ export class StreamEngine {
       method: 'POST',
       headers: buildHeaders(provider),
       body: JSON.stringify(body),
-      signal
+      signal: combineSignals(signal, 180000)
     })
 
     if (!res.ok) {
@@ -974,6 +1160,7 @@ export class StreamEngine {
     await readSSEStream(res, (_, data) => {
       let json: {
         type?: string
+        error?: { message?: string; type?: string }
         index?: number
         content_block?: { type?: string; id?: string; name?: string }
         delta?: { type?: string; text?: string; thinking?: string; partial_json?: string }
@@ -982,6 +1169,9 @@ export class StreamEngine {
         json = JSON.parse(data)
       } catch {
         return
+      }
+      if (json.type === 'error' || json.error) {
+        throw new Error(`Claude 流式报错: ${json.error?.message || json.error?.type || 'unknown error'}`)
       }
       if (json.type === 'content_block_start' && json.content_block?.type === 'tool_use') {
         const idx = json.index ?? 0
@@ -1005,15 +1195,19 @@ export class StreamEngine {
       }
     })
 
-    const toolCalls: ParsedToolCall[] = Array.from(toolAcc.values()).map((t) => {
-      let args: Record<string, unknown> = {}
-      try {
-        args = t.inputJson ? (JSON.parse(t.inputJson) as Record<string, unknown>) : {}
-      } catch {
-        args = { raw: t.inputJson }
-      }
-      return { id: t.id, apiName: t.name, args }
-    })
+    const toolCalls: ParsedToolCall[] = Array.from(toolAcc.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, t]) => {
+        let args: Record<string, unknown> = {}
+        if (t.inputJson.trim()) {
+          try {
+            args = JSON.parse(t.inputJson) as Record<string, unknown>
+          } catch {
+            throw new Error(`Claude 工具 "${t.name}" 参数 JSON 解析失败`)
+          }
+        }
+        return { id: t.id, apiName: t.name, args }
+      })
 
     return { text: fullText, reasoning: fullReasoning, toolCalls }
   }
@@ -1023,11 +1217,7 @@ export class StreamEngine {
     provider: ProviderConfig
     modelId: string
     systemPrompt: string
-    loopMessages: Array<
-      | { role: 'user'; msg: ChatMessage }
-      | { role: 'assistant'; content: string; toolCalls?: ParsedToolCall[] }
-      | { role: 'tool'; toolCallId: string; apiName: string; content: string }
-    >
+    loopMessages: LoopMsg[]
     tools: UnifiedToolDef[]
     settings: ChatStreamRequest['settings']
     signal: AbortSignal
@@ -1037,9 +1227,16 @@ export class StreamEngine {
     const { base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning } = params
     const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = []
 
-    for (const item of loopMessages) {
+    let i = 0
+    while (i < loopMessages.length && loopMessages[i].role !== 'user') {
+      i++
+    }
+
+    for (; i < loopMessages.length; i++) {
+      const item = loopMessages[i]
       if (item.role === 'user') {
-        const parts: Array<Record<string, unknown>> = [{ text: buildUserTextWithAttachments(item.msg) }]
+        const text = buildUserTextWithAttachments(item.msg)
+        const parts: Array<Record<string, unknown>> = [{ text: text || '请查看图片' }]
         for (const att of item.msg.attachments ?? []) {
           if (att.type === 'image' && att.dataUrl) {
             const parsed = parseDataUrl(att.dataUrl)
@@ -1053,21 +1250,28 @@ export class StreamEngine {
         const parts: Array<Record<string, unknown>> = []
         if (item.content) parts.push({ text: item.content })
         for (const tc of item.toolCalls ?? []) {
-          parts.push({ functionCall: { name: tc.apiName, args: tc.args } })
+          parts.push({
+            functionCall: { name: tc.apiName, args: tc.args },
+            ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {})
+          })
         }
-        contents.push({ role: 'model', parts })
+        if (parts.length > 0) {
+          contents.push({ role: 'model', parts })
+        }
       } else if (item.role === 'tool') {
-        contents.push({
-          role: 'user',
-          parts: [
-            {
-              functionResponse: {
-                name: item.apiName,
-                response: { result: item.content }
-              }
+        const fnParts: Array<Record<string, unknown>> = []
+        while (i < loopMessages.length && loopMessages[i].role === 'tool') {
+          const tItem = loopMessages[i] as Extract<LoopMsg, { role: 'tool' }>
+          fnParts.push({
+            functionResponse: {
+              name: tItem.apiName,
+              response: { result: tItem.content }
             }
-          ]
-        })
+          })
+          i++
+        }
+        i--
+        contents.push({ role: 'user', parts: fnParts })
       }
     }
 
@@ -1085,21 +1289,24 @@ export class StreamEngine {
     if (tools.length > 0) {
       body.tools = [
         {
-          functionDeclarations: tools.map((t) => ({
-            name: t.apiName,
-            description: t.description,
-            parameters: t.parameters
-          }))
+          functionDeclarations: tools.map((t) => {
+            const cleanSchema = sanitizeGeminiSchema(t.parameters)
+            return {
+              name: t.apiName,
+              description: t.description,
+              ...(cleanSchema ? { parameters: cleanSchema } : {})
+            }
+          })
         }
       ]
     }
 
-    const url = `${base}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(provider.apiKey)}`
+    const url = `${base}/models/${encodeURIComponent(modelId)}:streamGenerateContent?alt=sse`
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(provider.customHeaders ?? {}) },
+      headers: buildHeaders(provider),
       body: JSON.stringify(body),
-      signal
+      signal: combineSignals(signal, 180000)
     })
 
     if (!res.ok) {
@@ -1113,11 +1320,15 @@ export class StreamEngine {
 
     await readSSEStream(res, (_, data) => {
       let json: {
+        error?: { message?: string }
+        promptFeedback?: { blockReason?: string }
         candidates?: Array<{
+          finishReason?: string
           content?: {
             parts?: Array<{
               text?: string
               thought?: boolean
+              thoughtSignature?: string
               functionCall?: { name: string; args?: Record<string, unknown> }
             }>
           }
@@ -1128,7 +1339,17 @@ export class StreamEngine {
       } catch {
         return
       }
-      const parts = json.candidates?.[0]?.content?.parts ?? []
+      if (json.error) {
+        throw new Error(`Gemini 流式报错: ${json.error.message || 'unknown error'}`)
+      }
+      if (json.promptFeedback?.blockReason) {
+        throw new Error(`Gemini 请求被安全策略拦截: ${json.promptFeedback.blockReason}`)
+      }
+      const cand = json.candidates?.[0]
+      if (cand?.finishReason === 'SAFETY' || cand?.finishReason === 'RECITATION') {
+        throw new Error(`Gemini 生成中止 (${cand.finishReason})`)
+      }
+      const parts = cand?.content?.parts ?? []
       for (const p of parts) {
         if (p.text) {
           if (p.thought) {
@@ -1143,7 +1364,8 @@ export class StreamEngine {
           toolCalls.push({
             id: randomUUID(),
             apiName: p.functionCall.name,
-            args: p.functionCall.args ?? {}
+            args: p.functionCall.args ?? {},
+            ...(p.thoughtSignature ? { thoughtSignature: p.thoughtSignature } : {})
           })
         }
       }
@@ -1157,18 +1379,14 @@ export class StreamEngine {
     provider: ProviderConfig
     modelId: string
     systemPrompt: string
-    loopMessages: Array<
-      | { role: 'user'; msg: ChatMessage }
-      | { role: 'assistant'; content: string; toolCalls?: ParsedToolCall[] }
-      | { role: 'tool'; toolCallId: string; apiName: string; content: string }
-    >
+    loopMessages: LoopMsg[]
     tools: UnifiedToolDef[]
     settings: ChatStreamRequest['settings']
     signal: AbortSignal
     onDelta: (t: string) => void
     onReasoning: (r: string) => void
   }): Promise<RoundResult> {
-    const { base, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning } = params
+    const { base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning } = params
     const messages: Array<Record<string, unknown>> = []
     if (systemPrompt) messages.push({ role: 'system', content: systemPrompt })
 
@@ -1184,9 +1402,23 @@ export class StreamEngine {
           ...(images.length > 0 ? { images } : {})
         })
       } else if (item.role === 'assistant') {
-        messages.push({ role: 'assistant', content: item.content })
+        if (item.toolCalls && item.toolCalls.length > 0) {
+          messages.push({
+            role: 'assistant',
+            content: item.content || '',
+            tool_calls: item.toolCalls.map((tc) => ({
+              function: { name: tc.apiName, arguments: tc.args }
+            }))
+          })
+        } else {
+          messages.push({ role: 'assistant', content: item.content })
+        }
       } else if (item.role === 'tool') {
-        messages.push({ role: 'tool', content: item.content })
+        messages.push({
+          role: 'tool',
+          tool_name: item.apiName,
+          content: item.content
+        })
       }
     }
 
@@ -1211,9 +1443,9 @@ export class StreamEngine {
 
     const res = await fetch(`${base}/api/chat`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: buildHeaders(provider),
       body: JSON.stringify(body),
-      signal
+      signal: combineSignals(signal, 180000)
     })
     if (!res.ok) {
       const errText = await res.text().catch(() => '')
@@ -1230,53 +1462,70 @@ export class StreamEngine {
     const decoder = new TextDecoder('utf-8')
     let buf = ''
 
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buf += decoder.decode(value, { stream: true })
-      const lines = buf.split('\n')
-      buf = lines.pop() ?? ''
+    const handleLine = (line: string) => {
+      if (!line.trim()) return
+      let json: {
+        error?: string
+        message?: {
+          content?: string
+          thinking?: string
+          tool_calls?: Array<{ function?: { name: string; arguments?: Record<string, unknown> } }>
+        }
+      }
+      try {
+        json = JSON.parse(line)
+      } catch {
+        return
+      }
+      if (json.error) {
+        throw new Error(`Ollama 流式报错: ${json.error}`)
+      }
+      if (json.message?.thinking) {
+        fullReasoning += json.message.thinking
+        onReasoning(json.message.thinking)
+      }
+      if (json.message?.content) {
+        splitter.push(
+          json.message.content,
+          (t) => {
+            fullText += t
+            onDelta(t)
+          },
+          (r) => {
+            fullReasoning += r
+            onReasoning(r)
+          }
+        )
+      }
+      for (const tc of json.message?.tool_calls ?? []) {
+        if (tc.function?.name) {
+          toolCalls.push({
+            id: randomUUID(),
+            apiName: tc.function.name,
+            args: tc.function.arguments ?? {}
+          })
+        }
+      }
+    }
 
-      for (const line of lines) {
-        if (!line.trim()) continue
-        let json: {
-          message?: {
-            content?: string
-            thinking?: string
-            tool_calls?: Array<{ function?: { name: string; arguments?: Record<string, unknown> } }>
-          }
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) {
+          buf += decoder.decode()
+          break
         }
-        try {
-          json = JSON.parse(line)
-        } catch {
-          continue
-        }
-        if (json.message?.thinking) {
-          fullReasoning += json.message.thinking
-          onReasoning(json.message.thinking)
-        }
-        if (json.message?.content) {
-          splitter.push(
-            json.message.content,
-            (t) => {
-              fullText += t
-              onDelta(t)
-            },
-            (r) => {
-              fullReasoning += r
-              onReasoning(r)
-            }
-          )
-        }
-        for (const tc of json.message?.tool_calls ?? []) {
-          if (tc.function?.name) {
-            toolCalls.push({
-              id: randomUUID(),
-              apiName: tc.function.name,
-              args: tc.function.arguments ?? {}
-            })
-          }
-        }
+        buf += decoder.decode(value, { stream: true })
+        const lines = buf.split(/\r?\n/)
+        buf = lines.pop() ?? ''
+        for (const line of lines) handleLine(line)
+      }
+      if (buf) handleLine(buf)
+    } finally {
+      try {
+        await reader.cancel().catch(() => {})
+      } finally {
+        reader.releaseLock()
       }
     }
 

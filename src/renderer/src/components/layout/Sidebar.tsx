@@ -70,6 +70,8 @@ export const Sidebar: React.FC = () => {
 
   const presetMenuRef = useRef<HTMLDivElement>(null)
   const exportMenuRef = useRef<HTMLDivElement>(null)
+  const renameCancelledRef = useRef(false)
+  const exportTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -81,8 +83,17 @@ export const Sidebar: React.FC = () => {
       }
     }
     document.addEventListener('mousedown', onDocClick)
-    return () => document.removeEventListener('mousedown', onDocClick)
+    return () => {
+      document.removeEventListener('mousedown', onDocClick)
+      if (exportTimerRef.current) clearTimeout(exportTimerRef.current)
+    }
   }, [])
+
+  const showNotice = (msg: string) => {
+    setExportNotice(msg)
+    if (exportTimerRef.current) clearTimeout(exportTimerRef.current)
+    exportTimerRef.current = window.setTimeout(() => setExportNotice(null), 2400)
+  }
 
   const cycleTheme = () => {
     const order: Array<'light' | 'dark' | 'system'> = ['light', 'dark', 'system']
@@ -139,16 +150,24 @@ export const Sidebar: React.FC = () => {
 
   const startRename = (conv: Conversation, e: React.MouseEvent) => {
     e.stopPropagation()
+    renameCancelledRef.current = false
     setExportMenuId(null)
     setEditingId(conv.id)
     setEditingTitle(conv.title)
   }
 
   const commitRename = async (id: string) => {
-    if (editingTitle.trim()) {
-      await renameConversation(id, editingTitle)
+    if (renameCancelledRef.current) {
+      renameCancelledRef.current = false
+      setEditingId(null)
+      return
     }
+    if (editingId !== id) return
+    const nextTitle = editingTitle.trim()
     setEditingId(null)
+    if (nextTitle) {
+      await renameConversation(id, nextTitle)
+    }
   }
 
   const handleExport = async (
@@ -159,12 +178,10 @@ export const Sidebar: React.FC = () => {
     try {
       const res = await getBridge().exportConversation(conv, format)
       if (res.saved) {
-        setExportNotice(`已导出 ${conv.title}`)
-        setTimeout(() => setExportNotice(null), 2400)
+        showNotice(`已导出 ${conv.title}`)
       }
     } catch {
-      setExportNotice('导出失败')
-      setTimeout(() => setExportNotice(null), 2400)
+      showNotice('导出失败')
     }
   }
 
@@ -210,14 +227,21 @@ export const Sidebar: React.FC = () => {
               value={editingTitle}
               onChange={(e) => setEditingTitle(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter') void commitRename(conv.id)
-                if (e.key === 'Escape') setEditingId(null)
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  e.preventDefault()
+                  void commitRename(conv.id)
+                } else if (e.key === 'Escape') {
+                  e.preventDefault()
+                  renameCancelledRef.current = true
+                  setEditingId(null)
+                }
               }}
               onBlur={() => void commitRename(conv.id)}
               className="w-full rounded bg-white dark:bg-zinc-900 border border-indigo-400 px-1.5 py-0.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none"
             />
             <button
               type="button"
+              onMouseDown={(e) => e.preventDefault()}
               onClick={() => void commitRename(conv.id)}
               className="p-0.5 text-emerald-600 hover:text-emerald-500"
               title="保存"
@@ -328,6 +352,7 @@ export const Sidebar: React.FC = () => {
                 type="button"
                 onClick={() => setActiveTab(item.id)}
                 title={item.label}
+                aria-label={item.label}
                 className={cn(
                   'flex h-9 w-9 items-center justify-center rounded-xl transition-all',
                   active
@@ -346,6 +371,7 @@ export const Sidebar: React.FC = () => {
             type="button"
             onClick={cycleTheme}
             title={themeLabel}
+            aria-label={themeLabel}
             className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
           >
             <ThemeIcon className="h-[18px] w-[18px]" />
@@ -355,6 +381,7 @@ export const Sidebar: React.FC = () => {
             type="button"
             onClick={toggleSidebar}
             title={sidebarCollapsed ? '展开对话列表' : '收起对话列表'}
+            aria-label={sidebarCollapsed ? '展开对话列表' : '收起对话列表'}
             className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
           >
             {sidebarCollapsed ? (

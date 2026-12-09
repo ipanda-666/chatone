@@ -73,6 +73,7 @@ export function QuickSwitcher() {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement | null>(null)
+  const activeItemRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
     if (open) {
@@ -107,7 +108,8 @@ export function QuickSwitcher() {
       }
     }
 
-    const matchingConvs = conversations
+    const matchingConvs = [...conversations]
+      .sort((a, b) => b.updatedAt - a.updatedAt)
       .filter((c) => {
         if (!q) return true
         if (c.title.toLowerCase().includes(q)) return true
@@ -161,11 +163,16 @@ export function QuickSwitcher() {
     setActiveIndex(0)
   }, [query])
 
+  useEffect(() => {
+    activeItemRef.current?.scrollIntoView({ block: 'nearest' })
+  }, [activeIndex])
+
   if (!open) return null
 
   const clampedIndex = Math.min(activeIndex, Math.max(0, items.length - 1))
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
+    if (e.nativeEvent.isComposing) return
     if (e.key === 'Escape') {
       e.preventDefault()
       setOpen(false)
@@ -222,6 +229,7 @@ export function QuickSwitcher() {
                     </div>
                   )}
                   <button
+                    ref={selected ? activeItemRef : undefined}
                     type="button"
                     onMouseEnter={() => setActiveIndex(idx)}
                     onClick={item.onSelect}
