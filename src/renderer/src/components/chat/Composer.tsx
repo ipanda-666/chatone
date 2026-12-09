@@ -1,0 +1,715 @@
+import React, { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowUp,
+  AtSign,
+  BookOpen,
+  Brain,
+  Check,
+  FileText,
+  FolderOpen,
+  Globe,
+  Paperclip,
+  Plug,
+  Quote,
+  Slash,
+  Square,
+  X
+} from 'lucide-react'
+import type { AssistantPreset, Attachment, Conversation, SlashSnippet } from '@shared/types'
+import { useAppStore } from '@/store/useAppStore'
+import { getBridge } from '@/lib/bridge'
+import { cn, formatBytes } from '@/lib/utils'
+
+interface ComposerProps {
+  conversation: Conversation
+}
+
+function fileToBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => {
+      const result = String(reader.result || '')
+      const commaIdx = result.indexOf(',')
+      resolve(commaIdx >= 0 ? result.slice(commaIdx + 1) : result)
+    }
+    reader.onerror = () => reject(reader.error || new Error('读取文件失败'))
+    reader.readAsDataURL(file)
+  })
+}
+
+export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
+  const settings = useAppStore((s) => s.settings)
+  const snippets = useAppStore((s) => s.snippets)
+  const presets = useAppStore((s) => s.presets)
+  const knowledgeBases = useAppStore((s) => s.knowledgeBases)
+  const mcpServers = useAppStore((s) => s.mcpServers)
+  const mcpStatuses = useAppStore((s) => s.mcpStatuses)
+  const streamingByConv = useAppStore((s) => s.streamingByConv)
+  const workPanelOpen = useAppStore((s) => s.workPanelOpen)
+  const quotedText = useAppStore((s) => s.quotedText)
+
+  const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
+  const setQuotedText = useAppStore((s) => s.setQuotedText)
+  const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
+  const setConversationModel = useAppStore((s) => s.setConversationModel)
+  const sendMessage = useAppStore((s) => s.sendMessage)
+  const stopStreaming = useAppStore((s) => s.stopStreaming)
+
+  const [text, setText] = useState('')
+  const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [isDragging, setIsDragging] = useState(false)
+  const [kbPopoverOpen, setKbPopoverOpen] = useState(false)
+  const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false)
+  const [activeMenuIndex, setActiveMenuIndex] = useState(0)
+  const [presetNotice, setPresetNotice] = useState<string | null>(null)
+  const [parsingFiles, setParsingFiles] = useState(false)
+
+  const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const kbPopoverRef = useRef<HTMLDivElement>(null)
+  const mcpPopoverRef = useRef<HTMLDivElement>(null)
+
+  const isStreaming = Boolean(streamingByConv[conversation.id])
+  const convSettings = conversation.settings
+  const selectedKbIds = convSettings.kbIds ?? []
+  const selectedMcpIds = convSettings.mcpServerIds ?? []
+
+  useEffect(() => {
+    const onDocClick = (e: MouseEvent) => {
+      if (kbPopoverRef.current && !kbPopoverRef.current.contains(e.target as Node)) {
+        setKbPopoverOpen(false)
+      }
+      if (mcpPopoverRef.current && !mcpPopoverRef.current.contains(e.target as Node)) {
+        setMcpPopoverOpen(false)
+      }
+    }
+    document.addEventListener('mousedown', onDocClick)
+    return () => document.removeEventListener('mousedown', onDocClick)
+  }, [])
+
+  // Auto-resize textarea
+  useEffect(() => {
+    const el = textareaRef.current
+    if (!el) return
+    el.style.height = 'auto'
+    el.style.height = `${Math.min(el.scrollHeight, 220)}px`
+  }, [text])
+
+  // Slash command detection: triggered when input starts with '/' and has no newline before cursor
+  const slashQuery = useMemo(() => {
+    if (!text.startsWith('/')) return null
+    const firstSpace = text.search(/[\s\n]/)
+    if (firstSpace !== -1) return null
+    return text.slice(1).toLowerCase()
+  }, [text])
+
+  const filteredSnippets = useMemo(() => {
+    if (slashQuery === null) return []
+    return snippets.filter(
+      (s) =>
+        s.command.toLowerCase().includes(`/${slashQuery}`) ||
+        s.title.toLowerCase().includes(slashQuery)
+    )
+  }, [snippets, slashQuery])
+
+  // @ preset detection: '@query' at start or preceded by whitespace
+  const atMatch = useMemo(() => {
+    const match = /(?:^|\s)@([^\s@]*)$/.exec(text)
+    if (!match) return null
+    return match[1].toLowerCase()
+  }, [text])
+
+  const filteredPresets = useMemo(() => {
+    if (atMatch === null) return []
+    return presets.filter(
+      (p) =>
+        p.name.toLowerCase().includes(atMatch) ||
+        p.category.toLowerCase().includes(atMatch) ||
+        p.description.toLowerCase().includes(atMatch)
+    )
+  }, [presets, atMatch])
+
+  const showSlashMenu = slashQuery !== null && filteredSnippets.length > 0
+  const showAtMenu = !showSlashMenu && atMatch !== null && filteredPresets.length > 0
+
+  useEffect(() => {
+    setActiveMenuIndex(0)
+  }, [slashQuery, atMatch])
+
+  const applySnippet = (snippet: SlashSnippet) => {
+    setText(snippet.content)
+    textareaRef.current?.focus()
+  }
+
+  const applyPreset = async (preset: AssistantPreset) => {
+    setText((prev) => prev.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : '')).trimStart())
+    await updateConversationSettings(conversation.id, {
+      presetId: preset.id,
+      systemPrompt: preset.systemPrompt,
+      temperature: preset.temperature ?? convSettings.temperature,
+      maxTokens: preset.maxTokens ?? convSettings.maxTokens,
+      contextMessages: preset.contextMessages ?? convSettings.contextMessages,
+      enableSearch: preset.enableSearch ?? convSettings.enableSearch,
+      enableThinking: preset.enableThinking ?? convSettings.enableThinking
+    })
+    if (preset.defaultProviderId && preset.defaultModelId) {
+      await setConversationModel(conversation.id, preset.defaultProviderId, preset.defaultModelId)
+    }
+    setPresetNotice(`已应用预设：${preset.icon} ${preset.name}`)
+    setTimeout(() => setPresetNotice(null), 2200)
+    textareaRef.current?.focus()
+  }
+
+  const parseFiles = async (files: FileList | File[]) => {
+    const arr = Array.from(files)
+    if (arr.length === 0) return
+    setParsingFiles(true)
+    try {
+      const parsed: Attachment[] = []
+      for (const file of arr) {
+        const fileWithPath = file as File & { path?: string }
+        if (fileWithPath.path) {
+          const att = await getBridge().parseDroppedFile(fileWithPath.path)
+          parsed.push(att)
+        } else {
+          const base64 = await fileToBase64(file)
+          const att = await getBridge().parsePastedFile(
+            file.name || 'attachment',
+            file.type || 'application/octet-stream',
+            base64
+          )
+          parsed.push(att)
+        }
+      }
+      setAttachments((prev) => [...prev, ...parsed])
+    } finally {
+      setParsingFiles(false)
+    }
+  }
+
+  const handlePickAttachments = async () => {
+    setParsingFiles(true)
+    try {
+      const picked = await getBridge().pickAndParseAttachments()
+      if (picked && picked.length > 0) {
+        setAttachments((prev) => [...prev, ...picked])
+      }
+    } finally {
+      setParsingFiles(false)
+    }
+  }
+
+  const handlePaste = async (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = e.clipboardData?.files
+    if (files && files.length > 0) {
+      e.preventDefault()
+      await parseFiles(files)
+    }
+  }
+
+  const handleDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setIsDragging(false)
+    if (e.dataTransfer?.files?.length) {
+      await parseFiles(e.dataTransfer.files)
+    }
+  }
+
+  const handleSend = async () => {
+    if (isStreaming) return
+    const trimmed = text.trim()
+    if (!trimmed && attachments.length === 0) return
+
+    const finalContent = quotedText
+      ? `${quotedText
+          .split('\n')
+          .map((line) => `> ${line}`)
+          .join('\n')}\n\n${trimmed}`
+      : trimmed
+
+    const currentAttachments = [...attachments]
+    setText('')
+    setAttachments([])
+    setQuotedText(null)
+    await sendMessage(conversation.id, finalContent, currentAttachments)
+  }
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
+    if (showSlashMenu) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setActiveMenuIndex((i) => (i + 1) % filteredSnippets.length)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setActiveMenuIndex((i) => (i - 1 + filteredSnippets.length) % filteredSnippets.length)
+        return
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        const target = filteredSnippets[activeMenuIndex]
+        if (target) applySnippet(target)
+        return
+      }
+      if (e.key === 'Escape') {
+        setText('')
+        return
+      }
+    }
+
+    if (showAtMenu) {
+      if (e.key === 'ArrowDown') {
+        e.preventDefault()
+        setActiveMenuIndex((i) => (i + 1) % filteredPresets.length)
+        return
+      }
+      if (e.key === 'ArrowUp') {
+        e.preventDefault()
+        setActiveMenuIndex((i) => (i - 1 + filteredPresets.length) % filteredPresets.length)
+        return
+      }
+      if (e.key === 'Enter' || e.key === 'Tab') {
+        e.preventDefault()
+        const target = filteredPresets[activeMenuIndex]
+        if (target) void applyPreset(target)
+        return
+      }
+    }
+
+    if (e.key === 'Enter') {
+      if (settings.sendWithEnter) {
+        if (!e.shiftKey && !e.nativeEvent.isComposing) {
+          e.preventDefault()
+          void handleSend()
+        }
+      } else if ((e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
+        e.preventDefault()
+        void handleSend()
+      }
+    }
+  }
+
+  const toggleKB = async (kbId: string) => {
+    const next = selectedKbIds.includes(kbId)
+      ? selectedKbIds.filter((id) => id !== kbId)
+      : [...selectedKbIds, kbId]
+    await updateConversationSettings(conversation.id, { kbIds: next })
+  }
+
+  const toggleMCP = async (serverId: string) => {
+    const next = selectedMcpIds.includes(serverId)
+      ? selectedMcpIds.filter((id) => id !== serverId)
+      : [...selectedMcpIds, serverId]
+    await updateConversationSettings(conversation.id, { mcpServerIds: next })
+  }
+
+  const canSend = (text.trim().length > 0 || attachments.length > 0) && !parsingFiles
+
+  return (
+    <div
+      className="relative mx-auto w-full max-w-4xl px-4 pb-4 pt-2"
+      onDragOver={(e) => {
+        e.preventDefault()
+        setIsDragging(true)
+      }}
+      onDragLeave={(e) => {
+        if (e.currentTarget.contains(e.relatedTarget as Node)) return
+        setIsDragging(false)
+      }}
+      onDrop={(e) => void handleDrop(e)}
+    >
+      {/* Slash Snippet Autocomplete Menu */}
+      {showSlashMenu && (
+        <div className="absolute bottom-full left-4 right-4 mb-2 max-w-md rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5 z-40">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-zinc-400">
+            <Slash className="h-3 w-3" />
+            <span>快捷指令 (↑↓ 选择，Enter 插入)</span>
+          </div>
+          {filteredSnippets.map((snip, idx) => (
+            <button
+              key={snip.id}
+              type="button"
+              onClick={() => applySnippet(snip)}
+              className={cn(
+                'flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
+                idx === activeMenuIndex
+                  ? 'bg-indigo-50 text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100'
+                  : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+              )}
+            >
+              <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+                {snip.command}
+              </span>
+              <span className="truncate text-zinc-500 dark:text-zinc-400">{snip.title}</span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* @ Preset Quick Picker */}
+      {showAtMenu && (
+        <div className="absolute bottom-full left-4 right-4 mb-2 max-w-md max-h-72 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5 z-40">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-zinc-400">
+            <AtSign className="h-3 w-3" />
+            <span>快速切换助手预设</span>
+          </div>
+          {filteredPresets.map((preset, idx) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => void applyPreset(preset)}
+              className={cn(
+                'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
+                idx === activeMenuIndex
+                  ? 'bg-indigo-50 text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100'
+                  : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+              )}
+            >
+              <span className="text-base leading-none mt-0.5">{preset.icon}</span>
+              <div className="min-w-0 flex-1">
+                <div className="font-medium truncate">{preset.name}</div>
+                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
+                  {preset.description}
+                </div>
+              </div>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {presetNotice && (
+        <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 px-3 py-1 text-xs text-indigo-700 dark:text-indigo-200">
+          <Check className="h-3.5 w-3.5" />
+          <span>{presetNotice}</span>
+        </div>
+      )}
+
+      <div
+        className={cn(
+          'relative rounded-2xl border bg-white dark:bg-[#181b25] shadow-sm transition-all',
+          isDragging
+            ? 'border-indigo-500 ring-2 ring-indigo-500/25'
+            : 'border-zinc-200/90 dark:border-white/[0.1] focus-within:border-indigo-400 dark:focus-within:border-indigo-500/60'
+        )}
+      >
+        {isDragging && (
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/80 text-xs font-medium text-indigo-700 dark:text-indigo-200">
+            松开鼠标即可添加文件或图片作为附件
+          </div>
+        )}
+
+        {/* Quoted Text Bar */}
+        {quotedText && (
+          <div className="flex items-start justify-between gap-2 border-b border-zinc-200/70 dark:border-white/[0.06] bg-zinc-50/80 dark:bg-white/[0.03] px-3.5 py-2 rounded-t-2xl">
+            <div className="flex items-start gap-2 min-w-0 text-xs text-zinc-600 dark:text-zinc-300">
+              <Quote className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-indigo-500" />
+              <span className="line-clamp-2 break-words">{quotedText}</span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setQuotedText(null)}
+              className="rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
+              title="取消引用"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* Attachment Preview Strip */}
+        {attachments.length > 0 && (
+          <div className="flex flex-wrap gap-2 border-b border-zinc-200/70 dark:border-white/[0.06] px-3.5 py-2.5">
+            {attachments.map((att) => (
+              <div
+                key={att.id}
+                className="group relative flex items-center gap-2 rounded-xl border border-zinc-200 dark:border-white/10 bg-zinc-50 dark:bg-white/[0.04] pr-7 pl-2 py-1.5 text-xs"
+              >
+                {att.type === 'image' && att.dataUrl ? (
+                  <img
+                    src={att.dataUrl}
+                    alt={att.name}
+                    className="h-8 w-8 rounded-md object-cover"
+                  />
+                ) : (
+                  <FileText className="h-4 w-4 text-indigo-500 flex-shrink-0" />
+                )}
+                <div className="min-w-0">
+                  <div className="max-w-[140px] truncate font-medium text-zinc-700 dark:text-zinc-200">
+                    {att.name}
+                  </div>
+                  <div className="text-[10px] text-zinc-400">{formatBytes(att.size)}</div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setAttachments((prev) => prev.filter((a) => a.id !== att.id))}
+                  className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded-full p-0.5 text-zinc-400 hover:bg-zinc-200 hover:text-zinc-800 dark:hover:bg-white/10 dark:hover:text-zinc-100"
+                  title="移除附件"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* Textarea */}
+        <textarea
+          ref={textareaRef}
+          rows={2}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={handleKeyDown}
+          onPaste={(e) => void handlePaste(e)}
+          placeholder={
+            settings.sendWithEnter
+              ? '输入消息... (Enter 发送，Shift+Enter 换行，/ 指令，@ 预设，支持粘贴或拖拽文件)'
+              : '输入消息... (Ctrl+Enter 发送，/ 指令，@ 预设，支持粘贴或拖拽文件)'
+          }
+          className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-[220px]"
+        />
+
+        {/* Bottom Toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
+          <div className="flex flex-wrap items-center gap-1">
+            {/* Attach File */}
+            <button
+              type="button"
+              onClick={() => void handlePickAttachments()}
+              disabled={parsingFiles}
+              title="上传文件或图片"
+              className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200 transition-colors"
+            >
+              <Paperclip className="h-4 w-4" />
+            </button>
+
+            {/* Thinking Toggle */}
+            <button
+              type="button"
+              onClick={() =>
+                void updateConversationSettings(conversation.id, {
+                  enableThinking: !convSettings.enableThinking
+                })
+              }
+              title="开启/关闭深度思考 (Thinking)"
+              className={cn(
+                'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                convSettings.enableThinking
+                  ? 'bg-violet-50 text-violet-700 ring-1 ring-violet-200 dark:bg-violet-500/15 dark:text-violet-300 dark:ring-violet-500/30'
+                  : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+              )}
+            >
+              <Brain className="h-3.5 w-3.5" />
+              <span>思考</span>
+            </button>
+
+            {/* Web Search Toggle */}
+            <button
+              type="button"
+              onClick={() =>
+                void updateConversationSettings(conversation.id, {
+                  enableSearch: !convSettings.enableSearch
+                })
+              }
+              title="开启/关闭联网搜索"
+              className={cn(
+                'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                convSettings.enableSearch
+                  ? 'bg-sky-50 text-sky-700 ring-1 ring-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-500/30'
+                  : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+              )}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              <span>联网</span>
+            </button>
+
+            {/* KB Multi-select Popover */}
+            <div className="relative" ref={kbPopoverRef}>
+              <button
+                type="button"
+                onClick={() => setKbPopoverOpen((v) => !v)}
+                title="关联知识库"
+                className={cn(
+                  'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                  selectedKbIds.length > 0
+                    ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30'
+                    : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+                )}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
+                <span>知识库{selectedKbIds.length > 0 ? ` (${selectedKbIds.length})` : ''}</span>
+              </button>
+
+              {kbPopoverOpen && (
+                <div className="absolute bottom-9 left-0 z-40 w-64 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
+                    选择要检索的知识库
+                  </div>
+                  {knowledgeBases.length === 0 ? (
+                    <div className="px-3 py-3 text-center text-xs text-zinc-400">
+                      暂无知识库，请先在左侧「知识库」中创建
+                    </div>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto space-y-0.5">
+                      {knowledgeBases.map((kb) => {
+                        const checked = selectedKbIds.includes(kb.id)
+                        return (
+                          <button
+                            key={kb.id}
+                            type="button"
+                            onClick={() => void toggleKB(kb.id)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-medium text-zinc-800 dark:text-zinc-100">
+                                {kb.name}
+                              </div>
+                              <div className="text-[10px] text-zinc-400">
+                                {kb.documents.length} 篇文档 · {kb.chunks.length} 分片
+                              </div>
+                            </div>
+                            <span
+                              className={cn(
+                                'flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border',
+                                checked
+                                  ? 'border-emerald-500 bg-emerald-500 text-white'
+                                  : 'border-zinc-300 dark:border-zinc-600'
+                              )}
+                            >
+                              {checked && <Check className="h-3 w-3" />}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* MCP Multi-select Popover */}
+            <div className="relative" ref={mcpPopoverRef}>
+              <button
+                type="button"
+                onClick={() => setMcpPopoverOpen((v) => !v)}
+                title="启用 MCP 工具服务"
+                className={cn(
+                  'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                  selectedMcpIds.length > 0
+                    ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30'
+                    : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+                )}
+              >
+                <Plug className="h-3.5 w-3.5" />
+                <span>MCP{selectedMcpIds.length > 0 ? ` (${selectedMcpIds.length})` : ''}</span>
+              </button>
+
+              {mcpPopoverOpen && (
+                <div className="absolute bottom-9 left-0 z-40 w-64 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
+                  <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
+                    选择本次对话可用的 MCP 服务
+                  </div>
+                  {mcpServers.length === 0 ? (
+                    <div className="px-3 py-3 text-center text-xs text-zinc-400">
+                      暂无 MCP 服务，请先在「MCP 工具」中配置
+                    </div>
+                  ) : (
+                    <div className="max-h-56 overflow-y-auto space-y-0.5">
+                      {mcpServers.map((srv) => {
+                        const checked = selectedMcpIds.includes(srv.id)
+                        const status = mcpStatuses[srv.id]
+                        return (
+                          <button
+                            key={srv.id}
+                            type="button"
+                            onClick={() => void toggleMCP(srv.id)}
+                            className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <span
+                                className={cn(
+                                  'h-2 w-2 rounded-full flex-shrink-0',
+                                  status?.connected ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'
+                                )}
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate font-medium text-zinc-800 dark:text-zinc-100">
+                                  {srv.name}
+                                </div>
+                                <div className="text-[10px] text-zinc-400">
+                                  {status?.connected
+                                    ? `${status.tools.length} 个工具可用`
+                                    : '未连接'}
+                                </div>
+                              </div>
+                            </div>
+                            <span
+                              className={cn(
+                                'flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border',
+                                checked
+                                  ? 'border-indigo-500 bg-indigo-500 text-white'
+                                  : 'border-zinc-300 dark:border-zinc-600'
+                              )}
+                            >
+                              {checked && <Check className="h-3 w-3" />}
+                            </span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+
+            {/* Work Folder Toggle */}
+            <button
+              type="button"
+              onClick={() => setWorkPanelOpen(!workPanelOpen)}
+              title="打开/关闭本地工作区面板"
+              className={cn(
+                'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                workPanelOpen || convSettings.workDir
+                  ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:ring-indigo-500/30'
+                  : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+              )}
+            >
+              <FolderOpen className="h-3.5 w-3.5" />
+              <span>工作区</span>
+            </button>
+          </div>
+
+          {/* Send / Stop Button */}
+          <div className="flex items-center gap-2">
+            {isStreaming ? (
+              <button
+                type="button"
+                onClick={() => void stopStreaming(conversation.id)}
+                title="停止生成"
+                className="flex h-8 items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 px-3 text-xs font-medium text-white shadow-xs transition-colors"
+              >
+                <Square className="h-3 w-3 fill-current" />
+                <span>停止</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={!canSend}
+                onClick={() => void handleSend()}
+                title="发送消息"
+                className={cn(
+                  'flex h-8 w-8 items-center justify-center rounded-xl transition-all',
+                  canSend
+                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
+                    : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
+                )}
+              >
+                <ArrowUp className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
