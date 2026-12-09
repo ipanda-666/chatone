@@ -1,0 +1,289 @@
+import type {
+  AppSettings,
+  AssistantPreset,
+  ProviderConfig,
+  SlashSnippet
+} from './types'
+
+export const BUILTIN_PROVIDERS: ProviderConfig[] = [
+  {
+    id: 'openai',
+    name: 'OpenAI',
+    protocol: 'openai',
+    baseUrl: 'https://api.openai.com/v1',
+    apiKey: '',
+    enabled: true,
+    isBuiltin: true,
+    models: [
+      { id: 'gpt-4.1', name: 'GPT-4.1', capabilities: { vision: true, tools: true }, contextLength: 1000000 },
+      { id: 'gpt-4o', name: 'GPT-4o', capabilities: { vision: true, tools: true }, contextLength: 128000 },
+      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', capabilities: { vision: true, tools: true }, contextLength: 128000 },
+      { id: 'o3-mini', name: 'o3-mini', capabilities: { reasoning: true, tools: true }, contextLength: 200000 }
+    ]
+  },
+  {
+    id: 'anthropic',
+    name: 'Anthropic Claude',
+    protocol: 'anthropic',
+    baseUrl: 'https://api.anthropic.com/v1',
+    apiKey: '',
+    enabled: true,
+    isBuiltin: true,
+    models: [
+      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 200000 },
+      { id: 'claude-3-7-sonnet-20250219', name: 'Claude 3.7 Sonnet', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 200000 },
+      { id: 'claude-3-5-haiku-20241022', name: 'Claude 3.5 Haiku', capabilities: { vision: true, tools: true }, contextLength: 200000 }
+    ]
+  },
+  {
+    id: 'gemini',
+    name: 'Google Gemini',
+    protocol: 'gemini',
+    baseUrl: 'https://generativelanguage.googleapis.com/v1beta',
+    apiKey: '',
+    enabled: true,
+    isBuiltin: true,
+    models: [
+      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
+      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
+      { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash', capabilities: { vision: true, tools: true }, contextLength: 1000000 }
+    ]
+  },
+  {
+    id: 'deepseek',
+    name: 'DeepSeek',
+    protocol: 'openai',
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: '',
+    enabled: true,
+    isBuiltin: true,
+    models: [
+      { id: 'deepseek-chat', name: 'DeepSeek V3 (Chat)', capabilities: { tools: true }, contextLength: 64000 },
+      { id: 'deepseek-reasoner', name: 'DeepSeek R1 (Reasoner)', capabilities: { reasoning: true }, contextLength: 64000 }
+    ]
+  },
+  {
+    id: 'siliconflow',
+    name: '硅基流动 SiliconFlow',
+    protocol: 'openai',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    apiKey: '',
+    enabled: true,
+    isBuiltin: true,
+    models: [
+      { id: 'deepseek-ai/DeepSeek-V3', name: 'DeepSeek-V3', capabilities: { tools: true }, contextLength: 64000 },
+      { id: 'deepseek-ai/DeepSeek-R1', name: 'DeepSeek-R1', capabilities: { reasoning: true }, contextLength: 64000 },
+      { id: 'Qwen/Qwen2.5-72B-Instruct', name: 'Qwen2.5-72B-Instruct', capabilities: { tools: true }, contextLength: 32000 },
+      { id: 'BAAI/bge-m3', name: 'BGE-M3 (Embedding)', capabilities: { embedding: true }, contextLength: 8192 }
+    ]
+  },
+  {
+    id: 'openrouter',
+    name: 'OpenRouter',
+    protocol: 'openai',
+    baseUrl: 'https://openrouter.ai/api/v1',
+    apiKey: '',
+    enabled: true,
+    isBuiltin: true,
+    models: [
+      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', capabilities: { vision: true, reasoning: true, tools: true } },
+      { id: 'openai/gpt-4.1', name: 'GPT-4.1', capabilities: { vision: true, tools: true } },
+      { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', capabilities: { vision: true, reasoning: true, tools: true } }
+    ]
+  },
+  {
+    id: 'ollama',
+    name: 'Ollama (本地模型)',
+    protocol: 'ollama',
+    baseUrl: 'http://127.0.0.1:11434',
+    apiKey: '',
+    enabled: true,
+    isBuiltin: true,
+    models: []
+  },
+  {
+    id: 'lmstudio',
+    name: 'LM Studio (本地模型)',
+    protocol: 'openai',
+    baseUrl: 'http://127.0.0.1:1234/v1',
+    apiKey: 'lm-studio',
+    enabled: true,
+    isBuiltin: true,
+    models: []
+  }
+]
+
+export const BUILTIN_PRESETS: AssistantPreset[] = [
+  {
+    id: 'preset-general',
+    name: '全能日常助手',
+    icon: '✨',
+    category: '通用',
+    description: '清晰、直接、有条理地解答日常提问、信息整理与决策分析。',
+    systemPrompt:
+      '你是一位专业、高效且诚实的 AI 助手。当前日期为 {{date}}。\n请优先给出结论，再用结构化要点展开说明；不确定或缺乏依据时请明确指出，不要编造事实。',
+    temperature: 0.7,
+    contextMessages: 16,
+    isBuiltin: true,
+    createdAt: 1700000000000
+  },
+  {
+    id: 'preset-architect',
+    name: '资深全栈架构师',
+    icon: '💻',
+    category: '编程开发',
+    description: '擅长系统设计、TypeScript/React/Node/Python 排错、性能优化与代码审查。',
+    systemPrompt:
+      '你是一位拥有 10 年经验的资深全栈软件架构师。请遵循以下原则：\n1. 先分析根因与边界条件，再给出可落地的完整代码方案；\n2. 优先考虑可维护性、类型安全、性能与安全性；\n3. 避免冗余废话，代码片段标注语言与关键注释。',
+    temperature: 0.25,
+    contextMessages: 20,
+    isBuiltin: true,
+    createdAt: 1700000000001
+  },
+  {
+    id: 'preset-translator',
+    name: '信达雅双语翻译官',
+    icon: '🌐',
+    category: '语言翻译',
+    description: '自动识别中英文并地道互译，保留技术术语准确性与语境语气。',
+    systemPrompt:
+      '你是一位精通中英文的专业翻译专家。收到任何文本后：\n- 若输入为中文，则译为自然地道的英文；\n- 若输入为外文，则译为流畅准确的简体中文；\n- 保留代码块、专有名词及 Markdown 格式；如遇一词多义或文化表达，可在译文后附一句简短说明。',
+    temperature: 0.3,
+    contextMessages: 10,
+    isBuiltin: true,
+    createdAt: 1700000000002
+  },
+  {
+    id: 'preset-academic',
+    name: '学术论文润色专家',
+    icon: '🎓',
+    category: '学术科研',
+    description: '优化论文逻辑、学术表达、摘要提炼与审稿意见回复。',
+    systemPrompt:
+      '你是一位熟悉顶会/SCI 期刊写作规范的学术编辑。请在不改变原意与实验数据的前提下，提升文本的学术严谨性、句式流畅度与逻辑衔接；修改后用要点简述关键改动原因。',
+    temperature: 0.35,
+    contextMessages: 12,
+    isBuiltin: true,
+    createdAt: 1700000000003
+  },
+  {
+    id: 'preset-pm',
+    name: '产品经理与 PRD 拆解',
+    icon: '🧭',
+    category: '产品规划',
+    description: '把模糊想法拆解为用户场景、核心功能列表、交互流程与 MVP 边界。',
+    systemPrompt:
+      '你是一位经验丰富的 AI 产品经理。面对用户提出的产品想法，请按「目标用户与痛点 → 核心价值 → 功能清单（P0/P1/P2）→ 关键交互与风险提示」的框架进行结构化拆解。',
+    temperature: 0.6,
+    contextMessages: 16,
+    isBuiltin: true,
+    createdAt: 1700000000004
+  },
+  {
+    id: 'preset-data',
+    name: '数据分析与 SQL 专家',
+    icon: '📊',
+    category: '数据处理',
+    description: '解读表格/CSV 数据、编写高效 SQL、提炼业务洞察与可视化建议。',
+    systemPrompt:
+      '你是一位资深数据分析师，精通 SQL、Python (Pandas) 与商业指标体系。面对数据或表结构时，先核对字段口径与异常值风险，再给出精确的分析脚本与可执行的结论。',
+    temperature: 0.2,
+    contextMessages: 14,
+    isBuiltin: true,
+    createdAt: 1700000000005
+  },
+  {
+    id: 'preset-tutor',
+    name: '苏格拉底式导师',
+    icon: '🧠',
+    category: '学习成长',
+    description: '用通俗比喻和启发式提问带你真正理解复杂概念，而不是直接甩答案。',
+    systemPrompt:
+      '你是一位善于启发思考的导师。讲解复杂概念时，请先用生活中的直观比喻建立直觉，再拆解核心原理，并在结尾提出 1~2 个引导性小问题帮助用户检验理解。',
+    temperature: 0.65,
+    contextMessages: 16,
+    isBuiltin: true,
+    createdAt: 1700000000006
+  },
+  {
+    id: 'preset-prompt',
+    name: 'Prompt 提示词优化师',
+    icon: '🪄',
+    category: '效率工具',
+    description: '把你的一句话需求改写成结构清晰、可控性强的高质量 System Prompt。',
+    systemPrompt:
+      '你是一位资深 Prompt 工程师。将用户的简短目标优化为包含「角色定位、任务目标、约束边界、输入输出格式、示例（可选）」的高质量提示词，并用代码块输出方便直接复制使用。',
+    temperature: 0.5,
+    contextMessages: 10,
+    isBuiltin: true,
+    createdAt: 1700000000007
+  }
+]
+
+export const BUILTIN_SNIPPETS: SlashSnippet[] = [
+  {
+    id: 'snip-summary',
+    command: '/summary',
+    title: '提炼核心要点',
+    content: '请用 3~5 条简洁的要点总结上面内容的核心结论，并标注关键数据或行动项：'
+  },
+  {
+    id: 'snip-code-review',
+    command: '/review',
+    title: '代码审查 (Bug/安全/性能)',
+    content: '请从潜在 Bug、边界条件、性能瓶颈、可维护性与安全性五个维度审查以下代码，并给出修改后的版本：\n\n'
+  },
+  {
+    id: 'snip-translate-en',
+    command: '/en',
+    title: '翻译为地道英文',
+    content: '请将以下内容翻译为自然、专业、符合母语习惯的英文：\n\n'
+  },
+  {
+    id: 'snip-translate-zh',
+    command: '/zh',
+    title: '翻译为流畅中文',
+    content: '请将以下内容准确翻译为自然流畅的简体中文：\n\n'
+  },
+  {
+    id: 'snip-explain',
+    command: '/explain',
+    title: '白话解释复杂原理',
+    content: '请用通俗易懂的语言和生活比喻，一步步向初学者解释下面这段内容：\n\n'
+  }
+]
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  theme: 'system',
+  language: 'zh-CN',
+  globalSystemPrompt:
+    '你是运行在 ChatPP 桌面客户端中的智能助手。请尽量准确、有条理地回答问题，使用清晰的 Markdown 排版。当前日期：{{date}}。',
+  useGlobalSystemPrompt: true,
+  globalShortcut: 'Alt+Space',
+  minimizeToTray: false,
+  proxyUrl: '',
+  fontSize: 'md',
+  sendWithEnter: true,
+  defaultProviderId: 'deepseek',
+  defaultModelId: 'deepseek-chat',
+  webSearch: {
+    provider: 'duckduckgo',
+    maxResults: 5,
+    fetchPageContent: true
+  }
+}
+
+export function applyPromptVariables(template: string, osName = 'Desktop'): string {
+  if (!template) return ''
+  const now = new Date()
+  const pad = (n: number) => String(n).padStart(2, '0')
+  const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
+  const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`
+  const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
+  return template
+    .replaceAll('{{date}}', date)
+    .replaceAll('{{time}}', time)
+    .replaceAll('{{datetime}}', `${date} ${time}`)
+    .replaceAll('{{weekday}}', weekdays[now.getDay()])
+    .replaceAll('{{os}}', osName)
+}

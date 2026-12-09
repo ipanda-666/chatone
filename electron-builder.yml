@@ -1,0 +1,36 @@
+appId: com.chatpp.desktop
+productName: ChatPP
+directories:
+  buildResources: build
+  output: dist
+files:
+  - "!**/.vscode/*"
+  - "!src/*"
+  - "!electron.vite.config.*"
+  - "!tsconfig.*"
+asarUnpack:
+  - resources/**
+win:
+  executableName: ChatPP
+  target:
+    - target: nsis
+      arch:
+        - x64
+nsis:
+  artifactName: "${productName}-${version}-Setup.${ext}"
+  shortcutName: "${productName}"
+  uninstallDisplayName: "${productName}"
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+mac:
+  category: public.app-category.productivity
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+linux:
+  target:
+    - AppImage
+    - deb
+  category: Utility
