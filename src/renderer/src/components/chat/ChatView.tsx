@@ -273,10 +273,55 @@ export const ChatView: React.FC = () => {
     )
   }
 
+  const wallpaperUrl = settings.wallpaperUrl?.trim() || ''
+  const wallpaperOpacity = settings.wallpaperOpacity ?? 0.3
+  const wallpaperBlur = settings.wallpaperBlur ?? 0
+  const isCssWallpaper = /^(linear-gradient|radial-gradient|conic-gradient|url\()/i.test(wallpaperUrl)
+
   return (
-    <div className="flex flex-1 flex-col min-w-0 h-full bg-[var(--bg-app)]">
+    <div
+      className={cn(
+        'chatpp-chat-view relative flex flex-1 flex-col min-w-0 h-full bg-[var(--bg-app)] overflow-hidden',
+        wallpaperUrl && 'chatpp-has-wallpaper'
+      )}
+    >
+      {wallpaperUrl && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
+        >
+          {isCssWallpaper ? (
+            <div
+              className="h-full w-full bg-cover bg-center"
+              style={{
+                backgroundImage: wallpaperUrl,
+                opacity: wallpaperOpacity,
+                filter: wallpaperBlur > 0 ? `blur(${wallpaperBlur}px)` : undefined,
+                transform: wallpaperBlur > 0 ? 'scale(1.06)' : undefined
+              }}
+            />
+          ) : (
+            <img
+              src={wallpaperUrl}
+              alt=""
+              className="h-full w-full object-cover"
+              style={{
+                opacity: wallpaperOpacity,
+                filter: wallpaperBlur > 0 ? `blur(${wallpaperBlur}px)` : undefined,
+                transform: wallpaperBlur > 0 ? 'scale(1.06)' : undefined
+              }}
+            />
+          )}
+        </div>
+      )}
+
       {/* Top Header */}
-      <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 @md:px-4 py-2.5 bg-[var(--bg-app)]/80 backdrop-blur-md z-10">
+      <header
+        className={cn(
+          'chatpp-chat-header relative flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 @md:px-4 py-2.5 backdrop-blur-md z-10',
+          wallpaperUrl ? 'bg-[var(--bg-app)]/70' : 'bg-[var(--bg-app)]/80'
+        )}
+      >
         <div className="flex items-center gap-1.5 @md:gap-2 min-w-0 flex-1">
           {/* Searchable Provider/Model Selector */}
           <div className="relative min-w-0 shrink" ref={modelRef}>
@@ -669,7 +714,7 @@ export const ChatView: React.FC = () => {
 
       {/* Sub-Agent Context Banner (when inside a sub-agent or parent with active branches) */}
       {parentConv && (
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-600/20 bg-teal-600/[0.06] px-4 py-2 text-xs dark:border-teal-400/20 dark:bg-teal-400/[0.08]">
+        <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 border-b border-teal-600/20 bg-teal-600/[0.06] backdrop-blur-sm px-4 py-2 text-xs dark:border-teal-400/20 dark:bg-teal-400/[0.08]">
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <GitBranch className="h-3.5 w-3.5 shrink-0 text-teal-700 dark:text-teal-300" />
             <span className="truncate font-medium text-teal-900 dark:text-teal-100">
@@ -719,7 +764,7 @@ export const ChatView: React.FC = () => {
       )}
 
       {!parentConv && childSubagents.length > 0 && (
-        <div className="flex items-center gap-2 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-4 py-1.5 text-[11px]">
+        <div className="relative z-10 flex items-center gap-2 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 backdrop-blur-sm px-4 py-1.5 text-[11px]">
           <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--text-secondary)]">
             <GitBranch className="h-3 w-3 text-teal-600 dark:text-teal-400" />
             子 Agent 支线 ({childSubagents.length}):
@@ -744,13 +789,13 @@ export const ChatView: React.FC = () => {
       )}
 
       {/* Message List / Empty State */}
-      <div className="relative flex-1 min-h-0">
+      <div className="relative z-10 flex-1 min-h-0">
         <div
           ref={scrollContainerRef}
           onScroll={handleScroll}
           className={cn(
-            'h-full overflow-y-auto px-4 py-6',
-            activeConv.messages.length === 0 && 'chatpp-hero-glow'
+            'chatpp-chat-scroll h-full overflow-y-auto px-4 py-6',
+            activeConv.messages.length === 0 && !wallpaperUrl && 'chatpp-hero-glow'
           )}
         >
           {activeConv.messages.length === 0 ? (

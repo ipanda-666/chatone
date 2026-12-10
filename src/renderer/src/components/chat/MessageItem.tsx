@@ -337,7 +337,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="rounded-2xl rounded-tr-sm bg-teal-800 text-stone-50 dark:bg-teal-500/15 dark:text-teal-50 dark:border dark:border-teal-400/25 px-4 py-2.5 text-[14px] leading-relaxed shadow-xs whitespace-pre-wrap break-words">
+              <div className="chatpp-msg-user rounded-2xl rounded-tr-sm bg-teal-800 text-stone-50 dark:bg-teal-500/15 dark:text-teal-50 dark:border dark:border-teal-400/25 px-4 py-2.5 text-[14px] leading-relaxed shadow-xs whitespace-pre-wrap break-words">
                 {message.content}
               </div>
             )}
@@ -445,7 +445,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         <Bot className="h-4 w-4" />
       </div>
 
-      <div className="min-w-0 flex-1 space-y-2.5">
+      <div className="chatpp-msg-assistant min-w-0 flex-1 space-y-2.5">
         {/* Assistant Header Meta */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]">
           <span className="min-w-0 truncate font-semibold text-[var(--text-primary)]">

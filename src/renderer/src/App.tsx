@@ -15,6 +15,7 @@ import { SettingsView } from '@/components/settings/SettingsView'
 import { QuickSwitcher } from '@/components/modals/QuickSwitcher'
 import { ApprovalModal } from '@/components/modals/ApprovalModal'
 import { SubagentModal } from '@/components/modals/SubagentModal'
+import { THEME_PACKS } from '@/lib/beautifyPacks'
 import { cn } from '@/lib/utils'
 
 export default function App() {
@@ -22,6 +23,7 @@ export default function App() {
   const activeTab = useAppStore((s) => s.activeTab)
   const theme = useAppStore((s) => s.settings.theme)
   const fontSize = useAppStore((s) => s.settings.fontSize)
+  const themePackId = useAppStore((s) => s.settings.themePackId)
   const globalCustomCss = useAppStore((s) => s.settings.customCss)
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const conversations = useAppStore((s) => s.conversations)
@@ -75,6 +77,27 @@ export default function App() {
     activeTab === 'chat'
       ? conversations.find((c) => c.id === activeConversationId)?.settings.customCss
       : undefined
+
+  useEffect(() => {
+    const packId = 'chatpp-theme-pack-css'
+    let packEl = document.getElementById(packId) as HTMLStyleElement | null
+    const packCss = THEME_PACKS.find((p) => p.id === themePackId)?.css ?? ''
+    if (!packCss) {
+      if (packEl) packEl.textContent = ''
+    } else {
+      if (!packEl) {
+        packEl = document.createElement('style')
+        packEl.id = packId
+        const userEl = document.getElementById('chatpp-user-custom-css')
+        if (userEl && userEl.parentNode) {
+          userEl.parentNode.insertBefore(packEl, userEl)
+        } else {
+          document.head.appendChild(packEl)
+        }
+      }
+      packEl.textContent = packCss
+    }
+  }, [themePackId])
 
   useEffect(() => {
     const id = 'chatpp-user-custom-css'
@@ -164,9 +187,9 @@ export default function App() {
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="chatpp-shell flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       <Sidebar />
-      <main className="relative flex min-w-0 flex-1 overflow-hidden">
+      <main className="chatpp-main relative flex min-w-0 flex-1 overflow-hidden">
         <div
           className={cn(
             'relative flex min-w-0 flex-1 overflow-hidden',

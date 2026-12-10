@@ -9,6 +9,7 @@ import {
   MessageSquare,
   Monitor,
   Moon,
+  Palette,
   PanelLeftClose,
   PanelLeftOpen,
   Pencil,
@@ -48,6 +49,7 @@ function normalizeDateBucket(ts: number): (typeof DATE_GROUP_ORDER)[number] {
 export const Sidebar: React.FC = () => {
   const activeTab = useAppStore((s) => s.activeTab)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab)
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
   const settings = useAppStore((s) => s.settings)
@@ -377,7 +379,7 @@ export const Sidebar: React.FC = () => {
   return (
     <aside className="relative flex h-full flex-shrink-0 select-none">
       {/* Left Icon Rail */}
-      <nav className="flex w-[64px] shrink-0 flex-col items-center justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
+      <nav className="chatpp-rail flex w-[64px] shrink-0 flex-col items-center justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
         <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <div
             className="relative mb-2 flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-700 via-teal-600 to-emerald-600 dark:from-teal-500 dark:to-emerald-500 text-white dark:text-teal-950 font-bold text-sm shadow-md shadow-teal-900/15 ring-1 ring-white/25"
@@ -416,6 +418,19 @@ export const Sidebar: React.FC = () => {
         <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <button
             type="button"
+            onClick={() => {
+              setSettingsTab('beautify')
+              setActiveTab('settings')
+            }}
+            title="皮肤、壁纸与 AI 美化工坊"
+            aria-label="皮肤、壁纸与 AI 美化工坊"
+            className="flex h-9 w-full items-center justify-center rounded-xl text-stone-500 hover:text-teal-700 hover:bg-stone-900/[0.05] dark:text-zinc-400 dark:hover:text-teal-300 dark:hover:bg-white/[0.06] transition-colors"
+          >
+            <Palette className="h-[17px] w-[17px]" />
+          </button>
+
+          <button
+            type="button"
             onClick={cycleTheme}
             title={themeLabel}
             aria-label={themeLabel}
@@ -442,7 +457,7 @@ export const Sidebar: React.FC = () => {
 
       {/* Collapsible Conversation Sidebar */}
       {!sidebarCollapsed && (
-        <div className="max-lg:absolute max-lg:left-[64px] max-lg:top-0 max-lg:bottom-0 max-lg:z-[45] max-lg:shadow-2xl flex h-full w-60 xl:w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+        <div className="chatpp-sidebar max-lg:absolute max-lg:left-[64px] max-lg:top-0 max-lg:bottom-0 max-lg:z-[45] max-lg:shadow-2xl flex h-full w-60 xl:w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
           {/* Top Action Bar */}
           <div className="p-3 space-y-2.5 border-b border-[var(--border-subtle)]">
             <div className="flex items-center gap-1.5">

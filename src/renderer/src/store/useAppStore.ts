@@ -22,10 +22,12 @@ import type {
 } from '@shared/types'
 import { applyPromptVariables, DEFAULT_APP_SETTINGS } from '@shared/presets'
 import { getBridge } from '@/lib/bridge'
+import { CHATPP_STYLE_CONTRACT_PROMPT } from '@/lib/beautifyPacks'
 import { cloneEntries, cloneRegexRules, cloneTriggers } from '@/lib/presetUtils'
 import { uid } from '@/lib/utils'
 
 export type NavTab = 'chat' | 'compare' | 'presets' | 'knowledge' | 'mcp' | 'settings'
+export type SettingsTab = 'providers' | 'search' | 'beautify' | 'general' | 'backup'
 
 export interface ArtifactState {
   open: boolean
@@ -104,6 +106,7 @@ function getActiveModel(
 export interface AppStore {
   initialized: boolean
   activeTab: NavTab
+  settingsTab: SettingsTab
   sidebarCollapsed: boolean
   workPanelOpen: boolean
   presetDrawerOpen: boolean
@@ -133,6 +136,7 @@ export interface AppStore {
 
   bootstrap: () => Promise<void>
   setActiveTab: (tab: NavTab) => void
+  setSettingsTab: (tab: SettingsTab) => void
   toggleSidebar: () => void
   setSidebarCollapsed: (collapsed: boolean) => void
   setWorkPanelOpen: (open: boolean) => void
@@ -192,6 +196,7 @@ export interface AppStore {
   toggleMemoryEnabled: (id: string) => Promise<void>
   toggleMemoryPinned: (id: string) => Promise<void>
   extractMemoriesFromConversation: (conversationId: string) => Promise<MemoryEntry[]>
+  generateAiBeautifyCss: (description: string) => Promise<{ css: string; summary?: string }>
 
   spawnSubagent: (opts: {
     parentConversationId: string
@@ -267,6 +272,7 @@ export interface AppStore {
 export const useAppStore = create<AppStore>((set, get) => ({
   initialized: false,
   activeTab: 'chat',
+  settingsTab: 'providers',
   sidebarCollapsed: false,
   workPanelOpen: false,
   presetDrawerOpen: false,
@@ -474,6 +480,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   setActiveTab: (activeTab) => set({ activeTab }),
+  setSettingsTab: (settingsTab) => set({ settingsTab }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
   setWorkPanelOpen: (workPanelOpen) =>
@@ -943,6 +950,88 @@ export const useAppStore = create<AppStore>((set, get) => ({
     const saved = await getBridge().saveMemories(nextMemories)
     set({ memories: saved })
     return created
+  },
+
+  generateAiBeautifyCss: async (description) => {
+    const prompt = description.trim()
+    if (!prompt) {
+      throw new Error('请先输入你想要的美化风格描述')
+    }
+    const state = get()
+    const activeConv = state.conversations.find((c) => c.id === state.activeConversationId)
+    const { provider, modelId } = getActiveModel(state.providers, state.settings, activeConv)
+    if (!provider || !modelId) {
+      throw new Error('当前没有可用的模型服务商，请先在「设置 → 模型服务商」中配置 API Key。')
+    }
+
+    const rawOutput = await new Promise<string>((resolve, reject) => {
+      const requestId = uid()
+      const timer = window.setTimeout(() => {
+        if (streamTargets.has(requestId)) {
+          streamTargets.delete(requestId)
+          void getBridge().abortChatStream(requestId).catch(() => {})
+          reject(new Error('AI 美化生成超时，请稍后重试'))
+        }
+      }, 65000)
+
+      streamTargets.set(requestId, {
+        kind: 'oneshot',
+        buffer: '',
+        resolve: (text) => {
+          clearTimeout(timer)
+          resolve(text)
+        },
+        reject: (err) => {
+          clearTimeout(timer)
+          reject(err instanceof Error ? err : new Error(String(err)))
+        }
+      })
+
+      getBridge()
+        .startChatStream({
+          requestId,
+          conversationId: activeConv?.id ?? 'beautify-generator',
+          provider,
+          modelId,
+          messages: [
+            {
+              id: uid(),
+              role: 'user',
+              content: `${CHATPP_STYLE_CONTRACT_PROMPT}
+
+【用户想要的风格描述】：
+${prompt}
+
+【严格输出格式】：
+请直接输出一段合法、可直接注入页面的 CSS 代码（放在 \`\`\`css ... \`\`\` 代码块内），并在代码块外用一句话简短说明设计亮点。不要修改 html/body/#root 的 overflow:hidden 和 h-screen/w-screen 布局宽高，同时使用 html, html.dark { ... } 保证自定义配色在当前亮/暗模式下都能正确生效、文字清晰可读。`,
+              createdAt: Date.now()
+            }
+          ],
+          settings: {
+            systemPrompt: '你是资深前端视觉设计师，精通 CSS 变量、渐变、毛玻璃与各类古风/科幻/西幻/手账视觉主题设计。只输出高质量可用的 CSS。',
+            disableGlobalMemory: true,
+            temperature: 0.65,
+            enableThinking: false,
+            enableSearch: false
+          },
+          webSearchConfig: state.settings.webSearch
+        })
+        .catch((err) => {
+          clearTimeout(timer)
+          streamTargets.delete(requestId)
+          reject(err instanceof Error ? err : new Error(String(err)))
+        })
+    })
+
+    const cssBlockMatch = rawOutput.match(/```(?:css)?\s*([\s\S]*?)```/i)
+    const css = (cssBlockMatch ? cssBlockMatch[1] : rawOutput).trim()
+    if (!css || !css.includes('{') || !css.includes('}')) {
+      throw new Error('模型未能返回有效的 CSS 代码，请换一种描述再试')
+    }
+    const summary = cssBlockMatch
+      ? rawOutput.replace(cssBlockMatch[0], '').trim().slice(0, 120)
+      : undefined
+    return { css, summary }
   },
 
   spawnSubagent: async (opts) => {

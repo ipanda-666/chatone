@@ -321,6 +321,10 @@ export interface AppSettings {
   proxyUrl?: string
   fontSize: 'sm' | 'md' | 'lg'
   sendWithEnter: boolean
+  themePackId?: string
+  wallpaperUrl?: string
+  wallpaperOpacity?: number
+  wallpaperBlur?: number
   customCss?: string
   inlineHtmlMode?: 'off' | 'cards' | 'all-html'
   allowInlineScripts?: boolean

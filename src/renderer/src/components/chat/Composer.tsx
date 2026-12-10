@@ -359,7 +359,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
   return (
     <div
-      className="relative mx-auto w-full max-w-4xl px-4 pb-4 pt-2"
+      className="chatpp-composer relative z-10 mx-auto w-full max-w-4xl px-4 pb-4 pt-2"
       onDragOver={(e) => {
         e.preventDefault()
         setIsDragging(true)

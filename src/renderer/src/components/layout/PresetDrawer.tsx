@@ -4,6 +4,7 @@ import {
   Check,
   FileJson,
   MessageSquarePlus,
+  Palette,
   Search,
   Sparkles,
   Star,
@@ -29,6 +30,7 @@ export const PresetDrawer: React.FC = () => {
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const presets = useAppStore((s) => s.presets)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
   const saveConversationAsPreset = useAppStore((s) => s.saveConversationAsPreset)
@@ -389,6 +391,29 @@ export const PresetDrawer: React.FC = () => {
           </div>
         ) : drawerTab === 'beautify' ? (
           <div className="space-y-5">
+            <div className="flex items-center justify-between gap-2 rounded-xl border border-teal-600/25 bg-teal-600/[0.06] px-3 py-2.5 dark:border-teal-400/25 dark:bg-teal-400/[0.08]">
+              <div className="min-w-0">
+                <div className="text-xs font-semibold text-teal-900 dark:text-teal-100">
+                  全局皮肤 · 壁纸 · AI 一句话美化
+                </div>
+                <div className="text-[11px] text-teal-700/80 dark:text-teal-300/80">
+                  一键切换古风/科幻/西幻/毛玻璃或让 AI 自动生成界面主题
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setPresetDrawerOpen(false)
+                  setSettingsTab('beautify')
+                  setActiveTab('settings')
+                }}
+                className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+              >
+                <Palette className="h-3.5 w-3.5" />
+                去美化工坊
+              </button>
+            </div>
+
             <RegexRulesEditor
               compact
               rules={regexRules}
