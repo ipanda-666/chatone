@@ -345,16 +345,16 @@ export function PresetsView() {
   )
 
   return (
-    <div className="flex h-full flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="flex h-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Header */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-6 py-4 dark:border-zinc-800 dark:bg-zinc-900/70">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 backdrop-blur-md px-6 py-4">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/10 text-amber-600 dark:text-amber-400">
+          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
             <BookMarked className="h-4.5 w-4.5" />
           </div>
           <div>
             <h1 className="text-base font-semibold">系统提示词与助手预设中心</h1>
-            <p className="text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="text-xs text-[var(--text-secondary)]">
               配置全局 System Prompt、管理场景化智能体与斜杠 (`/`) 快捷指令
             </p>
           </div>
@@ -362,19 +362,19 @@ export function PresetsView() {
 
         <div className="flex items-center gap-2">
           {notice && (
-            <span className="rounded-lg bg-indigo-50 px-2.5 py-1 text-xs font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+            <span className="rounded-lg bg-teal-600/10 px-2.5 py-1 text-xs font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-200">
               {notice}
             </span>
           )}
-          <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+          <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-0.5">
             <button
               type="button"
               onClick={() => setSubTab('presets')}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition',
+                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
                 subTab === 'presets'
-                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
-                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               )}
             >
               <Sparkles className="h-3.5 w-3.5" />
@@ -384,10 +384,10 @@ export function PresetsView() {
               type="button"
               onClick={() => setSubTab('snippets')}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition',
+                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
                 subTab === 'snippets'
-                  ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
-                  : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-200'
+                  ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                  : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               )}
             >
               <Slash className="h-3.5 w-3.5" />
@@ -420,11 +420,11 @@ export function PresetsView() {
           {subTab === 'presets' ? (
             <>
               {/* Global System Prompt Card */}
-              <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+              <section className="chatpp-card rounded-2xl p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-semibold">全局系统提示词 (Global System Prompt)</h2>
-                    <p className="text-xs text-zinc-500 dark:text-zinc-400">
+                    <p className="text-xs text-[var(--text-secondary)]">
                       开启后会自动注入到所有对话的上下文顶部，支持动态模板变量。
                     </p>
                   </div>
@@ -433,7 +433,7 @@ export function PresetsView() {
                     <button
                       type="button"
                       onClick={() => setShowGlobalPreview((v) => !v)}
-                      className="text-xs font-medium text-indigo-600 hover:underline dark:text-indigo-400"
+                      className="text-xs font-medium text-teal-700 hover:underline dark:text-teal-400"
                     >
                       {showGlobalPreview ? '隐藏变量预览' : '预览替换效果'}
                     </button>
@@ -444,7 +444,7 @@ export function PresetsView() {
                         onChange={(e) =>
                           void updateSettings({ useGlobalSystemPrompt: e.target.checked })
                         }
-                        className="h-4 w-4 rounded accent-indigo-600"
+                        className="h-4 w-4 rounded accent-teal-600"
                       />
                       启用全局提示词
                     </label>
@@ -458,7 +458,7 @@ export function PresetsView() {
                   onChange={(e) => scheduleGlobalPromptSave(e.target.value)}
                   onBlur={flushGlobalPromptSave}
                   placeholder="输入全局系统提示词，例如：你是运行在 ChatPP 中的助手，当前日期：{{date}}..."
-                  className="mt-3 w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-2.5 text-sm outline-none focus:border-indigo-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-800/70 dark:focus:bg-zinc-900"
+                  className="mt-3 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3.5 py-2.5 text-sm outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
                 />
 
                 <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
@@ -468,7 +468,7 @@ export function PresetsView() {
                       key={v.token}
                       type="button"
                       onClick={() => insertVariableIntoGlobal(v.token)}
-                      className="rounded-md border border-zinc-200 bg-zinc-100 px-2 py-0.5 font-mono text-[11px] text-zinc-700 transition hover:border-indigo-400 hover:bg-indigo-50 hover:text-indigo-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-indigo-500 dark:hover:bg-indigo-500/15"
+                      className="rounded-md border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)] transition hover:border-teal-600/50 hover:bg-teal-600/10 hover:text-teal-800 dark:hover:text-teal-200"
                       title={v.label}
                     >
                       {v.token} · {v.label}
@@ -477,8 +477,8 @@ export function PresetsView() {
                 </div>
 
                 {showGlobalPreview && (
-                  <div className="mt-3 rounded-xl border border-dashed border-indigo-300 bg-indigo-50/60 p-3 text-xs text-zinc-700 dark:border-indigo-500/40 dark:bg-indigo-950/30 dark:text-zinc-300">
-                    <div className="mb-1 font-medium text-indigo-600 dark:text-indigo-400">
+                  <div className="mt-3 rounded-xl border border-dashed border-teal-500/40 bg-teal-600/8 p-3 text-xs text-[var(--text-primary)]">
+                    <div className="mb-1 font-medium text-teal-700 dark:text-teal-400">
                       实时渲染结果：
                     </div>
                     <div className="whitespace-pre-wrap">
@@ -499,8 +499,8 @@ export function PresetsView() {
                       className={cn(
                         'rounded-full px-3 py-1 text-xs font-medium transition',
                         selectedCategory === cat
-                          ? 'bg-indigo-600 text-white'
-                          : 'border border-zinc-200 bg-white text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                          ? 'chatpp-btn-primary'
+                          : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
                       )}
                     >
                       {cat}
@@ -516,7 +516,7 @@ export function PresetsView() {
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       placeholder="搜索预设..."
-                      className="h-8 w-48 rounded-lg border border-zinc-200 bg-white pr-3 pl-8 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                      className="h-8 w-48 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs outline-none focus:border-teal-600"
                     />
                   </div>
 
@@ -563,7 +563,7 @@ export function PresetsView() {
                   <button
                     type="button"
                     onClick={openNewPreset}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white transition hover:bg-indigo-500"
+                    className="chatpp-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
                   >
                     <Plus className="h-3.5 w-3.5" />
                     新建预设
@@ -572,17 +572,17 @@ export function PresetsView() {
               </div>
 
               {isDraggingPresets ? (
-                <div className="rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-50/70 py-5 text-center text-xs font-medium text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200">
+                <div className="rounded-2xl border-2 border-dashed border-teal-500 bg-teal-50/70 py-5 text-center text-xs font-medium text-teal-800 dark:bg-teal-950/50 dark:text-teal-200">
                   松开鼠标即可导入 JSON 预设文件
                 </div>
               ) : (
-                <div className="rounded-xl border border-dashed border-zinc-200 bg-white/70 px-4 py-2 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400">
+                <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-surface)]/70 px-4 py-2 text-center text-xs text-[var(--text-secondary)]">
                   提示：可直接把本地 <code className="font-mono">.json</code> 预设文件拖放到本页面导入，或点击右上角「导入 JSON / 粘贴导入」
                 </div>
               )}
 
               {pasteModalOpen && (
-                <div className="rounded-2xl border border-zinc-200 bg-white p-4 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="chatpp-card rounded-2xl p-4">
                   <div className="mb-2 flex items-center justify-between">
                     <span className="text-xs font-semibold">粘贴预设 JSON 文本</span>
                     <button
@@ -598,7 +598,7 @@ export function PresetsView() {
                     value={pasteJsonDraft}
                     onChange={(e) => setPasteJsonDraft(e.target.value)}
                     placeholder="在此粘贴单个预设 JSON 对象或预设数组 JSON..."
-                    className="w-full rounded-xl border border-zinc-200 bg-zinc-50 p-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-950"
+                    className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 p-3 font-mono text-xs outline-none focus:border-teal-600"
                   />
                   <div className="mt-2.5 flex justify-end gap-2">
                     <button
@@ -618,7 +618,7 @@ export function PresetsView() {
                           setPasteModalOpen(false)
                         }
                       }}
-                      className="rounded-lg bg-indigo-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                      className="chatpp-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-40"
                     >
                       解析并导入
                     </button>
@@ -631,24 +631,24 @@ export function PresetsView() {
                 {filteredPresets.map((preset) => (
                   <div
                     key={preset.id}
-                    className="group flex flex-col justify-between rounded-2xl border border-zinc-200 bg-white p-4 shadow-xs transition hover:border-indigo-300 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:border-indigo-700"
+                    className="chatpp-card group flex flex-col justify-between rounded-2xl p-4 transition hover:-translate-y-0.5 hover:border-teal-600/40 hover:shadow-md"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex items-center gap-2.5">
-                          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-zinc-100 text-xl dark:bg-zinc-800">
+                          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-muted)] text-xl">
                             {preset.icon || '✨'}
                           </span>
                           <div>
                             <div className="flex items-center gap-1.5">
                               <h3 className="text-sm font-semibold">{preset.name}</h3>
                               {preset.isBuiltin && (
-                                <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] font-medium text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                                <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                                   内置
                                 </span>
                               )}
                             </div>
-                            <span className="text-[11px] text-indigo-600 dark:text-indigo-400">
+                            <span className="text-[11px] font-medium text-teal-700 dark:text-teal-400">
                               {preset.category}
                             </span>
                           </div>
@@ -710,7 +710,7 @@ export function PresetsView() {
                         <span>·</span>
                         <span>上下文: {preset.contextMessages ?? 16}</span>
                         {(preset.entries?.length ?? 0) > 0 && (
-                          <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
+                          <span className="rounded bg-teal-600/10 px-1.5 py-0.5 text-[10px] text-teal-800 dark:bg-teal-400/15 dark:text-teal-300">
                             {preset.entries!.length} 条目
                           </span>
                         )}
@@ -723,7 +723,7 @@ export function PresetsView() {
                       <button
                         type="button"
                         onClick={() => void createConversation({ preset })}
-                        className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-medium text-white transition hover:bg-indigo-500"
+                        className="chatpp-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
                       >
                         <MessageSquarePlus className="h-3.5 w-3.5" />
                         立即开启对话
@@ -744,13 +744,13 @@ export function PresetsView() {
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="搜索斜杠指令..."
-                    className="h-8 w-64 rounded-lg border border-zinc-200 bg-white pr-3 pl-8 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                    className="h-8 w-64 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs outline-none focus:border-teal-600"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={openNewSnippet}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white transition hover:bg-indigo-500"
+                  className="chatpp-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   新建斜杠指令
@@ -761,12 +761,12 @@ export function PresetsView() {
                 {filteredSnippets.map((snip) => (
                   <div
                     key={snip.id}
-                    className="flex flex-col justify-between rounded-xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900"
+                    className="chatpp-card flex flex-col justify-between rounded-xl p-4"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span className="rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                          <span className="rounded-md bg-teal-600/10 px-2 py-0.5 font-mono text-xs font-semibold text-teal-800 dark:bg-teal-400/15 dark:text-teal-300">
                             {snip.command}
                           </span>
                           <span className="text-sm font-medium">{snip.title}</span>
@@ -876,7 +876,7 @@ export function PresetsView() {
                         onChange={(e) =>
                           setEditingPreset({ ...editingPreset, icon: e.target.value })
                         }
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-center text-base outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-center text-base outline-none focus:border-teal-600"
                       />
                       <div className="mt-1 flex flex-wrap gap-1">
                         {EMOJI_SUGGESTIONS.slice(0, 6).map((em) => (
@@ -901,7 +901,7 @@ export function PresetsView() {
                           setEditingPreset({ ...editingPreset, name: e.target.value })
                         }
                         placeholder="例如：代码审查专家"
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-sm outline-none focus:border-teal-600"
                       />
                     </div>
 
@@ -914,7 +914,7 @@ export function PresetsView() {
                           setEditingPreset({ ...editingPreset, category: e.target.value })
                         }
                         placeholder="编程开发"
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-sm outline-none focus:border-teal-600"
                       />
                     </div>
                   </div>
@@ -928,7 +928,7 @@ export function PresetsView() {
                         setEditingPreset({ ...editingPreset, description: e.target.value })
                       }
                       placeholder="一句话描述该助手的专长"
-                      className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                      className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-sm outline-none focus:border-teal-600"
                     />
                   </div>
 
@@ -941,7 +941,7 @@ export function PresetsView() {
                             key={v.token}
                             type="button"
                             onClick={() => insertVariableIntoPreset(v.token)}
-                            className="rounded border border-zinc-200 px-1.5 py-0.5 font-mono text-[10px] text-zinc-600 hover:border-indigo-400 dark:border-zinc-700 dark:text-zinc-300"
+                            className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-teal-600"
                           >
                             {v.token}
                           </button>
@@ -956,7 +956,7 @@ export function PresetsView() {
                         setEditingPreset({ ...editingPreset, systemPrompt: e.target.value })
                       }
                       placeholder="定义角色定位、输出规范、约束条件..."
-                      className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2.5 text-sm outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                      className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 py-2.5 text-sm outline-none focus:border-teal-600"
                     />
                   </div>
 
@@ -972,7 +972,7 @@ export function PresetsView() {
                           setEditingPreset({ ...editingPreset, firstMessage: e.target.value })
                         }
                         placeholder="例如：你好，我是你的专属助手，今天想聊什么？"
-                        className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 py-2 text-xs outline-none focus:border-teal-600"
                       />
                     </div>
                     <div>
@@ -984,7 +984,7 @@ export function PresetsView() {
                         value={quickRepliesText}
                         onChange={(e) => setQuickRepliesText(e.target.value)}
                         placeholder="继续推进&#10;输出结构化摘要"
-                        className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 py-2 text-xs outline-none focus:border-teal-600"
                       />
                     </div>
                   </div>
@@ -1058,7 +1058,7 @@ export function PresetsView() {
                             temperature: Number(e.target.value)
                           })
                         }
-                        className="w-full accent-indigo-600"
+                        className="w-full accent-teal-600"
                       />
                     </div>
                     <div>
@@ -1127,7 +1127,7 @@ export function PresetsView() {
                         onChange={(e) =>
                           setEditingPreset({ ...editingPreset, enableThinking: e.target.checked })
                         }
-                        className="h-4 w-4 rounded accent-indigo-600"
+                        className="h-4 w-4 rounded accent-teal-600"
                       />
                       默认开启深度思考
                     </label>
@@ -1138,7 +1138,7 @@ export function PresetsView() {
                         onChange={(e) =>
                           setEditingPreset({ ...editingPreset, enableSearch: e.target.checked })
                         }
-                        className="h-4 w-4 rounded accent-indigo-600"
+                        className="h-4 w-4 rounded accent-teal-600"
                       />
                       默认开启联网搜索
                     </label>
@@ -1149,7 +1149,7 @@ export function PresetsView() {
                         onChange={(e) =>
                           setEditingPreset({ ...editingPreset, pinned: e.target.checked })
                         }
-                        className="h-4 w-4 rounded accent-indigo-600"
+                        className="h-4 w-4 rounded accent-teal-600"
                       />
                       星标置顶预设
                     </label>
@@ -1168,11 +1168,11 @@ export function PresetsView() {
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-zinc-200 px-5 py-3 dark:border-zinc-800">
+            <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
               <button
                 type="button"
                 onClick={() => setPresetModalOpen(false)}
-                className="rounded-lg border border-zinc-200 px-3.5 py-1.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                className="rounded-lg border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
               >
                 取消
               </button>
@@ -1180,7 +1180,7 @@ export function PresetsView() {
                 type="button"
                 disabled={!editingPreset.name.trim()}
                 onClick={() => void handleSavePreset()}
-                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                className="chatpp-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-40"
               >
                 保存预设
               </button>
@@ -1196,10 +1196,10 @@ export function PresetsView() {
           onClick={() => setSnippetModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
               <h3 className="text-sm font-semibold">编辑斜杠指令</h3>
               <button
                 type="button"
@@ -1220,7 +1220,7 @@ export function PresetsView() {
                       setEditingSnippet({ ...editingSnippet, command: e.target.value })
                     }
                     placeholder="/summary"
-                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                    className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 font-mono text-xs outline-none focus:border-teal-600"
                   />
                 </div>
                 <div>
@@ -1232,7 +1232,7 @@ export function PresetsView() {
                       setEditingSnippet({ ...editingSnippet, title: e.target.value })
                     }
                     placeholder="提炼核心要点"
-                    className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                    className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-xs outline-none focus:border-teal-600"
                   />
                 </div>
               </div>
@@ -1245,15 +1245,15 @@ export function PresetsView() {
                     setEditingSnippet({ ...editingSnippet, content: e.target.value })
                   }
                   placeholder="输入插入到聊天框的指令文本..."
-                  className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                  className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 py-2 text-xs outline-none focus:border-teal-600"
                 />
               </div>
             </div>
-            <div className="flex justify-end gap-2 border-t border-zinc-200 px-5 py-3 dark:border-zinc-800">
+            <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
               <button
                 type="button"
                 onClick={() => setSnippetModalOpen(false)}
-                className="rounded-lg border border-zinc-200 px-3.5 py-1.5 text-xs font-medium dark:border-zinc-700"
+                className="rounded-lg border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium"
               >
                 取消
               </button>
@@ -1261,7 +1261,7 @@ export function PresetsView() {
                 type="button"
                 disabled={!editingSnippet.title.trim()}
                 onClick={() => void handleSaveSnippet()}
-                className="rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                className="chatpp-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-40"
               >
                 保存
               </button>

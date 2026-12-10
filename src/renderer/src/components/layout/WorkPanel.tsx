@@ -171,12 +171,12 @@ export const WorkPanel: React.FC = () => {
   }
 
   return (
-    <aside className="max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:bottom-0 flex h-full w-80 max-w-[90vw] flex-shrink-0 flex-col border-l border-zinc-200 dark:border-white/[0.08] bg-zinc-50/95 dark:bg-[#13161f] shadow-lg lg:shadow-none z-20">
+    <aside className="max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:bottom-0 flex h-full w-80 max-w-[90vw] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-lg lg:shadow-none z-20">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-zinc-200 dark:border-white/[0.08] px-4 py-3">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-2">
-          <FolderOpen className="h-4 w-4 text-indigo-500" />
-          <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+          <FolderOpen className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
             Work / Agent 工作区
           </h3>
         </div>
@@ -191,13 +191,13 @@ export const WorkPanel: React.FC = () => {
       </div>
 
       {/* Directory Controls */}
-      <div className="space-y-3 border-b border-zinc-200/80 dark:border-white/[0.06] p-3">
+      <div className="space-y-3 border-b border-[var(--border-subtle)] p-3">
         <div className="flex items-center gap-1.5">
           <button
             type="button"
             disabled={!activeConv}
             onClick={() => void handlePickDirectory()}
-            className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 disabled:opacity-50 px-3 py-1.5 text-xs font-medium text-white transition-colors"
+            className="chatpp-btn-primary flex-1 flex items-center justify-center gap-1.5 rounded-lg disabled:opacity-50 px-3 py-1.5 text-xs font-medium"
           >
             <FolderPlus className="h-3.5 w-3.5" />
             <span>{workDir ? '切换工作目录' : '选择本地目录'}</span>
@@ -261,7 +261,7 @@ export const WorkPanel: React.FC = () => {
             onClick={() => void handleToggleAutoApprove()}
             className={cn(
               'relative inline-flex h-5 w-9 flex-shrink-0 rounded-full transition-colors disabled:cursor-not-allowed',
-              autoApproveAgent ? 'bg-indigo-600' : 'bg-zinc-300 dark:bg-zinc-700'
+              autoApproveAgent ? 'bg-teal-600 dark:bg-teal-500' : 'bg-zinc-300 dark:bg-zinc-700'
             )}
           >
             <span

@@ -198,22 +198,22 @@ export const Sidebar: React.FC = () => {
           if (!isEditing) selectConversation(conv.id)
         }}
         className={cn(
-          'group relative flex items-center gap-2 rounded-lg px-2.5 py-2 text-sm transition-colors cursor-pointer select-none',
+          'group relative flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition-all cursor-pointer select-none',
           isActive
-            ? 'bg-indigo-50 text-indigo-950 dark:bg-indigo-500/15 dark:text-indigo-100 font-medium'
-            : 'text-zinc-700 hover:bg-zinc-100/80 dark:text-zinc-300 dark:hover:bg-white/[0.05]'
+            ? 'bg-white/95 dark:bg-[#191f2a] text-teal-900 dark:text-teal-200 font-medium shadow-xs ring-1 ring-stone-900/[0.06] dark:ring-teal-400/20 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-teal-600 dark:before:bg-teal-400'
+            : 'text-stone-700 hover:bg-stone-900/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.05]'
         )}
       >
         <div className="relative flex-shrink-0">
           {isStreaming ? (
             <span className="flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-indigo-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-indigo-500" />
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-75" />
+              <span className="relative inline-flex rounded-full h-2 w-2 bg-teal-600 dark:bg-teal-400" />
             </span>
           ) : conv.pinned ? (
-            <Pin className="w-3.5 h-3.5 text-indigo-500 dark:text-indigo-400" />
+            <Pin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
           ) : (
-            <MessageSquare className="w-3.5 h-3.5 text-zinc-400 dark:text-zinc-500" />
+            <MessageSquare className="w-3.5 h-3.5 text-stone-400 dark:text-zinc-500" />
           )}
         </div>
 
@@ -237,7 +237,7 @@ export const Sidebar: React.FC = () => {
                 }
               }}
               onBlur={() => void commitRename(conv.id)}
-              className="w-full rounded bg-white dark:bg-zinc-900 border border-indigo-400 px-1.5 py-0.5 text-xs text-zinc-900 dark:text-zinc-100 outline-none"
+              className="w-full rounded bg-white dark:bg-zinc-900 border border-teal-500 px-1.5 py-0.5 text-xs text-stone-900 dark:text-zinc-100 outline-none"
             />
             <button
               type="button"
@@ -334,13 +334,14 @@ export const Sidebar: React.FC = () => {
   return (
     <aside className="flex h-full flex-shrink-0 select-none">
       {/* Left Icon Rail */}
-      <nav className="flex w-[64px] flex-col items-center justify-between border-r border-zinc-200 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#090a0f] py-3">
+      <nav className="flex w-[68px] flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
         <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <div
-            className="mb-1 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white font-bold text-sm shadow-sm"
-            title="ChatPP"
+            className="relative mb-2 flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-700 via-teal-600 to-emerald-600 dark:from-teal-500 dark:to-emerald-500 text-white dark:text-teal-950 font-bold text-sm shadow-md shadow-teal-900/15 ring-1 ring-white/25"
+            title="ChatPP Studio"
           >
             C+
+            <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-[var(--bg-rail)]" />
           </div>
 
           {NAV_ITEMS.map((item) => {
@@ -354,28 +355,30 @@ export const Sidebar: React.FC = () => {
                 title={item.label}
                 aria-label={item.label}
                 className={cn(
-                  'flex w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 transition-all',
+                  'relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition-all',
                   active
-                    ? 'bg-white dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 shadow-sm ring-1 ring-zinc-200/80 dark:ring-indigo-400/30'
-                    : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                    ? 'bg-[var(--bg-surface)] text-teal-700 dark:text-teal-300 shadow-xs ring-1 ring-stone-900/[0.07] dark:ring-teal-400/25'
+                    : 'text-stone-500 hover:text-stone-900 hover:bg-stone-900/[0.05] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
                 )}
               >
                 <Icon className="h-[17px] w-[17px]" />
-                <span className="text-[10px] font-medium leading-none">{item.shortLabel}</span>
+                <span className="text-[10px] font-medium leading-none tracking-tight">
+                  {item.shortLabel}
+                </span>
               </button>
             )
           })}
         </div>
 
-        <div className="flex flex-col items-center gap-2 w-full px-2">
+        <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <button
             type="button"
             onClick={cycleTheme}
             title={themeLabel}
             aria-label={themeLabel}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+            className="flex h-9 w-full items-center justify-center rounded-xl text-stone-500 hover:text-stone-900 hover:bg-stone-900/[0.05] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
           >
-            <ThemeIcon className="h-[18px] w-[18px]" />
+            <ThemeIcon className="h-[17px] w-[17px]" />
           </button>
 
           <button
@@ -383,12 +386,12 @@ export const Sidebar: React.FC = () => {
             onClick={toggleSidebar}
             title={sidebarCollapsed ? '展开对话列表' : '收起对话列表'}
             aria-label={sidebarCollapsed ? '展开对话列表' : '收起对话列表'}
-            className="flex h-9 w-9 items-center justify-center rounded-xl text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
+            className="flex h-9 w-full items-center justify-center rounded-xl text-stone-500 hover:text-stone-900 hover:bg-stone-900/[0.05] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06] transition-colors"
           >
             {sidebarCollapsed ? (
-              <PanelLeftOpen className="h-[18px] w-[18px]" />
+              <PanelLeftOpen className="h-[17px] w-[17px]" />
             ) : (
-              <PanelLeftClose className="h-[18px] w-[18px]" />
+              <PanelLeftClose className="h-[17px] w-[17px]" />
             )}
           </button>
         </div>
@@ -396,14 +399,14 @@ export const Sidebar: React.FC = () => {
 
       {/* Collapsible Conversation Sidebar */}
       {!sidebarCollapsed && (
-        <div className="flex w-64 flex-col border-r border-zinc-200 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-[#13161f]">
+        <div className="flex w-64 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
           {/* Top Action Bar */}
-          <div className="p-3 space-y-2.5 border-b border-zinc-200/70 dark:border-white/[0.06]">
+          <div className="p-3 space-y-2.5 border-b border-[var(--border-subtle)]">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void createConversation()}
-                className="flex-1 flex items-center justify-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 active:bg-indigo-800 text-white px-3 py-2 text-xs font-medium shadow-xs transition-colors"
+                className="chatpp-btn-primary flex-1 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>新建对话</span>
@@ -414,15 +417,15 @@ export const Sidebar: React.FC = () => {
                   type="button"
                   onClick={() => setPresetMenuOpen((v) => !v)}
                   title="从预设新建对话"
-                  className="flex items-center gap-1 rounded-lg border border-zinc-200 dark:border-white/10 bg-white dark:bg-zinc-900/70 hover:bg-zinc-100 dark:hover:bg-zinc-800 px-2.5 py-2 text-xs text-zinc-700 dark:text-zinc-200 transition-colors"
+                  className="flex items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-teal-500/40 px-2.5 py-2 text-xs text-stone-700 dark:text-zinc-200 transition-colors shadow-2xs"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-indigo-500" />
+                  <Sparkles className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
                   <ChevronDown className="w-3 h-3 opacity-70" />
                 </button>
 
                 {presetMenuOpen && (
-                  <div className="absolute right-0 top-10 z-50 w-64 max-h-80 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
-                    <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                  <div className="absolute right-0 top-10 z-50 w-64 max-h-80 overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-1.5">
+                    <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-medium text-stone-400 dark:text-zinc-500">
                       <span>从助手预设新建</span>
                       <button
                         type="button"
@@ -430,7 +433,7 @@ export const Sidebar: React.FC = () => {
                           setPresetMenuOpen(false)
                           setActiveTab('presets')
                         }}
-                        className="text-indigo-500 hover:underline"
+                        className="text-teal-700 dark:text-teal-400 hover:underline"
                       >
                         管理/导入 →
                       </button>
@@ -462,13 +465,13 @@ export const Sidebar: React.FC = () => {
 
             {/* Search Filter */}
             <div className="relative">
-              <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <Search className="w-3.5 h-3.5 text-stone-400 dark:text-zinc-500 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="搜索历史对话..."
-                className="w-full rounded-lg border border-zinc-200/90 dark:border-white/10 bg-white dark:bg-zinc-900/60 pl-8 pr-7 py-1.5 text-xs text-zinc-800 dark:text-zinc-100 placeholder:text-zinc-400 focus:border-indigo-400 focus:outline-none"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] pl-8 pr-7 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-stone-400 dark:placeholder:text-zinc-500 focus:border-teal-600/60 dark:focus:border-teal-400/50 focus:outline-none"
               />
               {searchQuery && (
                 <button
@@ -483,10 +486,10 @@ export const Sidebar: React.FC = () => {
           </div>
 
           {/* Conversation List */}
-          <div className="flex-1 overflow-y-auto px-2 py-2 space-y-4">
+          <div className="flex-1 overflow-y-auto px-2 py-2.5 space-y-4">
             {pinnedList.length > 0 && (
               <div className="space-y-0.5">
-                <div className="px-2.5 py-1 text-[11px] font-medium uppercase tracking-wider text-zinc-400 dark:text-zinc-500">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-zinc-500">
                   置顶对话
                 </div>
                 {pinnedList.map(renderConversationRow)}
@@ -495,7 +498,7 @@ export const Sidebar: React.FC = () => {
 
             {groupedList.map((group) => (
               <div key={group.label} className="space-y-0.5">
-                <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-zinc-500">
                   {group.label}
                 </div>
                 {group.items.map(renderConversationRow)}

@@ -192,15 +192,15 @@ export const ArtifactDrawer: React.FC = () => {
   }
 
   return (
-    <aside className="max-xl:absolute max-xl:right-0 max-xl:top-0 max-xl:bottom-0 flex h-full w-[440px] max-w-[92vw] xl:max-w-[44vw] flex-shrink-0 flex-col border-l border-zinc-200 dark:border-white/[0.08] bg-white dark:bg-[#13161f] shadow-xl z-30">
+    <aside className="max-xl:absolute max-xl:right-0 max-xl:top-0 max-xl:bottom-0 flex h-full w-[440px] max-w-[92vw] xl:max-w-[44vw] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl z-30">
       {/* Header */}
-      <div className="flex items-center justify-between gap-2 border-b border-zinc-200 dark:border-white/[0.08] px-4 py-3">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-2">
-            <span className="truncate text-sm font-semibold text-zinc-900 dark:text-zinc-100">
+            <span className="truncate text-sm font-semibold text-[var(--text-primary)]">
               {artifact.title || '实时预览'}
             </span>
-            <span className="rounded-md bg-indigo-50 dark:bg-indigo-500/15 px-1.5 py-0.5 text-[10px] font-medium uppercase text-indigo-600 dark:text-indigo-300">
+            <span className="rounded-md bg-teal-600/10 dark:bg-teal-400/15 px-1.5 py-0.5 text-[10px] font-medium uppercase text-teal-700 dark:text-teal-300">
               {artifact.language || 'html'}
             </span>
           </div>

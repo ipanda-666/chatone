@@ -27,7 +27,7 @@ const TAB_ITEMS: Array<{ tab: NavTab; label: string; subtitle: string; icon: Rea
     tab: 'chat',
     label: '对话工作台',
     subtitle: '返回 AI 对话与 Agent 工作区',
-    icon: <MessageSquare className="h-4 w-4 text-indigo-500" />
+    icon: <MessageSquare className="h-4 w-4 text-teal-600 dark:text-teal-400" />
   },
   {
     tab: 'compare',
@@ -196,11 +196,11 @@ export function QuickSwitcher() {
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+        className="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div className="flex items-center gap-2.5 border-b border-zinc-200 px-4 py-3 dark:border-zinc-800">
+        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-zinc-400" />
           <input
             ref={inputRef}
@@ -208,9 +208,9 @@ export function QuickSwitcher() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索对话、切换助手预设或跳转页面..."
-            className="flex-1 bg-transparent text-sm text-zinc-900 outline-none placeholder:text-zinc-400 dark:text-zinc-100"
+            className="flex-1 bg-transparent text-sm text-[var(--text-primary)] outline-none placeholder:text-zinc-400"
           />
-          <kbd className="rounded border border-zinc-200 bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:border-zinc-700 dark:bg-zinc-800">
+          <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
             ESC
           </kbd>
         </div>
@@ -237,8 +237,8 @@ export function QuickSwitcher() {
                     className={cn(
                       'flex w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition',
                       selected
-                        ? 'bg-indigo-50 text-indigo-900 dark:bg-indigo-500/15 dark:text-indigo-100'
-                        : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800/70'
+                        ? 'bg-teal-600/10 text-teal-900 dark:bg-teal-400/15 dark:text-teal-100'
+                        : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
                     )}
                   >
                     <div className="flex min-w-0 items-center gap-2.5">
@@ -250,7 +250,7 @@ export function QuickSwitcher() {
                         )}
                       </div>
                     </div>
-                    {selected && <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-indigo-500" />}
+                    {selected && <CornerDownLeft className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />}
                   </button>
                 </div>
               )

@@ -167,15 +167,15 @@ export const PresetDrawer: React.FC = () => {
   return (
     <aside
       className={cn(
-        'flex h-full w-[380px] max-w-full shrink-0 flex-col border-l border-zinc-200 bg-white dark:border-white/[0.08] dark:bg-[#13151e]',
+        'flex h-full w-[380px] max-w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]',
         'max-lg:absolute max-lg:top-0 max-lg:right-0 max-lg:bottom-0 max-lg:z-30 max-lg:shadow-2xl'
       )}
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-zinc-200/80 px-4 py-3 dark:border-white/[0.08]">
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-2 min-w-0">
-          <Sparkles className="h-4 w-4 shrink-0 text-indigo-500" />
-          <span className="truncate text-xs font-semibold text-zinc-900 dark:text-zinc-100">
+          <Sparkles className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
             提示词与预设工作台
           </span>
         </div>
@@ -183,7 +183,7 @@ export const PresetDrawer: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveTab('presets')}
-            className="rounded-lg px-2 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/15"
+            className="rounded-lg px-2 py-1 text-[11px] font-medium text-teal-700 hover:bg-teal-600/10 dark:text-teal-400 dark:hover:bg-teal-400/15"
             title="跳转到完整的预设中心页面"
           >
             预设中心
@@ -200,15 +200,15 @@ export const PresetDrawer: React.FC = () => {
       </div>
 
       {/* Sub Tabs */}
-      <div className="flex items-center gap-1 border-b border-zinc-200/80 px-3 py-2 dark:border-white/[0.08]">
+      <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-2">
         <button
           type="button"
           onClick={() => setDrawerTab('current')}
           className={cn(
             'flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors',
             drawerTab === 'current'
-              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200'
-              : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.05]'
+              ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
           )}
         >
           当前对话配置
@@ -219,8 +219,8 @@ export const PresetDrawer: React.FC = () => {
           className={cn(
             'flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors',
             drawerTab === 'library'
-              ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-200'
-              : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.05]'
+              ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
           )}
         >
           预设库 ({presets.length})
@@ -228,7 +228,7 @@ export const PresetDrawer: React.FC = () => {
       </div>
 
       {notice && (
-        <div className="mx-3 mt-2.5 flex items-center gap-1.5 rounded-lg bg-indigo-50 px-3 py-1.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-200">
+        <div className="mx-3 mt-2.5 flex items-center gap-1.5 rounded-lg bg-teal-600/10 px-3 py-1.5 text-[11px] font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-200">
           <Check className="h-3.5 w-3.5 shrink-0" />
           <span>{notice}</span>
         </div>
@@ -261,7 +261,7 @@ export const PresetDrawer: React.FC = () => {
                       setSaveName(activePreset ? `${activePreset.name} 改` : '')
                       setSaveFormOpen((v) => !v)
                     }}
-                    className="inline-flex items-center gap-1 rounded-lg bg-indigo-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                    className="chatpp-btn-primary inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium"
                     title="把当前提示词、条目与参数存为新预设"
                   >
                     <BookmarkPlus className="h-3 w-3" />
@@ -271,12 +271,12 @@ export const PresetDrawer: React.FC = () => {
               </div>
 
               {saveFormOpen && (
-                <div className="mt-2.5 flex items-center gap-1.5 border-t border-zinc-200 pt-2.5 dark:border-zinc-800">
+                <div className="mt-2.5 flex items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2.5">
                   <input
                     type="text"
                     value={saveIcon}
                     onChange={(e) => setSaveIcon(e.target.value)}
-                    className="h-7 w-9 rounded-md border border-zinc-200 bg-white text-center text-xs outline-none dark:border-zinc-700 dark:bg-zinc-900"
+                    className="h-7 w-9 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-center text-xs outline-none"
                     title="图标"
                   />
                   <input
@@ -284,13 +284,13 @@ export const PresetDrawer: React.FC = () => {
                     value={saveName}
                     onChange={(e) => setSaveName(e.target.value)}
                     placeholder="输入新预设名称..."
-                    className="h-7 min-w-0 flex-1 rounded-md border border-zinc-200 bg-white px-2 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                    className="h-7 min-w-0 flex-1 rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-xs outline-none focus:border-teal-600"
                   />
                   <button
                     type="button"
                     disabled={!saveName.trim()}
                     onClick={() => void handleSaveAsPreset()}
-                    className="h-7 rounded-md bg-indigo-600 px-2.5 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                    className="chatpp-btn-primary h-7 rounded-md px-2.5 text-[11px] font-medium disabled:opacity-40"
                   >
                     保存
                   </button>
@@ -301,7 +301,7 @@ export const PresetDrawer: React.FC = () => {
             {/* Base System Prompt */}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
-                <label className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
+                <label className="text-xs font-medium text-[var(--text-secondary)]">
                   基础系统提示词
                 </label>
                 <div className="flex items-center gap-1">
@@ -310,7 +310,7 @@ export const PresetDrawer: React.FC = () => {
                       key={v}
                       type="button"
                       onClick={() => insertVar(v)}
-                      className="rounded border border-zinc-200 px-1 py-0.5 font-mono text-[10px] text-zinc-500 hover:border-indigo-400 hover:text-indigo-600 dark:border-zinc-700 dark:text-zinc-400"
+                      className="rounded border border-[var(--border-subtle)] px-1 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-teal-600 hover:text-teal-700 dark:hover:text-teal-300"
                     >
                       {v}
                     </button>
@@ -324,7 +324,7 @@ export const PresetDrawer: React.FC = () => {
                 onChange={(e) => schedulePromptSave(e.target.value)}
                 onBlur={flushPromptSave}
                 placeholder="输入核心角色设定、基础规则..."
-                className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs leading-relaxed outline-none focus:border-indigo-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-900"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 py-2 text-xs leading-relaxed outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
               />
             </div>
 
@@ -365,7 +365,7 @@ export const PresetDrawer: React.FC = () => {
                   })
                 }}
                 placeholder="例如：继续推进剧情&#10;换个角度总结"
-                className="w-full rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-xs outline-none focus:border-indigo-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-900"
+                className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 py-2 text-xs outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
               />
             </div>
           </div>
@@ -398,7 +398,7 @@ export const PresetDrawer: React.FC = () => {
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="搜索预设名称、分类..."
-                  className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 pr-2.5 pl-8 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                  className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 pr-2.5 pl-8 text-xs outline-none focus:border-teal-600"
                 />
               </div>
 
@@ -434,23 +434,23 @@ export const PresetDrawer: React.FC = () => {
             </div>
 
             {isDragging ? (
-              <div className="rounded-xl border-2 border-dashed border-indigo-400 bg-indigo-50/70 py-4 text-center text-xs font-medium text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200">
+              <div className="rounded-xl border-2 border-dashed border-teal-500 bg-teal-50/70 py-4 text-center text-xs font-medium text-teal-800 dark:bg-teal-950/50 dark:text-teal-200">
                 松开即可导入 JSON 预设
               </div>
             ) : (
-              <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 px-3 py-2 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-white/[0.02] dark:text-zinc-400">
+              <div className="rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 px-3 py-2 text-center text-[11px] text-[var(--text-secondary)]">
                 支持将 <code className="font-mono">.json</code> 预设文件直接拖放到这里导入
               </div>
             )}
 
             {pasteBoxOpen && (
-              <div className="space-y-2 rounded-xl border border-zinc-200 bg-zinc-50 p-2.5 dark:border-zinc-700 dark:bg-zinc-900">
+              <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 p-2.5">
                 <textarea
                   rows={4}
                   value={pasteJson}
                   onChange={(e) => setPasteJson(e.target.value)}
                   placeholder="粘贴单个或数组形式的预设 JSON 内容..."
-                  className="w-full rounded-lg border border-zinc-200 bg-white p-2 font-mono text-[11px] outline-none dark:border-zinc-700 dark:bg-zinc-950"
+                  className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] outline-none"
                 />
                 <div className="flex justify-end gap-1.5">
                   <button
@@ -464,7 +464,7 @@ export const PresetDrawer: React.FC = () => {
                     type="button"
                     disabled={!pasteJson.trim()}
                     onClick={() => void importJsonString(pasteJson)}
-                    className="rounded-md bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                    className="chatpp-btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium disabled:opacity-40"
                   >
                     导入预设
                   </button>
@@ -484,8 +484,8 @@ export const PresetDrawer: React.FC = () => {
                     className={cn(
                       'rounded-xl border p-3 transition-colors',
                       isSelected
-                        ? 'border-indigo-400 bg-indigo-50/60 dark:border-indigo-500/50 dark:bg-indigo-500/10'
-                        : 'border-zinc-200 bg-white hover:border-zinc-300 dark:border-zinc-800 dark:bg-zinc-900'
+                        ? 'border-teal-600/50 bg-teal-50/60 dark:border-teal-400/50 dark:bg-teal-500/10'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-teal-600/35'
                     )}
                   >
                     <div className="flex items-start justify-between gap-2">
@@ -543,7 +543,7 @@ export const PresetDrawer: React.FC = () => {
                           showNotice(`已切换至：${preset.name}`)
                           setDrawerTab('current')
                         }}
-                        className="rounded-lg bg-indigo-600 px-2.5 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                        className="chatpp-btn-primary rounded-lg px-2.5 py-1 text-[11px] font-medium"
                       >
                         套用到当前
                       </button>

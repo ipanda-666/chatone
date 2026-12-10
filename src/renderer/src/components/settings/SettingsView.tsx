@@ -390,17 +390,17 @@ export function SettingsView() {
   const defaultProvider = providers.find((p) => p.id === settings.defaultProviderId)
 
   return (
-    <div className="flex h-full flex-col bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="flex h-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Header & Tabs */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-zinc-200 bg-white px-6 py-3.5 dark:border-zinc-800 dark:bg-zinc-900/70">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 backdrop-blur-md px-6 py-3.5">
         <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-zinc-900/10 text-zinc-700 dark:bg-zinc-100/10 dark:text-zinc-200">
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600/10 text-teal-700 dark:text-teal-400">
             <Settings className="h-4 w-4" />
           </div>
           <h1 className="text-base font-semibold">应用设置</h1>
         </div>
 
-        <nav className="flex flex-wrap items-center gap-1 rounded-xl border border-zinc-200 bg-zinc-100 p-1 dark:border-zinc-800 dark:bg-zinc-800/80">
+        <nav className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-1">
           {[
             { id: 'providers' as const, label: '模型服务商', icon: Cpu },
             { id: 'search' as const, label: '联网搜索', icon: Globe },
@@ -420,8 +420,8 @@ export function SettingsView() {
                 className={cn(
                   'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
                   active
-                    ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
-                    : 'text-zinc-600 hover:text-zinc-900 dark:text-zinc-400 dark:hover:text-zinc-100'
+                    ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 )}
               >
                 <Icon className="h-3.5 w-3.5" />
@@ -437,13 +437,13 @@ export function SettingsView() {
         {tab === 'providers' && (
           <div className="flex h-full">
             {/* Providers Sidebar */}
-            <aside className="flex w-64 shrink-0 flex-col border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/50">
-              <div className="flex items-center justify-between border-b border-zinc-200 px-3.5 py-2.5 dark:border-zinc-800">
-                <span className="text-xs font-semibold text-zinc-500">服务商列表</span>
+            <aside className="flex w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+                <span className="text-xs font-semibold text-[var(--text-secondary)]">服务商列表</span>
                 <button
                   type="button"
                   onClick={() => void handleAddCustomProvider()}
-                  className="inline-flex items-center gap-1 rounded-md bg-indigo-600 px-2 py-1 text-[11px] font-medium text-white hover:bg-indigo-500"
+                  className="chatpp-btn-primary inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
                 >
                   <Plus className="h-3 w-3" />
                   自定义
@@ -464,8 +464,8 @@ export function SettingsView() {
                       className={cn(
                         'flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition',
                         active
-                          ? 'bg-indigo-50 font-semibold text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300'
-                          : 'text-zinc-700 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800'
+                          ? 'bg-teal-600/12 font-semibold text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+                          : 'text-[var(--text-primary)] hover:bg-stone-900/[0.04] dark:hover:bg-white/[0.05]'
                       )}
                     >
                       <div className="min-w-0">
@@ -534,10 +534,10 @@ export function SettingsView() {
                           value={currentProvider.name}
                           onChange={(e) => handleProviderChange({ name: e.target.value })}
                           onBlur={() => void flushProviderDraft()}
-                          className="rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold outline-none hover:border-zinc-200 focus:border-indigo-500 dark:hover:border-zinc-700"
+                          className="rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold outline-none hover:border-[var(--border-subtle)] focus:border-teal-600"
                         />
                         {currentProvider.isBuiltin && (
-                          <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800">
+                          <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                             内置
                           </span>
                         )}
@@ -551,7 +551,7 @@ export function SettingsView() {
                             onChange={(e) =>
                               handleProviderChange({ enabled: e.target.checked }, true)
                             }
-                            className="h-4 w-4 rounded accent-indigo-600"
+                            className="h-4 w-4 rounded accent-teal-600"
                           />
                           启用服务商
                         </label>
@@ -581,7 +581,7 @@ export function SettingsView() {
                               true
                             )
                           }
-                          className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                          className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-xs outline-none focus:border-teal-600"
                         >
                           {PROTOCOLS.map((p) => (
                             <option key={p.value} value={p.value}>
@@ -601,7 +601,7 @@ export function SettingsView() {
                           onChange={(e) => handleProviderChange({ baseUrl: e.target.value })}
                           onBlur={() => void flushProviderDraft()}
                           placeholder="https://api.openai.com/v1"
-                          className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                          className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 font-mono text-xs outline-none focus:border-teal-600"
                         />
                       </div>
 
@@ -620,7 +620,7 @@ export function SettingsView() {
                                 ? 'Ollama 本地模型可留空'
                                 : 'sk-...'
                             }
-                            className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 pr-10 pl-3 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                            className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 pr-10 pl-3 font-mono text-xs outline-none focus:border-teal-600"
                           />
                           <button
                             type="button"
@@ -656,7 +656,7 @@ export function SettingsView() {
                         type="button"
                         disabled={fetchingModels}
                         onClick={() => void handleFetchModels()}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                        className="chatpp-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
                       >
                         {fetchingModels ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -696,14 +696,14 @@ export function SettingsView() {
                           value={newModelId}
                           onChange={(e) => setNewModelId(e.target.value)}
                           placeholder="模型 ID (如 gpt-4.1)"
-                          className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 font-mono text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                          className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs outline-none focus:border-teal-600"
                         />
                         <input
                           type="text"
                           value={newModelName}
                           onChange={(e) => setNewModelName(e.target.value)}
                           placeholder="显示名称 (可选)"
-                          className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                          className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs outline-none focus:border-teal-600"
                         />
                         <input
                           type="number"
@@ -711,7 +711,7 @@ export function SettingsView() {
                           value={newModelContext}
                           onChange={(e) => setNewModelContext(e.target.value)}
                           placeholder="上下文长度 (如 128000)"
-                          className="h-8 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-900"
+                          className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-xs outline-none focus:border-teal-600"
                         />
                       </div>
 
@@ -720,7 +720,7 @@ export function SettingsView() {
                           {CAPABILITY_LABELS.map((cap) => (
                             <label
                               key={cap.key}
-                              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-zinc-600 dark:text-zinc-300"
+                              className="inline-flex cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)]"
                             >
                               <input
                                 type="checkbox"
@@ -731,7 +731,7 @@ export function SettingsView() {
                                     [cap.key]: e.target.checked
                                   }))
                                 }
-                                className="h-3.5 w-3.5 rounded accent-indigo-600"
+                                className="h-3.5 w-3.5 rounded accent-teal-600"
                               />
                               {cap.label}
                             </label>
@@ -742,7 +742,7 @@ export function SettingsView() {
                           type="button"
                           disabled={!newModelId.trim()}
                           onClick={() => void handleAddModel()}
-                          className="inline-flex h-7 items-center gap-1 rounded-lg bg-indigo-600 px-3 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-40"
+                          className="chatpp-btn-primary inline-flex h-7 items-center gap-1 rounded-lg px-3 text-xs font-medium disabled:opacity-40"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           添加模型
@@ -778,7 +778,7 @@ export function SettingsView() {
                                   (c) => (
                                     <span
                                       key={c.key}
-                                      className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300"
+                                      className="rounded bg-teal-600/10 px-1.5 py-0.5 text-[10px] font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-300"
                                     >
                                       {c.label}
                                     </span>
@@ -892,7 +892,7 @@ export function SettingsView() {
                         }
                       })
                     }
-                    className="w-full accent-indigo-600"
+                    className="w-full accent-teal-600"
                   />
                 </div>
 
@@ -914,7 +914,7 @@ export function SettingsView() {
                         }
                       })
                     }
-                    className="h-4 w-4 rounded accent-indigo-600"
+                    className="h-4 w-4 rounded accent-teal-600"
                   />
                 </label>
               </div>
@@ -975,7 +975,7 @@ export function SettingsView() {
                       type="checkbox"
                       checked={settings.sendWithEnter}
                       onChange={(e) => void updateSettings({ sendWithEnter: e.target.checked })}
-                      className="h-4 w-4 rounded accent-indigo-600"
+                      className="h-4 w-4 rounded accent-teal-600"
                     />
                   </label>
 
@@ -990,7 +990,7 @@ export function SettingsView() {
                       type="checkbox"
                       checked={settings.minimizeToTray}
                       onChange={(e) => void updateSettings({ minimizeToTray: e.target.checked })}
-                      className="h-4 w-4 rounded accent-indigo-600"
+                      className="h-4 w-4 rounded accent-teal-600"
                     />
                   </label>
 
@@ -1048,23 +1048,23 @@ export function SettingsView() {
           <div className="h-full overflow-y-auto p-6">
             <div className="mx-auto max-w-3xl space-y-5">
               {backupMsg && (
-                <div className="rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-2.5 text-xs text-indigo-800 dark:border-indigo-900/60 dark:bg-indigo-950/40 dark:text-indigo-200">
+                <div className="rounded-xl border border-teal-500/30 bg-teal-600/10 px-4 py-2.5 text-xs text-teal-800 dark:text-teal-200">
                   {backupMsg}
                 </div>
               )}
 
-              <label className="flex cursor-pointer items-center gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-3 text-xs font-medium dark:border-zinc-800 dark:bg-zinc-900">
+              <label className="chatpp-card flex cursor-pointer items-center gap-2 rounded-xl px-4 py-3 text-xs font-medium">
                 <input
                   type="checkbox"
                   checked={includeSecrets}
                   onChange={(e) => setIncludeSecrets(e.target.checked)}
-                  className="h-4 w-4 rounded accent-indigo-600"
+                  className="h-4 w-4 rounded accent-teal-600"
                 />
                 备份与配对导出中包含 API Key 及凭据（默认脱敏；开启后请妥善保管导出文件）
               </label>
 
               {/* Local ZIP Backup */}
-              <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+              <section className="chatpp-card rounded-2xl p-5">
                 <h2 className="text-sm font-semibold">本地 ZIP 全量备份与恢复</h2>
                 <p className="mt-1 text-xs text-zinc-500">
                   将设置、服务商、预设、对话记录、知识库与 MCP 配置打包为 ZIP 归档。
@@ -1074,7 +1074,7 @@ export function SettingsView() {
                     type="button"
                     disabled={backupBusy}
                     onClick={() => void handleExportZip()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 px-4 py-2 text-xs font-medium text-white hover:bg-indigo-500 disabled:opacity-50"
+                    className="chatpp-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
                   >
                     <HardDriveDownload className="h-3.5 w-3.5" />
                     导出 ZIP 备份
@@ -1173,9 +1173,9 @@ export function SettingsView() {
               </section>
 
               {/* Mobile Pairing JSON */}
-              <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+              <section className="chatpp-card rounded-2xl p-5">
                 <div className="flex items-center gap-2">
-                  <Smartphone className="h-4 w-4 text-indigo-500" />
+                  <Smartphone className="h-4 w-4 text-teal-600 dark:text-teal-400" />
                   <h2 className="text-sm font-semibold">移动端配对配置导出 (Mobile Pairing JSON)</h2>
                 </div>
                 <p className="mt-1 text-xs text-zinc-500">

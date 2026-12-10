@@ -82,14 +82,14 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
   return (
     <div className="space-y-2">
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
-          <Layers className="h-3.5 w-3.5 text-indigo-500" />
+        <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
+          <Layers className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
           <span>模块化提示词条目 ({entries.length})</span>
         </div>
         <button
           type="button"
           onClick={addEntry}
-          className="inline-flex items-center gap-1 rounded-lg bg-indigo-50 px-2.5 py-1 text-[11px] font-medium text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-500/15 dark:text-indigo-300 dark:hover:bg-indigo-500/25"
+          className="inline-flex items-center gap-1 rounded-lg bg-teal-600/10 px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-600/15 dark:bg-teal-400/15 dark:text-teal-200 dark:hover:bg-teal-400/25"
         >
           <Plus className="h-3 w-3" />
           添加条目
@@ -124,7 +124,7 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                     title={entry.enabled ? '点击关闭此条目' : '点击启用此条目'}
                     className={cn(
                       'relative inline-flex h-4.5 w-8 shrink-0 items-center rounded-full transition-colors',
-                      entry.enabled ? 'bg-indigo-600' : 'bg-zinc-300 dark:bg-zinc-700'
+                      entry.enabled ? 'bg-teal-600 dark:bg-teal-500' : 'bg-zinc-300 dark:bg-zinc-700'
                     )}
                   >
                     <span
@@ -154,7 +154,7 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                     <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
                       {entry.role}
                     </span>
-                    <span className="rounded bg-indigo-50 px-1.5 py-0.5 text-[10px] font-medium text-indigo-600 dark:bg-indigo-500/15 dark:text-indigo-300">
+                    <span className="rounded bg-teal-600/10 px-1.5 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
                       {positionBadge(entry.position, entry.depth)}
                     </span>
                     <button
@@ -196,7 +196,7 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                           value={entry.name}
                           onChange={(e) => updateEntry(entry.id, { name: e.target.value })}
                           placeholder="例如：输出格式 / 风格约束"
-                          className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2.5 text-xs outline-none focus:border-teal-600"
                         />
                       </div>
 
@@ -265,7 +265,7 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                         value={entry.content}
                         onChange={(e) => updateEntry(entry.id, { content: e.target.value })}
                         placeholder="输入此条目的提示词内容（支持 {{date}}、{{time}} 等变量）..."
-                        className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-2 text-xs leading-relaxed outline-none focus:border-indigo-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2.5 py-2 text-xs leading-relaxed outline-none focus:border-teal-600"
                       />
                     </div>
                   </div>

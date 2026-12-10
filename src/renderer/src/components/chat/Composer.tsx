@@ -385,11 +385,11 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               className={cn(
                 'flex w-full items-center justify-between gap-3 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
                 idx === activeMenuIndex
-                  ? 'bg-indigo-50 text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100'
-                  : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                  ? 'bg-teal-500/12 text-teal-900 dark:bg-teal-500/20 dark:text-teal-100'
+                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
               )}
             >
-              <span className="font-mono font-semibold text-indigo-600 dark:text-indigo-400">
+              <span className="font-mono font-semibold text-teal-700 dark:text-teal-400">
                 {snip.command}
               </span>
               <span className="truncate text-zinc-500 dark:text-zinc-400">{snip.title}</span>
@@ -413,8 +413,8 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               className={cn(
                 'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
                 idx === activeMenuIndex
-                  ? 'bg-indigo-50 text-indigo-900 dark:bg-indigo-500/20 dark:text-indigo-100'
-                  : 'text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+                  ? 'bg-teal-500/12 text-teal-900 dark:bg-teal-500/20 dark:text-teal-100'
+                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
               )}
             >
               <span className="text-base leading-none mt-0.5">{preset.icon}</span>
@@ -430,7 +430,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       )}
 
       {presetNotice && (
-        <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-indigo-50 dark:bg-indigo-500/15 border border-indigo-200 dark:border-indigo-500/30 px-3 py-1 text-xs text-indigo-700 dark:text-indigo-200">
+        <div className="mb-2 inline-flex items-center gap-1.5 rounded-full bg-teal-600/10 dark:bg-teal-400/15 border border-teal-600/25 dark:border-teal-400/30 px-3 py-1 text-xs text-teal-800 dark:text-teal-200">
           <Check className="h-3.5 w-3.5" />
           <span>{presetNotice}</span>
         </div>
@@ -465,7 +465,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 textareaRef.current?.focus()
               }}
               title="点击填入输入框"
-              className="rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-200"
+              className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-teal-600/40 hover:bg-teal-600/8 hover:text-teal-800 dark:hover:border-teal-400/40 dark:hover:bg-teal-400/15 dark:hover:text-teal-200"
             >
               {reply}
             </button>
@@ -475,23 +475,23 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
       <div
         className={cn(
-          'relative rounded-2xl border bg-white dark:bg-[#181b25] shadow-sm transition-all',
+          'chatpp-composer-dock relative rounded-2xl transition-all',
           isDragging
-            ? 'border-indigo-500 ring-2 ring-indigo-500/25'
-            : 'border-zinc-200/90 dark:border-white/[0.1] focus-within:border-indigo-400 dark:focus-within:border-indigo-500/60'
+            ? 'border-teal-600 ring-2 ring-teal-500/25'
+            : 'focus-within:border-teal-600/60 dark:focus-within:border-teal-400/50 focus-within:ring-2 focus-within:ring-teal-500/10'
         )}
       >
         {isDragging && (
-          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-indigo-50/90 dark:bg-indigo-950/80 text-xs font-medium text-indigo-700 dark:text-indigo-200">
+          <div className="pointer-events-none absolute inset-0 z-20 flex items-center justify-center rounded-2xl bg-teal-50/90 dark:bg-teal-950/80 text-xs font-medium text-teal-800 dark:text-teal-200">
             松开鼠标即可添加文件或图片作为附件
           </div>
         )}
 
         {/* Quoted Text Bar */}
         {quotedText && (
-          <div className="flex items-start justify-between gap-2 border-b border-zinc-200/70 dark:border-white/[0.06] bg-zinc-50/80 dark:bg-white/[0.03] px-3.5 py-2 rounded-t-2xl">
-            <div className="flex items-start gap-2 min-w-0 text-xs text-zinc-600 dark:text-zinc-300">
-              <Quote className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-indigo-500" />
+          <div className="flex items-start justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3.5 py-2 rounded-t-2xl">
+            <div className="flex items-start gap-2 min-w-0 text-xs text-[var(--text-secondary)]">
+              <Quote className="h-3.5 w-3.5 mt-0.5 flex-shrink-0 text-teal-600 dark:text-teal-400" />
               <span className="line-clamp-2 break-words">{quotedText}</span>
             </div>
             <button
@@ -520,7 +520,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                     className="h-8 w-8 rounded-md object-cover"
                   />
                 ) : (
-                  <FileText className="h-4 w-4 text-indigo-500 flex-shrink-0" />
+                  <FileText className="h-4 w-4 text-teal-600 dark:text-teal-400 flex-shrink-0" />
                 )}
                 <div className="min-w-0">
                   <div className="max-w-[140px] truncate font-medium text-zinc-700 dark:text-zinc-200">
@@ -581,10 +581,10 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               }
               title="开启/关闭深度思考 (Thinking)"
               className={cn(
-                'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                'flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors',
                 convSettings.enableThinking
-                  ? 'bg-violet-50 text-violet-700 ring-1 ring-violet-200 dark:bg-violet-500/15 dark:text-violet-300 dark:ring-violet-500/30'
-                  : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+                  ? 'bg-teal-600/12 text-teal-800 ring-1 ring-teal-600/25 dark:bg-teal-400/15 dark:text-teal-200 dark:ring-teal-400/30'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
               )}
             >
               <Brain className="h-3.5 w-3.5" />
@@ -735,7 +735,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                               className={cn(
                                 'flex h-4 w-4 flex-shrink-0 items-center justify-center rounded border',
                                 checked
-                                  ? 'border-indigo-500 bg-indigo-500 text-white'
+                                  ? 'border-teal-600 bg-teal-600 text-white'
                                   : 'border-zinc-300 dark:border-zinc-600'
                               )}
                             >
@@ -756,10 +756,10 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               onClick={() => setWorkPanelOpen(!workPanelOpen)}
               title="打开/关闭本地工作区面板"
               className={cn(
-                'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                'flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors',
                 workPanelOpen || convSettings.workDir
-                  ? 'bg-indigo-50 text-indigo-700 ring-1 ring-indigo-200 dark:bg-indigo-500/15 dark:text-indigo-300 dark:ring-indigo-500/30'
-                  : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+                  ? 'bg-teal-600/12 text-teal-800 ring-1 ring-teal-600/25 dark:bg-teal-400/15 dark:text-teal-200 dark:ring-teal-400/30'
+                  : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
               )}
             >
               <FolderOpen className="h-3.5 w-3.5" />
@@ -774,7 +774,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 type="button"
                 onClick={() => void stopStreaming(conversation.id)}
                 title="停止生成"
-                className="flex h-8 items-center gap-1.5 rounded-xl bg-red-600 hover:bg-red-700 px-3 text-xs font-medium text-white shadow-xs transition-colors"
+                className="flex h-8 items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 px-3 text-xs font-medium text-white shadow-xs transition-colors"
               >
                 <Square className="h-3 w-3 fill-current" />
                 <span>停止</span>
@@ -788,8 +788,8 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 className={cn(
                   'flex h-8 w-8 items-center justify-center rounded-xl transition-all',
                   canSend
-                    ? 'bg-indigo-600 hover:bg-indigo-700 text-white shadow-xs'
-                    : 'bg-zinc-200 dark:bg-zinc-800 text-zinc-400 dark:text-zinc-600 cursor-not-allowed'
+                    ? 'chatpp-btn-primary'
+                    : 'bg-[var(--bg-muted)] text-stone-400 dark:text-zinc-600 cursor-not-allowed'
                 )}
               >
                 <ArrowUp className="h-4 w-4" />

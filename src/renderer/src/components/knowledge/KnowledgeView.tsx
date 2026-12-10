@@ -179,10 +179,10 @@ export function KnowledgeView() {
   }
 
   return (
-    <div className="flex h-full bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="flex h-full bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Left KB List */}
-      <aside className="flex w-72 shrink-0 flex-col border-r border-zinc-200 bg-white dark:border-zinc-800 dark:bg-zinc-900/70">
-        <div className="flex items-center justify-between border-b border-zinc-200 px-4 py-3.5 dark:border-zinc-800">
+      <aside className="flex w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
           <div className="flex items-center gap-2">
             <Database className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
             <h1 className="text-sm font-semibold">本地知识库 (RAG)</h1>
@@ -275,7 +275,7 @@ export function KnowledgeView() {
                   <div className="flex items-center gap-2.5">
                     <h2 className="text-lg font-semibold">{selectedKb.name}</h2>
                     {selectedKb.embeddingModelId && (
-                      <span className="rounded-full bg-indigo-50 px-2.5 py-0.5 text-[11px] font-medium text-indigo-700 dark:bg-indigo-500/15 dark:text-indigo-300">
+                      <span className="rounded-full bg-teal-600/10 px-2.5 py-0.5 text-[11px] font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-300">
                         Embedding: {selectedKb.embeddingModelId}
                       </span>
                     )}
@@ -392,9 +392,9 @@ export function KnowledgeView() {
             </section>
 
             {/* Recall Test */}
-            <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="chatpp-card rounded-2xl p-5">
               <div className="mb-3 flex items-center gap-2">
-                <FlaskConical className="h-4 w-4 text-indigo-500" />
+                <FlaskConical className="h-4 w-4 text-teal-600 dark:text-teal-400" />
                 <h3 className="text-sm font-semibold">召回测试 (Recall Test)</h3>
               </div>
 
@@ -409,13 +409,13 @@ export function KnowledgeView() {
                       if (!e.nativeEvent.isComposing && e.key === 'Enter') void handleRecallTest()
                     }}
                     placeholder="输入测试查询语句，检验 BM25 + 向量混合召回效果..."
-                    className="h-9 w-full rounded-xl border border-zinc-200 bg-zinc-50 pr-3 pl-9 text-xs outline-none focus:border-indigo-500 focus:bg-white dark:border-zinc-700 dark:bg-zinc-800 dark:focus:bg-zinc-900"
+                    className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 pr-3 pl-9 text-xs outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
                   />
                 </div>
                 <select
                   value={recallTopK}
                   onChange={(e) => setRecallTopK(Number(e.target.value))}
-                  className="h-9 rounded-xl border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                  className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-xs outline-none"
                 >
                   <option value={3}>Top 3</option>
                   <option value={5}>Top 5</option>
@@ -426,7 +426,7 @@ export function KnowledgeView() {
                   type="button"
                   disabled={recallLoading || !recallQuery.trim() || selectedKb.chunks.length === 0}
                   onClick={() => void handleRecallTest()}
-                  className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-indigo-600 px-4 text-xs font-medium text-white transition hover:bg-indigo-500 disabled:opacity-40"
+                  className="chatpp-btn-primary inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-medium disabled:opacity-40"
                 >
                   {recallLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   测试召回
@@ -448,7 +448,7 @@ export function KnowledgeView() {
                     >
                       <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                         <div className="flex items-center gap-2">
-                          <span className="rounded bg-indigo-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">
+                          <span className="rounded bg-teal-700 px-1.5 py-0.5 text-[10px] font-semibold text-white">
                             #{idx + 1}
                           </span>
                           <span className="text-xs font-medium text-zinc-800 dark:text-zinc-200">

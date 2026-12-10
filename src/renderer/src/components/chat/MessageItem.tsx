@@ -55,7 +55,7 @@ const ToolCallPill: React.FC<{ tool: ToolCallRecord }> = ({ tool }) => {
       >
         <div className="flex items-center gap-2 min-w-0">
           {tool.status === 'running' ? (
-            <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-indigo-500" />
+            <Loader2 className="h-3.5 w-3.5 flex-shrink-0 animate-spin text-teal-600 dark:text-teal-400" />
           ) : tool.status === 'success' ? (
             <Check className="h-3.5 w-3.5 flex-shrink-0 text-emerald-500" />
           ) : (
@@ -207,8 +207,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     return (
       <div className="group flex flex-col items-end gap-1.5">
         <div className="flex max-w-[85%] items-start gap-2.5 flex-row-reverse">
-          <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-zinc-200 dark:bg-zinc-700 text-zinc-700 dark:text-zinc-200">
-            <User className="h-4 w-4" />
+          <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-[var(--bg-muted)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
+            <User className="h-3.5 w-3.5" />
           </div>
 
           <div className="flex flex-col items-end gap-2 min-w-0">
@@ -234,7 +234,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       key={att.id}
                       className="flex items-center gap-1.5 rounded-lg border border-zinc-200 dark:border-white/10 bg-zinc-100 dark:bg-zinc-800 px-2.5 py-1.5 text-xs text-zinc-700 dark:text-zinc-200"
                     >
-                      <FileText className="h-3.5 w-3.5 text-indigo-500 flex-shrink-0" />
+                      <FileText className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400 flex-shrink-0" />
                       <span className="max-w-[180px] truncate font-medium">{att.name}</span>
                       <span className="text-[10px] text-zinc-400">{formatBytes(att.size)}</span>
                     </div>
@@ -245,7 +245,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
             {/* User Bubble or Inline Editor */}
             {editing ? (
-              <div className="w-full min-w-[300px] sm:min-w-[440px] rounded-2xl border border-indigo-400 bg-white dark:bg-zinc-900 p-3 shadow-sm space-y-2">
+              <div className="w-full min-w-[300px] sm:min-w-[440px] rounded-2xl border border-teal-600/60 bg-[var(--bg-surface)] p-3 shadow-sm space-y-2">
                 <textarea
                   autoFocus
                   rows={4}
@@ -264,7 +264,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       setEditValue(message.content)
                     }
                   }}
-                  className="w-full resize-y bg-transparent text-sm text-zinc-900 dark:text-zinc-100 outline-none"
+                  className="w-full resize-y bg-transparent text-sm text-[var(--text-primary)] outline-none"
                 />
                 {actionError && (
                   <div className="rounded-lg bg-red-50 dark:bg-red-500/10 px-2.5 py-1.5 text-xs text-red-600 dark:text-red-300">
@@ -279,21 +279,21 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       setActionError(null)
                       setEditValue(message.content)
                     }}
-                    className="rounded-lg px-2.5 py-1 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    className="rounded-lg px-2.5 py-1 text-xs text-stone-600 hover:bg-stone-100 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
                     取消
                   </button>
                   <button
                     type="button"
                     onClick={() => void handleSaveEdit()}
-                    className="rounded-lg bg-indigo-600 hover:bg-indigo-700 px-3 py-1 text-xs font-medium text-white"
+                    className="chatpp-btn-primary rounded-lg px-3 py-1 text-xs font-medium"
                   >
                     保存并重发
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="rounded-2xl rounded-tr-sm bg-indigo-600 text-white px-4 py-2.5 text-[14px] leading-relaxed shadow-xs whitespace-pre-wrap break-words">
+              <div className="rounded-2xl rounded-tr-sm bg-teal-800 text-stone-50 dark:bg-teal-500/15 dark:text-teal-50 dark:border dark:border-teal-400/25 px-4 py-2.5 text-[14px] leading-relaxed shadow-xs whitespace-pre-wrap break-words">
                 {message.content}
               </div>
             )}
@@ -372,24 +372,24 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
   return (
     <div className="group flex items-start gap-3">
-      <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-gradient-to-br from-indigo-500/15 to-violet-500/15 border border-indigo-500/25 text-indigo-600 dark:text-indigo-300">
+      <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-xl bg-teal-600/12 border border-teal-600/25 text-teal-700 dark:bg-teal-400/15 dark:border-teal-400/30 dark:text-teal-300">
         <Bot className="h-4 w-4" />
       </div>
 
       <div className="min-w-0 flex-1 space-y-2.5">
         {/* Assistant Header Meta */}
-        <div className="flex items-center gap-2 text-xs text-zinc-500 dark:text-zinc-400">
-          <span className="font-medium text-zinc-800 dark:text-zinc-200">
+        <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+          <span className="font-semibold text-[var(--text-primary)]">
             {modelLabel || 'Assistant'}
           </span>
           {providerName && (
-            <span className="rounded bg-zinc-100 dark:bg-white/[0.06] px-1.5 py-0.5 text-[10px]">
+            <span className="rounded-full bg-[var(--bg-muted)] px-2 py-0.5 text-[10px] font-medium">
               {providerName}
             </span>
           )}
-          <span className="text-[11px] text-zinc-400">{formatTime(message.createdAt)}</span>
+          <span className="text-[11px] text-[var(--text-muted)]">{formatTime(message.createdAt)}</span>
           {isStreaming && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-indigo-500">
+            <span className="inline-flex items-center gap-1 text-[11px] text-teal-600 dark:text-teal-400">
               <Loader2 className="h-3 w-3 animate-spin" />
               <span>生成中...</span>
             </span>
@@ -398,14 +398,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
         {/* Collapsible Thinking / Reasoning Card */}
         {message.reasoning && (
-          <div className="rounded-xl border border-zinc-200/90 dark:border-white/[0.08] bg-zinc-50/80 dark:bg-white/[0.025] overflow-hidden">
+          <div className="rounded-xl border border-[var(--border-subtle)] border-l-2 border-l-teal-600/70 dark:border-l-teal-400/70 bg-[var(--bg-surface)]/80 overflow-hidden">
             <button
               type="button"
               onClick={() => setReasoningOpen((v) => !v)}
-              className="flex w-full items-center justify-between px-3 py-2 text-xs text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100/70 dark:hover:bg-white/[0.03] transition-colors"
+              className="flex w-full items-center justify-between px-3 py-2 text-xs text-[var(--text-secondary)] hover:bg-stone-900/[0.03] dark:hover:bg-white/[0.03] transition-colors"
             >
               <div className="flex items-center gap-2">
-                <Brain className="h-3.5 w-3.5 text-violet-500" />
+                <Brain className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
                 <span className="font-medium">
                   {isStreaming && !message.content
                     ? '深度思考中...'
@@ -419,7 +419,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
               />
             </button>
             {reasoningOpen && (
-              <div className="border-t border-zinc-200/70 dark:border-white/[0.06] px-3 py-2.5 text-xs leading-relaxed text-zinc-600 dark:text-zinc-400 whitespace-pre-wrap font-mono bg-white/40 dark:bg-black/15">
+              <div className="border-t border-[var(--border-subtle)] px-3 py-2.5 text-xs leading-relaxed text-[var(--text-secondary)] whitespace-pre-wrap font-mono bg-[var(--bg-muted)]/40">
                 {message.reasoning}
               </div>
             )}
@@ -440,9 +440,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
           <MarkdownRenderer content={message.content} streaming={isStreaming} />
         ) : isStreaming && !message.reasoning ? (
           <div className="flex items-center gap-1.5 py-2 text-xs text-zinc-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-indigo-500 animate-bounce [animation-delay:-0.3s]" />
-            <span className="h-1.5 w-1.5 rounded-full bg-indigo-500 animate-bounce [animation-delay:-0.15s]" />
-            <span className="h-1.5 w-1.5 rounded-full bg-indigo-500 animate-bounce" />
+            <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 animate-bounce [animation-delay:-0.3s]" />
+            <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 animate-bounce [animation-delay:-0.15s]" />
+            <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 animate-bounce" />
           </div>
         ) : null}
 

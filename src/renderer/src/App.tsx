@@ -81,16 +81,16 @@ export default function App() {
 
   if (bootError) {
     return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center bg-zinc-50 p-6 text-center text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
-        <div className="max-w-md rounded-2xl border border-rose-200 bg-white p-6 shadow-sm dark:border-rose-900/60 dark:bg-zinc-900">
+      <div className="flex h-screen w-screen flex-col items-center justify-center bg-[var(--bg-app)] p-6 text-center text-[var(--text-primary)]">
+        <div className="chatpp-card max-w-md rounded-2xl border-rose-300/60 p-6 dark:border-rose-900/60">
           <h1 className="text-base font-semibold text-rose-600 dark:text-rose-400">
             ChatPP 初始化失败
           </h1>
-          <p className="mt-2 text-xs text-zinc-500 dark:text-zinc-400">{bootError}</p>
+          <p className="mt-2 text-xs text-stone-500 dark:text-zinc-400">{bootError}</p>
           <button
             type="button"
             onClick={runBootstrap}
-            className="mt-4 inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-4 py-1.5 text-xs font-medium text-white hover:bg-indigo-700 transition-colors"
+            className="chatpp-btn-primary mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-medium"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>重试加载</span>
@@ -102,15 +102,15 @@ export default function App() {
 
   if (!initialized) {
     return (
-      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-zinc-50 text-zinc-700 dark:bg-zinc-950 dark:text-zinc-300">
-        <Loader2 className="h-6 w-6 animate-spin text-indigo-500" />
-        <span className="text-xs font-medium">正在加载 ChatPP 工作区...</span>
+      <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[var(--bg-app)] text-[var(--text-secondary)]">
+        <Loader2 className="h-6 w-6 animate-spin text-teal-600 dark:text-teal-400" />
+        <span className="text-xs font-medium tracking-wide">正在加载 ChatPP 工作区...</span>
       </div>
     )
   }
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-zinc-50 text-zinc-900 dark:bg-zinc-950 dark:text-zinc-100">
+    <div className="flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
       <Sidebar />
       <main className="relative flex min-w-0 flex-1 overflow-hidden">
         <div

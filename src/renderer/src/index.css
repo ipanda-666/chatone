@@ -6,42 +6,44 @@
 
 :root {
   color-scheme: light;
-  --bg-app: #ffffff;
-  --bg-rail: #f4f4f5;
-  --bg-sidebar: #fafafa;
+  --bg-app: #f6f4ef;
+  --bg-rail: #eae6dc;
+  --bg-sidebar: #efece4;
   --bg-surface: #ffffff;
-  --bg-muted: #f4f4f6;
+  --bg-muted: #eae6dd;
   --bg-elevated: #ffffff;
-  --border-subtle: #e4e4e7;
-  --border-strong: #d4d4d8;
-  --text-primary: #18181b;
-  --text-secondary: #52525b;
-  --text-muted: #71717a;
-  --accent: #4f46e5;
-  --accent-hover: #4338ca;
-  --accent-soft: rgba(79, 70, 229, 0.1);
-  --scrollbar-thumb: rgba(113, 113, 122, 0.25);
-  --scrollbar-thumb-hover: rgba(113, 113, 122, 0.45);
+  --border-subtle: rgba(28, 25, 23, 0.09);
+  --border-strong: rgba(28, 25, 23, 0.17);
+  --text-primary: #1c1917;
+  --text-secondary: #57534e;
+  --text-muted: #78716c;
+  --accent: #0f766e;
+  --accent-hover: #0d665f;
+  --accent-soft: rgba(15, 118, 110, 0.1);
+  --amber-accent: #d97706;
+  --scrollbar-thumb: rgba(87, 83, 78, 0.22);
+  --scrollbar-thumb-hover: rgba(87, 83, 78, 0.42);
 }
 
 .dark {
   color-scheme: dark;
-  --bg-app: #0f1117;
-  --bg-rail: #090a0f;
-  --bg-sidebar: #13161f;
-  --bg-surface: #181b25;
-  --bg-muted: #1e2230;
-  --bg-elevated: #1f2433;
+  --bg-app: #0b0d11;
+  --bg-rail: #07090c;
+  --bg-sidebar: #11141b;
+  --bg-surface: #171b24;
+  --bg-muted: #1e232f;
+  --bg-elevated: #1c212c;
   --border-subtle: rgba(255, 255, 255, 0.08);
   --border-strong: rgba(255, 255, 255, 0.16);
-  --text-primary: #f4f4f5;
-  --text-secondary: #a1a1aa;
-  --text-muted: #94a3b8;
-  --accent: #6366f1;
-  --accent-hover: #818cf8;
-  --accent-soft: rgba(99, 102, 241, 0.16);
-  --scrollbar-thumb: rgba(161, 161, 170, 0.2);
-  --scrollbar-thumb-hover: rgba(161, 161, 170, 0.38);
+  --text-primary: #f3f4f6;
+  --text-secondary: #a8a29e;
+  --text-muted: #8b93a1;
+  --accent: #14b8a6;
+  --accent-hover: #2dd4bf;
+  --accent-soft: rgba(20, 184, 166, 0.15);
+  --amber-accent: #f59e0b;
+  --scrollbar-thumb: rgba(168, 162, 158, 0.2);
+  --scrollbar-thumb-hover: rgba(168, 162, 158, 0.38);
 }
 
 @layer base {
@@ -81,6 +83,71 @@ html[data-font-size='lg'] {
   -webkit-app-region: no-drag;
 }
 
+/* Tactile Editorial Studio surfaces & atmospheric helpers */
+.chatpp-hero-glow {
+  background:
+    radial-gradient(460px 220px at 50% 18%, rgba(15, 118, 110, 0.11), transparent 72%),
+    radial-gradient(320px 180px at 64% 24%, rgba(217, 119, 6, 0.08), transparent 70%);
+}
+
+.dark .chatpp-hero-glow {
+  background:
+    radial-gradient(480px 240px at 50% 18%, rgba(20, 184, 166, 0.14), transparent 72%),
+    radial-gradient(340px 180px at 64% 24%, rgba(245, 158, 11, 0.08), transparent 70%);
+}
+
+.chatpp-card {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow: 0 1px 2px rgba(28, 25, 23, 0.04);
+}
+
+.dark .chatpp-card {
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.03);
+}
+
+.chatpp-composer-dock {
+  background-color: var(--bg-surface);
+  border: 1px solid var(--border-subtle);
+  box-shadow:
+    0 8px 28px -8px rgba(28, 25, 23, 0.1),
+    0 1px 3px rgba(28, 25, 23, 0.04);
+}
+
+.dark .chatpp-composer-dock {
+  box-shadow:
+    0 12px 34px -10px rgba(0, 0, 0, 0.6),
+    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+
+.chatpp-btn-primary {
+  background-color: var(--accent);
+  color: #ffffff;
+  box-shadow:
+    0 1px 2px rgba(15, 118, 110, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.16);
+  transition:
+    background-color 150ms ease,
+    transform 100ms ease,
+    box-shadow 150ms ease;
+}
+
+.chatpp-btn-primary:hover:not(:disabled) {
+  background-color: var(--accent-hover);
+}
+
+.chatpp-btn-primary:active:not(:disabled) {
+  transform: scale(0.985);
+}
+
+.dark .chatpp-btn-primary {
+  color: #042f2e;
+  font-weight: 600;
+  box-shadow:
+    0 2px 8px rgba(20, 184, 166, 0.25),
+    inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
 /* Custom subtle scrollbars */
 *::-webkit-scrollbar {
   width: 6px;
@@ -103,7 +170,7 @@ html[data-font-size='lg'] {
 /* Prose Markdown styles */
 .chatpp-prose {
   color: var(--text-primary);
-  line-height: 1.7;
+  line-height: 1.72;
   word-wrap: break-word;
   overflow-wrap: anywhere;
 }
@@ -126,6 +193,7 @@ html[data-font-size='lg'] {
 .chatpp-prose h4 {
   font-weight: 600;
   line-height: 1.35;
+  letter-spacing: -0.01em;
   margin-top: 1.15em;
   margin-bottom: 0.45em;
   color: var(--text-primary);
@@ -173,10 +241,10 @@ html[data-font-size='lg'] {
 
 .chatpp-prose blockquote {
   margin: 0.75em 0;
-  padding: 0.35em 0.9em;
+  padding: 0.4em 0.95em;
   border-left: 3px solid var(--accent);
   background-color: var(--bg-muted);
-  border-radius: 0 0.375rem 0.375rem 0;
+  border-radius: 0 0.5rem 0.5rem 0;
   color: var(--text-secondary);
 }
 
@@ -203,14 +271,14 @@ html[data-font-size='lg'] {
   border-collapse: collapse;
   margin: 0.85em 0;
   font-size: 0.9em;
-  border-radius: 0.5rem;
+  border-radius: 0.6rem;
   border: 1px solid var(--border-subtle);
 }
 
 .chatpp-prose th,
 .chatpp-prose td {
   border: 1px solid var(--border-subtle);
-  padding: 0.45rem 0.7rem;
+  padding: 0.45rem 0.75rem;
   text-align: left;
 }
 
@@ -220,14 +288,14 @@ html[data-font-size='lg'] {
 }
 
 .chatpp-prose tr:nth-child(even) td {
-  background-color: rgba(128, 128, 128, 0.03);
+  background-color: rgba(128, 128, 128, 0.035);
 }
 
 .chatpp-prose :not(pre) > code {
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, 'Liberation Mono', monospace;
   font-size: 0.86em;
-  padding: 0.15em 0.38em;
-  border-radius: 0.35rem;
+  padding: 0.15em 0.4em;
+  border-radius: 0.375rem;
   background-color: var(--bg-muted);
   border: 1px solid var(--border-subtle);
   color: var(--text-primary);
