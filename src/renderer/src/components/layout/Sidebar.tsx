@@ -27,13 +27,13 @@ import { useAppStore, type NavTab } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
 import { cn, formatDateGroup } from '@/lib/utils'
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
-  { id: 'chat', label: '对话', icon: MessageSquare },
-  { id: 'compare', label: '多模型对比', icon: Columns2 },
-  { id: 'presets', label: '助手预设', icon: Sparkles },
-  { id: 'knowledge', label: '知识库', icon: BookOpen },
-  { id: 'mcp', label: 'MCP 工具', icon: Plug },
-  { id: 'settings', label: '设置', icon: Settings }
+const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
+  { id: 'chat', label: '对话工作台', shortLabel: '对话', icon: MessageSquare },
+  { id: 'compare', label: '多模型对比', shortLabel: '对比', icon: Columns2 },
+  { id: 'presets', label: '提示词与助手预设中心', shortLabel: '预设', icon: Sparkles },
+  { id: 'knowledge', label: '本地知识库', shortLabel: '知识库', icon: BookOpen },
+  { id: 'mcp', label: 'MCP 工具', shortLabel: 'MCP', icon: Plug },
+  { id: 'settings', label: '应用设置', shortLabel: '设置', icon: Settings }
 ]
 
 const DATE_GROUP_ORDER = ['今天', '昨天', '最近 7 天', '更早'] as const
@@ -334,8 +334,8 @@ export const Sidebar: React.FC = () => {
   return (
     <aside className="flex h-full flex-shrink-0 select-none">
       {/* Left Icon Rail */}
-      <nav className="flex w-14 flex-col items-center justify-between border-r border-zinc-200 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#090a0f] py-3">
-        <div className="flex flex-col items-center gap-2 w-full px-2">
+      <nav className="flex w-[64px] flex-col items-center justify-between border-r border-zinc-200 dark:border-white/[0.08] bg-zinc-100/90 dark:bg-[#090a0f] py-3">
+        <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <div
             className="mb-1 flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-500 to-violet-600 text-white font-bold text-sm shadow-sm"
             title="ChatPP"
@@ -354,13 +354,14 @@ export const Sidebar: React.FC = () => {
                 title={item.label}
                 aria-label={item.label}
                 className={cn(
-                  'flex h-9 w-9 items-center justify-center rounded-xl transition-all',
+                  'flex w-full flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 transition-all',
                   active
                     ? 'bg-white dark:bg-indigo-500/20 text-indigo-600 dark:text-indigo-300 shadow-sm ring-1 ring-zinc-200/80 dark:ring-indigo-400/30'
                     : 'text-zinc-500 hover:text-zinc-900 hover:bg-zinc-200/70 dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
                 )}
               >
-                <Icon className="h-[18px] w-[18px]" />
+                <Icon className="h-[17px] w-[17px]" />
+                <span className="text-[10px] font-medium leading-none">{item.shortLabel}</span>
               </button>
             )
           })}
@@ -421,10 +422,22 @@ export const Sidebar: React.FC = () => {
 
                 {presetMenuOpen && (
                   <div className="absolute right-0 top-10 z-50 w-64 max-h-80 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700/80 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
-                    <div className="px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
-                      从助手预设新建
+                    <div className="flex items-center justify-between px-2.5 py-1.5 text-[11px] font-medium text-zinc-400 dark:text-zinc-500">
+                      <span>从助手预设新建</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setPresetMenuOpen(false)
+                          setActiveTab('presets')
+                        }}
+                        className="text-indigo-500 hover:underline"
+                      >
+                        管理/导入 →
+                      </button>
                     </div>
-                    {presets.map((preset) => (
+                    {[...presets]
+                      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+                      .map((preset) => (
                       <button
                         key={preset.id}
                         type="button"

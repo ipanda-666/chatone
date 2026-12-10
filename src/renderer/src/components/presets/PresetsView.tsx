@@ -571,9 +571,13 @@ export function PresetsView() {
                 </div>
               </div>
 
-              {isDraggingPresets && (
+              {isDraggingPresets ? (
                 <div className="rounded-2xl border-2 border-dashed border-indigo-400 bg-indigo-50/70 py-5 text-center text-xs font-medium text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200">
                   松开鼠标即可导入 JSON 预设文件
+                </div>
+              ) : (
+                <div className="rounded-xl border border-dashed border-zinc-200 bg-white/70 px-4 py-2 text-center text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400">
+                  提示：可直接把本地 <code className="font-mono">.json</code> 预设文件拖放到本页面导入，或点击右上角「导入 JSON / 粘贴导入」
                 </div>
               )}
 

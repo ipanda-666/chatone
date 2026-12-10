@@ -27,6 +27,7 @@ export const PresetDrawer: React.FC = () => {
   const conversations = useAppStore((s) => s.conversations)
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const presets = useAppStore((s) => s.presets)
+  const setActiveTab = useAppStore((s) => s.setActiveTab)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
   const saveConversationAsPreset = useAppStore((s) => s.saveConversationAsPreset)
@@ -178,14 +179,24 @@ export const PresetDrawer: React.FC = () => {
             提示词与预设工作台
           </span>
         </div>
-        <button
-          type="button"
-          onClick={() => setPresetDrawerOpen(false)}
-          className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
-          title="关闭面板"
-        >
-          <X className="h-4 w-4" />
-        </button>
+        <div className="flex items-center gap-1 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab('presets')}
+            className="rounded-lg px-2 py-1 text-[11px] font-medium text-indigo-600 hover:bg-indigo-50 dark:text-indigo-400 dark:hover:bg-indigo-500/15"
+            title="跳转到完整的预设中心页面"
+          >
+            预设中心
+          </button>
+          <button
+            type="button"
+            onClick={() => setPresetDrawerOpen(false)}
+            className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+            title="关闭面板"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
       </div>
 
       {/* Sub Tabs */}
@@ -422,9 +433,13 @@ export const PresetDrawer: React.FC = () => {
               </button>
             </div>
 
-            {isDragging && (
+            {isDragging ? (
               <div className="rounded-xl border-2 border-dashed border-indigo-400 bg-indigo-50/70 py-4 text-center text-xs font-medium text-indigo-700 dark:bg-indigo-950/50 dark:text-indigo-200">
                 松开即可导入 JSON 预设
+              </div>
+            ) : (
+              <div className="rounded-xl border border-dashed border-zinc-200 bg-zinc-50/60 px-3 py-2 text-center text-[11px] text-zinc-500 dark:border-zinc-800 dark:bg-white/[0.02] dark:text-zinc-400">
+                支持将 <code className="font-mono">.json</code> 预设文件直接拖放到这里导入
               </div>
             )}
 
