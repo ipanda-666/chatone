@@ -46,6 +46,7 @@ function normalizeDateBucket(ts: number): (typeof DATE_GROUP_ORDER)[number] {
 
 export const Sidebar: React.FC = () => {
   const activeTab = useAppStore((s) => s.activeTab)
+  const settingsTab = useAppStore((s) => s.settingsTab)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const setSettingsTab = useAppStore((s) => s.setSettingsTab)
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
@@ -223,8 +224,8 @@ export const Sidebar: React.FC = () => {
             'group relative flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition-all cursor-pointer select-none',
             isNestedChild && 'py-1.5',
             isActive
-              ? 'bg-white/95 dark:bg-[#191f2a] text-teal-900 dark:text-teal-200 font-medium shadow-xs ring-1 ring-stone-900/[0.06] dark:ring-teal-400/20 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-teal-600 dark:before:bg-teal-400'
-              : 'text-stone-700 hover:bg-stone-900/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.05]'
+              ? 'chatpp-sidebar-active'
+              : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.04] hover:text-[var(--text-primary)] dark:hover:bg-white/[0.05]'
           )}
         >
           <div className="relative flex-shrink-0">
@@ -380,7 +381,7 @@ export const Sidebar: React.FC = () => {
       <nav className="chatpp-rail flex w-[64px] shrink-0 flex-col items-center justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
         <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <div
-            className="relative mb-2 flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-700 via-teal-600 to-emerald-600 dark:from-teal-500 dark:to-emerald-500 text-white dark:text-teal-950 font-bold text-sm shadow-md shadow-teal-900/15 ring-1 ring-white/25"
+            className="chatpp-brand-badge relative mb-2 flex h-10 w-10 items-center justify-center rounded-2xl font-bold text-sm"
             title="ChatPP Studio"
           >
             C+
@@ -400,8 +401,8 @@ export const Sidebar: React.FC = () => {
                 className={cn(
                   'relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition-all',
                   active
-                    ? 'bg-[var(--bg-surface)] text-teal-700 dark:text-teal-300 shadow-xs ring-1 ring-stone-900/[0.07] dark:ring-teal-400/25'
-                    : 'text-stone-500 hover:text-stone-900 hover:bg-stone-900/[0.05] dark:text-zinc-400 dark:hover:text-zinc-100 dark:hover:bg-white/[0.06]'
+                    ? 'chatpp-nav-active'
+                    : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
                 )}
               >
                 <Icon className="h-[17px] w-[17px]" />
@@ -422,7 +423,12 @@ export const Sidebar: React.FC = () => {
             }}
             title="皮肤、壁纸与 AI 美化工坊"
             aria-label="皮肤、壁纸与 AI 美化工坊"
-            className="flex h-9 w-full items-center justify-center rounded-xl text-stone-500 hover:text-teal-700 hover:bg-stone-900/[0.05] dark:text-zinc-400 dark:hover:text-teal-300 dark:hover:bg-white/[0.06] transition-colors"
+            className={cn(
+              'flex h-9 w-full items-center justify-center rounded-xl transition-colors',
+              activeTab === 'settings' && settingsTab === 'beautify'
+                ? 'chatpp-nav-active'
+                : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
+            )}
           >
             <Palette className="h-[17px] w-[17px]" />
           </button>

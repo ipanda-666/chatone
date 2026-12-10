@@ -1,6 +1,6 @@
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { app, BrowserWindow, globalShortcut, Menu, nativeImage, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, globalShortcut, Menu, nativeImage, nativeTheme, session, shell, Tray } from 'electron'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { EnvHttpProxyAgent, ProxyAgent, setGlobalDispatcher } from 'undici'
 import type { AppSettings } from '@shared/types'
@@ -60,18 +60,26 @@ function createBrandPngIcon(size = 32): Electron.NativeImage {
         continue
       }
 
-      // White chat bubble inside [7..24] x [8..20] + small tail
+      // White chat bubble inside [7..24] x [8..20] + small tail + warm amber sparkle dot
       const inBubbleBody = x >= 8 && x <= 23 && y >= 9 && y <= 19
       const inTail = x >= 11 && x <= 14 && y >= 20 && y <= 23 && x - 11 <= 23 - y
-      if (inBubbleBody || inTail) {
+      const inAmberDot = (x - 24) * (x - 24) + (y - 7) * (y - 7) <= 5
+      if (inAmberDot) {
+        raw[px] = 245
+        raw[px + 1] = 158
+        raw[px + 2] = 11
+        raw[px + 3] = 255
+      } else if (inBubbleBody || inTail) {
         raw[px] = 255
         raw[px + 1] = 255
         raw[px + 2] = 255
         raw[px + 3] = 255
       } else {
-        raw[px] = 79
-        raw[px + 1] = 70
-        raw[px + 2] = 229
+        // Diagonal teal -> emerald studio gradient (#0f766e -> #0d9488)
+        const t = (x + y) / (2 * (size - 1))
+        raw[px] = Math.round(15 - t * 2)
+        raw[px + 1] = Math.round(118 + t * 30)
+        raw[px + 2] = Math.round(110 + t * 26)
         raw[px + 3] = 255
       }
     }
@@ -124,6 +132,10 @@ function isAllowedRendererNavigation(targetUrl: string): boolean {
 }
 
 function createWindow(): void {
+  const userTheme = store?.getSettings().theme ?? 'system'
+  const isDark =
+    userTheme === 'dark' || (userTheme === 'system' && nativeTheme.shouldUseDarkColors)
+
   mainWindow = new BrowserWindow({
     width: 1360,
     height: 880,
@@ -131,6 +143,7 @@ function createWindow(): void {
     minHeight: 640,
     show: false,
     autoHideMenuBar: true,
+    backgroundColor: isDark ? '#0b0d11' : '#f6f4ef',
     icon: brandIcon.isEmpty() ? undefined : brandIcon,
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     title: 'ChatPP',

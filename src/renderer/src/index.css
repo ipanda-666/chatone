@@ -86,14 +86,92 @@ html[data-font-size='lg'] {
 /* Tactile Editorial Studio surfaces & atmospheric helpers */
 .chatpp-hero-glow {
   background:
-    radial-gradient(460px 220px at 50% 18%, rgba(15, 118, 110, 0.11), transparent 72%),
+    radial-gradient(480px 230px at 50% 18%, color-mix(in srgb, var(--accent) 13%, transparent), transparent 72%),
     radial-gradient(320px 180px at 64% 24%, rgba(217, 119, 6, 0.08), transparent 70%);
 }
 
 .dark .chatpp-hero-glow {
   background:
-    radial-gradient(480px 240px at 50% 18%, rgba(20, 184, 166, 0.14), transparent 72%),
+    radial-gradient(500px 240px at 50% 18%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 72%),
     radial-gradient(340px 180px at 64% 24%, rgba(245, 158, 11, 0.08), transparent 70%);
+}
+
+::selection {
+  background-color: color-mix(in srgb, var(--accent) 24%, transparent);
+}
+
+.chatpp-brand-badge {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 70%, #10b981));
+  color: #ffffff;
+  box-shadow:
+    0 6px 18px -4px color-mix(in srgb, var(--accent) 40%, transparent),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+
+.chatpp-nav-active {
+  background-color: var(--bg-surface);
+  color: var(--accent);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06);
+  border: 1px solid color-mix(in srgb, var(--accent) 28%, var(--border-subtle));
+}
+
+.chatpp-sidebar-active {
+  background-color: color-mix(in srgb, var(--bg-surface) 92%, transparent);
+  color: var(--accent);
+  font-weight: 500;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+  border: 1px solid color-mix(in srgb, var(--accent) 24%, var(--border-subtle));
+}
+
+.chatpp-sidebar-active::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 3px;
+  border-radius: 0 9999px 9999px 0;
+  background-color: var(--accent);
+}
+
+.chatpp-accent-pill {
+  background-color: var(--accent-soft);
+  color: var(--accent);
+  border-color: color-mix(in srgb, var(--accent) 32%, transparent);
+}
+
+.chatpp-msg-user-default {
+  background: linear-gradient(135deg, var(--accent), color-mix(in srgb, var(--accent) 82%, #065f46));
+  color: #ffffff;
+  box-shadow: 0 4px 14px -4px color-mix(in srgb, var(--accent) 35%, transparent);
+}
+
+.dark .chatpp-msg-user-default {
+  background: color-mix(in srgb, var(--accent) 18%, var(--bg-surface));
+  color: var(--text-primary);
+  border: 1px solid color-mix(in srgb, var(--accent) 32%, transparent);
+  box-shadow: 0 4px 14px -6px rgba(0, 0, 0, 0.45);
+}
+
+@keyframes chatppMsgIn {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.chatpp-msg-in {
+  animation: chatppMsgIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .chatpp-msg-in {
+    animation: none;
+  }
 }
 
 .chatpp-card {
@@ -124,7 +202,7 @@ html[data-font-size='lg'] {
   background-color: var(--accent);
   color: #ffffff;
   box-shadow:
-    0 1px 2px rgba(15, 118, 110, 0.25),
+    0 1px 2px color-mix(in srgb, var(--accent) 30%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.16);
   transition:
     background-color 150ms ease,
@@ -141,10 +219,10 @@ html[data-font-size='lg'] {
 }
 
 .dark .chatpp-btn-primary {
-  color: #042f2e;
+  color: #061414;
   font-weight: 600;
   box-shadow:
-    0 2px 8px rgba(20, 184, 166, 0.25),
+    0 2px 10px color-mix(in srgb, var(--accent) 28%, transparent),
     inset 0 1px 0 rgba(255, 255, 255, 0.28);
 }
 

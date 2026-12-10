@@ -554,7 +554,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               ? '输入消息... (Enter 发送，Shift+Enter 换行，/ 指令，@ 预设，支持粘贴或拖拽文件)'
               : '输入消息... (Ctrl+Enter 发送，/ 指令，@ 预设，支持粘贴或拖拽文件)'
           }
-          className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-[min(220px,28vh)]"
+          className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[min(220px,28vh)]"
         />
 
         {/* Bottom Toolbar */}
@@ -583,7 +583,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               className={cn(
                 'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2 @sm:px-2.5 py-1 text-xs font-medium transition-colors',
                 convSettings.enableThinking
-                  ? 'bg-teal-600/12 text-teal-800 ring-1 ring-teal-600/25 dark:bg-teal-400/15 dark:text-teal-200 dark:ring-teal-400/30'
+                  ? 'chatpp-accent-pill border'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
               )}
             >

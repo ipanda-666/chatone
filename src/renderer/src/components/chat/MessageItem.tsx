@@ -249,7 +249,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
   if (isUser) {
     return (
-      <div className="group flex flex-col items-end gap-1.5">
+      <div className="chatpp-msg-in group flex flex-col items-end gap-1.5">
         <div className="flex max-w-[85%] items-start gap-2.5 flex-row-reverse">
           <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-[var(--bg-muted)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
             <User className="h-3.5 w-3.5" />
@@ -337,7 +337,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 </div>
               </div>
             ) : (
-              <div className="chatpp-msg-user rounded-2xl rounded-tr-sm bg-teal-800 text-stone-50 dark:bg-teal-500/15 dark:text-teal-50 dark:border dark:border-teal-400/25 px-4 py-2.5 text-[14px] leading-relaxed shadow-xs whitespace-pre-wrap break-words">
+              <div className="chatpp-msg-user chatpp-msg-user-default rounded-2xl rounded-tr-sm px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words">
                 {message.content}
               </div>
             )}
@@ -346,7 +346,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
         {/* User Hover Actions */}
         {!editing && (
-          <div className="mr-9 flex flex-wrap items-center justify-end gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          <div className="mr-9 flex flex-wrap items-center justify-end gap-1 opacity-40 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <span className="mr-1 text-[11px] text-zinc-400">{formatTime(message.createdAt)}</span>
             <button
               type="button"
@@ -440,8 +440,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   }
 
   return (
-    <div className="group flex items-start gap-3">
-      <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-xl bg-teal-600/12 border border-teal-600/25 text-teal-700 dark:bg-teal-400/15 dark:border-teal-400/30 dark:text-teal-300">
+    <div className="chatpp-msg-in group flex items-start gap-3">
+      <div className="chatpp-accent-pill mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-xl border">
         <Bot className="h-4 w-4" />
       </div>
 
@@ -609,7 +609,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         {/* Bottom Footer: Variant Switcher + Hover Actions */}
         {!isStreaming && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <div className="flex flex-wrap items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <div className="flex flex-wrap items-center gap-1 opacity-45 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               <button
                 type="button"
                 onClick={() => void handleCopy()}

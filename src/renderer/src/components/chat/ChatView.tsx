@@ -16,6 +16,7 @@ import {
   KeyRound,
   Loader2,
   MessageSquarePlus,
+  Palette,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -24,6 +25,7 @@ import {
 import type { AssistantPreset } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
+import { THEME_PACKS } from '@/lib/beautifyPacks'
 import { cn } from '@/lib/utils'
 import { Composer } from './Composer'
 import { MessageItem } from './MessageItem'
@@ -42,6 +44,9 @@ export const ChatView: React.FC = () => {
   const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen)
 
   const setActiveTab = useAppStore((s) => s.setActiveTab)
+  const setSettingsTab = useAppStore((s) => s.setSettingsTab)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+  const sendMessage = useAppStore((s) => s.sendMessage)
   const createConversation = useAppStore((s) => s.createConversation)
   const selectConversation = useAppStore((s) => s.selectConversation)
   const setConversationModel = useAppStore((s) => s.setConversationModel)
@@ -63,6 +68,7 @@ export const ChatView: React.FC = () => {
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false)
   const [modelSearch, setModelSearch] = useState('')
   const [paramsOpen, setParamsOpen] = useState(false)
+  const [themeMenuOpen, setThemeMenuOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportStatus, setExportStatus] = useState<string | null>(null)
   const [handoffBusy, setHandoffBusy] = useState(false)
@@ -70,6 +76,7 @@ export const ChatView: React.FC = () => {
 
   const modelRef = useRef<HTMLDivElement>(null)
   const paramsRef = useRef<HTMLDivElement>(null)
+  const themeMenuRef = useRef<HTMLDivElement>(null)
   const exportRef = useRef<HTMLDivElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const autoScrollRef = useRef(true)
@@ -82,6 +89,9 @@ export const ChatView: React.FC = () => {
       }
       if (paramsRef.current && !paramsRef.current.contains(e.target as Node)) {
         setParamsOpen(false)
+      }
+      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+        setThemeMenuOpen(false)
       }
       if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
         setExportOpen(false)
@@ -443,7 +453,7 @@ export const ChatView: React.FC = () => {
                 activeConv.settings.systemPrompt ||
                 activeEntryCount > 0 ||
                 activeTriggerCount > 0
-                ? 'border-teal-600/35 bg-teal-600/10 text-teal-800 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-200'
+                ? 'chatpp-accent-pill'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-teal-600/30'
             )}
           >
@@ -611,20 +621,94 @@ export const ChatView: React.FC = () => {
             )}
           </div>
 
+          {/* Quick Theme / Wallpaper Switcher */}
+          <div className="relative" ref={themeMenuRef}>
+            <button
+              type="button"
+              onClick={() => setThemeMenuOpen((v) => !v)}
+              title="快速切换皮肤、壁纸与 AI 美化"
+              className={cn(
+                'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
+                themeMenuOpen || (settings.themePackId && settings.themePackId !== 'default') || wallpaperUrl
+                  ? 'chatpp-accent-pill border'
+                  : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
+              )}
+            >
+              <Palette className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @2xl:inline">皮肤</span>
+            </button>
+
+            {themeMenuOpen && (
+              <div className="absolute right-0 top-10 z-30 w-64 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl">
+                <div className="mb-1.5 flex items-center justify-between px-1.5 text-[11px] font-medium text-[var(--text-muted)]">
+                  <span>快速氛围换肤</span>
+                  {wallpaperUrl && (
+                    <button
+                      type="button"
+                      onClick={() => void updateSettings({ wallpaperUrl: '' })}
+                      className="text-rose-500 hover:underline"
+                    >
+                      清除壁纸
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {THEME_PACKS.map((pack) => {
+                    const selected = (settings.themePackId || 'default') === pack.id
+                    return (
+                      <button
+                        key={pack.id}
+                        type="button"
+                        onClick={() => {
+                          void updateSettings({ themePackId: pack.id })
+                          setThemeMenuOpen(false)
+                        }}
+                        className={cn(
+                          'flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-all',
+                          selected
+                            ? 'chatpp-accent-pill font-semibold'
+                            : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 hover:border-teal-600/40'
+                        )}
+                      >
+                        <span
+                          className="h-3 w-3 shrink-0 rounded-full border border-black/15 dark:border-white/25"
+                          style={{ backgroundColor: pack.swatches[1] }}
+                        />
+                        <span className="truncate">{pack.name}</span>
+                      </button>
+                    )
+                  })}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setThemeMenuOpen(false)
+                    setSettingsTab('beautify')
+                    setActiveTab('settings')
+                  }}
+                  className="chatpp-btn-primary mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-medium"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  上传壁纸 / AI 一句话美化
+                </button>
+              </div>
+            )}
+          </div>
+
           {/* Export Dropdown */}
           <div className="relative" ref={exportRef}>
             <button
               type="button"
               onClick={() => setExportOpen((v) => !v)}
               title="导出当前对话"
-              className="flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 @lg:px-2.5 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06] transition-colors"
+              className="flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 @lg:px-2.5 py-1.5 text-xs text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06] transition-colors"
             >
               <Download className="h-3.5 w-3.5 shrink-0" />
               <span className="hidden @2xl:inline">导出</span>
             </button>
 
             {exportOpen && (
-              <div className="absolute right-0 top-10 z-30 w-36 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl py-1 text-xs">
+              <div className="absolute right-0 top-10 z-30 w-36 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl py-1 text-xs">
                 {(
                   [
                     ['markdown', 'Markdown (.md)'],
@@ -637,7 +721,7 @@ export const ChatView: React.FC = () => {
                     key={fmt}
                     type="button"
                     onClick={() => void handleExport(fmt)}
-                    className="w-full text-left px-3 py-1.5 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                    className="w-full text-left px-3 py-1.5 text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
                   >
                     {label}
                   </button>
@@ -665,14 +749,14 @@ export const ChatView: React.FC = () => {
             className={cn(
               'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               memoryDrawerOpen
-                ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+                ? 'chatpp-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
-            <BrainCircuit className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+            <BrainCircuit className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
             <span className="hidden @xl:inline">记忆</span>
             {enabledMemoryCount > 0 && (
-              <span className="rounded-full bg-teal-600/12 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800 dark:bg-teal-400/20 dark:text-teal-200">
+              <span className="chatpp-accent-pill rounded-full border px-1.5 py-0.5 text-[10px] font-semibold">
                 {enabledMemoryCount}
               </span>
             )}
@@ -686,7 +770,7 @@ export const ChatView: React.FC = () => {
             className={cn(
               'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               artifact.open
-                ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+                ? 'chatpp-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
@@ -702,7 +786,7 @@ export const ChatView: React.FC = () => {
             className={cn(
               'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               workPanelOpen
-                ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+                ? 'chatpp-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
@@ -799,16 +883,19 @@ export const ChatView: React.FC = () => {
           )}
         >
           {activeConv.messages.length === 0 ? (
-            <div className="mx-auto flex max-w-3xl flex-col items-center justify-center pt-8 pb-8">
-              <div className="relative mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-700 via-teal-600 to-emerald-600 text-white shadow-lg shadow-teal-900/15 ring-1 ring-white/25">
+            <div className="mx-auto flex max-w-3xl flex-col items-center justify-center pt-6 pb-8">
+              <div className="chatpp-brand-badge relative mb-5 flex h-14 w-14 items-center justify-center rounded-2xl ring-4 ring-white/20 dark:ring-white/5">
                 <Sparkles className="h-6 w-6" />
                 <span className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-amber-400 ring-2 ring-[var(--bg-app)]" />
               </div>
               <h1 className="text-2xl font-semibold tracking-tight text-[var(--text-primary)]">
                 今天想一起探索什么？
               </h1>
-              <div className="mt-2.5 inline-flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 py-1 text-xs text-[var(--text-secondary)] shadow-2xs">
-                <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400" />
+              <div className="mt-2.5 inline-flex flex-wrap items-center justify-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/90 backdrop-blur-sm px-3.5 py-1 text-xs text-[var(--text-secondary)] shadow-2xs">
+                <span
+                  className="h-1.5 w-1.5 rounded-full"
+                  style={{ backgroundColor: 'var(--accent)' }}
+                />
                 <span>
                   模型：<strong className="font-medium text-[var(--text-primary)]">{currentModelInfo?.name || currentModelId}</strong>
                 </span>
@@ -820,6 +907,19 @@ export const ChatView: React.FC = () => {
                     </span>
                   </>
                 )}
+                <span className="opacity-40">·</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettingsTab('beautify')
+                    setActiveTab('settings')
+                  }}
+                  className="inline-flex items-center gap-1 font-medium hover:underline"
+                  style={{ color: 'var(--accent)' }}
+                >
+                  <Palette className="h-3 w-3" />
+                  换肤/壁纸
+                </button>
               </div>
 
               {!hasReadyProvider && (
@@ -895,6 +995,32 @@ export const ChatView: React.FC = () => {
                   </div>
                 </div>
               )}
+
+              {/* Quick Starter Prompts */}
+              <div className="mt-6 flex flex-wrap items-center justify-center gap-2">
+                {[
+                  { label: '💡 拆解复杂问题', prompt: '请帮我结构化拆解一个复杂问题，先给出核心框架，再逐步展开。' },
+                  { label: '💻 代码架构评审', prompt: '请扮演资深架构师，帮我评审一段代码的可维护性、性能隐患和边界情况。' },
+                  { label: '🎭 沉浸剧情 / 角色扮演', prompt: '我们来开启一段沉浸式互动故事吧！请先用简洁有画面感的文字设定开场场景。' },
+                  { label: '📝 提炼文章核心', prompt: '接下来我会发给你一段资料，请帮我提炼出 5 条最关键的洞察与行动建议。' }
+                ].map((starter) => (
+                  <button
+                    key={starter.label}
+                    type="button"
+                    onClick={() => {
+                      if (!hasReadyProvider) {
+                        setSettingsTab('providers')
+                        setActiveTab('settings')
+                        return
+                      }
+                      void sendMessage(activeConv.id, starter.prompt)
+                    }}
+                    className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 backdrop-blur-xs px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-2xs transition-all hover:-translate-y-0.5 hover:border-teal-600/40 hover:text-[var(--text-primary)]"
+                  >
+                    {starter.label}
+                  </button>
+                ))}
+              </div>
             </div>
           ) : (
             <div className="mx-auto max-w-4xl space-y-6 pb-4">
