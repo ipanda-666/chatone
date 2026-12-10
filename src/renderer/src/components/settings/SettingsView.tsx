@@ -397,17 +397,17 @@ export function SettingsView() {
   const defaultProvider = providers.find((p) => p.id === settings.defaultProviderId)
 
   return (
-    <div className="flex h-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="flex h-full min-w-0 flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Header & Tabs */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 backdrop-blur-md px-6 py-3.5">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600/10 text-teal-700 dark:text-teal-400">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-3 backdrop-blur-md @lg:px-6 @lg:py-3.5">
+        <div className="flex shrink-0 items-center gap-2.5">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600/10 text-teal-700 dark:text-teal-400">
             <Settings className="h-4 w-4" />
           </div>
-          <h1 className="text-base font-semibold">应用设置</h1>
+          <h1 className="whitespace-nowrap text-base font-semibold">应用设置</h1>
         </div>
 
-        <nav className="flex flex-wrap items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-1">
+        <nav className="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-1">
           {[
             { id: 'providers' as const, label: '模型服务商', icon: Cpu },
             { id: 'search' as const, label: '联网搜索', icon: Globe },
@@ -426,13 +426,13 @@ export function SettingsView() {
                   setTab(item.id)
                 }}
                 className={cn(
-                  'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
+                  'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition',
                   active
                     ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                     : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 )}
               >
-                <Icon className="h-3.5 w-3.5" />
+                <Icon className="h-3.5 w-3.5 shrink-0" />
                 {item.label}
               </button>
             )
@@ -441,23 +441,23 @@ export function SettingsView() {
       </header>
 
       {/* Body */}
-      <div className="flex-1 overflow-hidden">
+      <div className="min-h-0 flex-1 overflow-hidden">
         {tab === 'providers' && (
-          <div className="flex h-full">
+          <div className="flex h-full flex-col overflow-hidden @2xl:flex-row">
             {/* Providers Sidebar */}
-            <aside className="flex w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
-              <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
-                <span className="text-xs font-semibold text-[var(--text-secondary)]">服务商列表</span>
+            <aside className="flex max-h-[230px] shrink-0 flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] @2xl:max-h-none @2xl:w-60 @2xl:border-r @2xl:border-b-0 @3xl:w-64">
+              <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+                <span className="whitespace-nowrap text-xs font-semibold text-[var(--text-secondary)]">服务商列表</span>
                 <button
                   type="button"
                   onClick={() => void handleAddCustomProvider()}
-                  className="chatpp-btn-primary inline-flex items-center gap-1 rounded-md px-2 py-1 text-[11px] font-medium"
+                  className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium"
                 >
-                  <Plus className="h-3 w-3" />
+                  <Plus className="h-3 w-3 shrink-0" />
                   自定义
                 </button>
               </div>
-              <div className="flex-1 space-y-1 overflow-y-auto p-2.5">
+              <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2.5">
                 {providers.map((p) => {
                   const active = currentProvider?.id === p.id
                   return (
@@ -494,65 +494,67 @@ export function SettingsView() {
               </div>
 
               {/* Global Default Model Picker */}
-              <div className="space-y-2 border-t border-zinc-200 p-3 dark:border-zinc-800">
+              <div className="shrink-0 space-y-2 border-t border-zinc-200 p-2.5 @2xl:p-3 dark:border-zinc-800">
                 <div className="text-[11px] font-semibold text-zinc-500">全局默认模型</div>
-                <select
-                  value={settings.defaultProviderId || ''}
-                  onChange={(e) => {
-                    const pid = e.target.value
-                    const p = providers.find((item) => item.id === pid)
-                    void updateSettings({
-                      defaultProviderId: pid,
-                      defaultModelId: p?.models[0]?.id ?? ''
-                    })
-                  }}
-                  className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
-                >
-                  {providers
-                    .filter((p) => p.enabled)
-                    .map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
+                <div className="grid grid-cols-2 gap-2 @2xl:grid-cols-1">
+                  <select
+                    value={settings.defaultProviderId || ''}
+                    onChange={(e) => {
+                      const pid = e.target.value
+                      const p = providers.find((item) => item.id === pid)
+                      void updateSettings({
+                        defaultProviderId: pid,
+                        defaultModelId: p?.models[0]?.id ?? ''
+                      })
+                    }}
+                    className="h-8 w-full min-w-0 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                  >
+                    {providers
+                      .filter((p) => p.enabled)
+                      .map((p) => (
+                        <option key={p.id} value={p.id}>
+                          {p.name}
+                        </option>
+                      ))}
+                  </select>
+                  <select
+                    value={settings.defaultModelId || ''}
+                    onChange={(e) => void updateSettings({ defaultModelId: e.target.value })}
+                    className="h-8 w-full min-w-0 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                  >
+                    {(defaultProvider?.models ?? []).map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name || m.id}
                       </option>
                     ))}
-                </select>
-                <select
-                  value={settings.defaultModelId || ''}
-                  onChange={(e) => void updateSettings({ defaultModelId: e.target.value })}
-                  className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
-                >
-                  {(defaultProvider?.models ?? []).map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.name || m.id}
-                    </option>
-                  ))}
-                </select>
+                  </select>
+                </div>
               </div>
             </aside>
 
             {/* Provider Editor */}
-            <div className="flex-1 overflow-y-auto p-6">
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 @lg:p-6">
               {currentProvider && (
                 <div className="mx-auto max-w-3xl space-y-6">
-                  <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                  <section className="rounded-2xl border border-zinc-200 bg-white p-4 @lg:p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4 dark:border-zinc-800">
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
                         <input
                           type="text"
                           value={currentProvider.name}
                           onChange={(e) => handleProviderChange({ name: e.target.value })}
                           onBlur={() => void flushProviderDraft()}
-                          className="rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold outline-none hover:border-[var(--border-subtle)] focus:border-teal-600"
+                          className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold outline-none hover:border-[var(--border-subtle)] focus:border-teal-600"
                         />
                         {currentProvider.isBuiltin && (
-                          <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
+                          <span className="shrink-0 whitespace-nowrap rounded bg-[var(--bg-muted)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)]">
                             内置
                           </span>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-3">
-                        <label className="inline-flex cursor-pointer items-center gap-2 text-xs font-medium">
+                      <div className="flex shrink-0 items-center gap-3">
+                        <label className="inline-flex cursor-pointer items-center gap-2 whitespace-nowrap text-xs font-medium">
                           <input
                             type="checkbox"
                             checked={currentProvider.enabled}
@@ -650,7 +652,7 @@ export function SettingsView() {
                         type="button"
                         disabled={testing}
                         onClick={() => void handleTestConnection()}
-                        className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                        className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
                       >
                         {testing ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -664,7 +666,7 @@ export function SettingsView() {
                         type="button"
                         disabled={fetchingModels}
                         onClick={() => void handleFetchModels()}
-                        className="chatpp-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
+                        className="chatpp-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium disabled:opacity-50"
                       >
                         {fetchingModels ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -750,7 +752,7 @@ export function SettingsView() {
                           type="button"
                           disabled={!newModelId.trim()}
                           onClick={() => void handleAddModel()}
-                          className="chatpp-btn-primary inline-flex h-7 items-center gap-1 rounded-lg px-3 text-xs font-medium disabled:opacity-40"
+                          className="chatpp-btn-primary inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 text-xs font-medium disabled:opacity-40"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           添加模型
@@ -814,8 +816,8 @@ export function SettingsView() {
         )}
 
         {tab === 'search' && (
-          <div className="h-full overflow-y-auto p-6">
-            <div className="mx-auto max-w-2xl rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+          <div className="h-full overflow-y-auto p-4 @lg:p-6">
+            <div className="mx-auto max-w-2xl rounded-2xl border border-zinc-200 bg-white p-4 @lg:p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
               <h2 className="text-sm font-semibold">联网搜索引擎配置</h2>
               <p className="mt-1 text-xs text-zinc-500">
                 在对话中开启联网检索时，使用以下搜索引擎获取实时网页摘要与正文引用。
@@ -931,9 +933,9 @@ export function SettingsView() {
         )}
 
         {tab === 'beautify' && (
-          <div className="h-full overflow-y-auto p-6">
+          <div className="h-full overflow-y-auto p-4 @lg:p-6">
             <div className="mx-auto max-w-3xl space-y-5">
-              <section className="chatpp-card rounded-2xl p-6 space-y-4">
+              <section className="chatpp-card rounded-2xl p-4 @lg:p-6 space-y-4">
                 <div>
                   <h2 className="text-sm font-semibold">消息内联前端美化渲染</h2>
                   <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
@@ -1029,12 +1031,12 @@ export function SettingsView() {
         )}
 
         {tab === 'general' && (
-          <div className="h-full overflow-y-auto p-6">
+          <div className="h-full overflow-y-auto p-4 @lg:p-6">
             <div className="mx-auto max-w-2xl space-y-5">
-              <section className="rounded-2xl border border-zinc-200 bg-white p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+              <section className="rounded-2xl border border-zinc-200 bg-white p-4 @lg:p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
                 <h2 className="text-sm font-semibold">外观与交互偏好</h2>
                 <div className="mt-4 space-y-4 text-xs">
-                  <div className="grid grid-cols-2 gap-4">
+                  <div className="grid grid-cols-1 gap-4 @sm:grid-cols-2">
                     <div>
                       <label className="mb-1.5 block font-medium text-zinc-500">界面主题</label>
                       <select
@@ -1151,7 +1153,7 @@ export function SettingsView() {
         )}
 
         {tab === 'backup' && (
-          <div className="h-full overflow-y-auto p-6">
+          <div className="h-full overflow-y-auto p-4 @lg:p-6">
             <div className="mx-auto max-w-3xl space-y-5">
               {backupMsg && (
                 <div className="rounded-xl border border-teal-500/30 bg-teal-600/10 px-4 py-2.5 text-xs text-teal-800 dark:text-teal-200">

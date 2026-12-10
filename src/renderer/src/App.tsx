@@ -107,6 +107,32 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [setQuickSwitcherOpen])
 
+  // Auto-collapse conversation sidebar when transitioning down to narrow non-fullscreen windows
+  useEffect(() => {
+    let wasNarrow = window.innerWidth < 1100
+    let autoCollapsed = false
+    if (wasNarrow) {
+      useAppStore.getState().setSidebarCollapsed(true)
+      autoCollapsed = true
+    }
+    const onResize = () => {
+      const isNarrow = window.innerWidth < 1100
+      if (isNarrow && !wasNarrow) {
+        const store = useAppStore.getState()
+        if (!store.sidebarCollapsed) {
+          store.setSidebarCollapsed(true)
+          autoCollapsed = true
+        }
+      } else if (!isNarrow && wasNarrow && autoCollapsed) {
+        useAppStore.getState().setSidebarCollapsed(false)
+        autoCollapsed = false
+      }
+      wasNarrow = isNarrow
+    }
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
   if (bootError) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center bg-[var(--bg-app)] p-6 text-center text-[var(--text-primary)]">
@@ -147,7 +173,7 @@ export default function App() {
             activeTab !== 'chat' && 'hidden'
           )}
         >
-          <div className="min-w-0 flex-1 overflow-hidden">
+          <div className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden">
             <ChatView />
           </div>
           <PresetDrawer />
@@ -157,30 +183,30 @@ export default function App() {
         </div>
 
         {visitedTabs.has('compare') && (
-          <div className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'compare' && 'hidden')}>
+          <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'compare' && 'hidden')}>
             <CompareView />
           </div>
         )}
         {visitedTabs.has('presets') && (
-          <div className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'presets' && 'hidden')}>
+          <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'presets' && 'hidden')}>
             <PresetsView />
           </div>
         )}
         {visitedTabs.has('knowledge') && (
           <div
-            className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'knowledge' && 'hidden')}
+            className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'knowledge' && 'hidden')}
           >
             <KnowledgeView />
           </div>
         )}
         {visitedTabs.has('mcp') && (
-          <div className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'mcp' && 'hidden')}>
+          <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'mcp' && 'hidden')}>
             <MCPView />
           </div>
         )}
         {visitedTabs.has('settings') && (
           <div
-            className={cn('min-w-0 flex-1 overflow-hidden', activeTab !== 'settings' && 'hidden')}
+            className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'settings' && 'hidden')}
           >
             <SettingsView />
           </div>

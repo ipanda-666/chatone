@@ -192,7 +192,7 @@ export const ArtifactDrawer: React.FC = () => {
   }
 
   return (
-    <aside className="max-xl:absolute max-xl:right-0 max-xl:top-0 max-xl:bottom-0 flex h-full w-[440px] max-w-[92vw] xl:max-w-[44vw] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl z-30">
+    <aside className="max-2xl:absolute max-2xl:right-0 max-2xl:top-0 max-2xl:bottom-0 flex h-full w-[420px] max-w-[calc(100vw-64px)] 2xl:max-w-[42vw] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl 2xl:shadow-none z-[42]">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="min-w-0 flex-1">

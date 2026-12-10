@@ -192,15 +192,15 @@ export function QuickSwitcher() {
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-[14vh] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/50 px-4 pt-[min(14vh,5rem)] pb-4 backdrop-blur-xs"
       onClick={() => setOpen(false)}
     >
       <div
-        className="w-full max-w-xl overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
+        className="flex max-h-full w-full max-w-xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
         onKeyDown={handleKeyDown}
       >
-        <div className="flex items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
+        <div className="flex shrink-0 items-center gap-2.5 border-b border-[var(--border-subtle)] px-4 py-3">
           <Search className="h-4 w-4 shrink-0 text-zinc-400" />
           <input
             ref={inputRef}
@@ -208,14 +208,14 @@ export function QuickSwitcher() {
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder="搜索对话、切换助手预设或跳转页面..."
-            className="flex-1 bg-transparent text-sm text-[var(--text-primary)] outline-none placeholder:text-zinc-400"
+            className="min-w-0 flex-1 bg-transparent text-sm text-[var(--text-primary)] outline-none placeholder:text-zinc-400"
           />
-          <kbd className="rounded border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
+          <kbd className="shrink-0 rounded border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-1.5 py-0.5 font-mono text-[10px] text-zinc-500">
             ESC
           </kbd>
         </div>
 
-        <div className="max-h-[55vh] overflow-y-auto p-2">
+        <div className="min-h-0 flex-1 max-h-[55vh] overflow-y-auto p-2">
           {items.length === 0 ? (
             <div className="py-10 text-center text-xs text-zinc-400">没有匹配的结果</div>
           ) : (

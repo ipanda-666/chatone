@@ -179,25 +179,25 @@ export function KnowledgeView() {
   }
 
   return (
-    <div className="flex h-full bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="flex h-full min-w-0 flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)] @2xl:flex-row">
       {/* Left KB List */}
-      <aside className="flex w-72 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3.5">
-          <div className="flex items-center gap-2">
-            <Database className="h-4 w-4 text-emerald-600 dark:text-emerald-400" />
-            <h1 className="text-sm font-semibold">本地知识库 (RAG)</h1>
+      <aside className="flex max-h-[220px] shrink-0 flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] @2xl:max-h-none @2xl:w-64 @2xl:border-r @2xl:border-b-0 @4xl:w-72">
+        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+          <div className="flex min-w-0 items-center gap-2">
+            <Database className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <h1 className="truncate text-sm font-semibold">本地知识库 (RAG)</h1>
           </div>
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex items-center gap-1 rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-emerald-500"
+            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-emerald-500"
           >
-            <Plus className="h-3.5 w-3.5" />
+            <Plus className="h-3.5 w-3.5 shrink-0" />
             新建
           </button>
         </div>
 
-        <div className="flex-1 space-y-1.5 overflow-y-auto p-3">
+        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-3">
           {knowledgeBases.length === 0 ? (
             <div className="rounded-xl border border-dashed border-zinc-200 p-6 text-center text-xs text-zinc-500 dark:border-zinc-800">
               暂无知识库，点击右上角「新建」开始导入文档。
@@ -246,7 +246,7 @@ export function KnowledgeView() {
       </aside>
 
       {/* Right KB Workspace */}
-      <main className="flex-1 overflow-y-auto p-6">
+      <main className="min-h-0 flex-1 overflow-y-auto p-4 @lg:p-6">
         {!selectedKb ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
             <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
@@ -271,11 +271,11 @@ export function KnowledgeView() {
             {/* KB Header Card */}
             <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
               <div className="flex flex-wrap items-start justify-between gap-4">
-                <div>
-                  <div className="flex items-center gap-2.5">
-                    <h2 className="text-lg font-semibold">{selectedKb.name}</h2>
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h2 className="truncate text-lg font-semibold">{selectedKb.name}</h2>
                     {selectedKb.embeddingModelId && (
-                      <span className="rounded-full bg-teal-600/10 px-2.5 py-0.5 text-[11px] font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-300">
+                      <span className="max-w-full truncate rounded-full bg-teal-600/10 px-2.5 py-0.5 text-[11px] font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-300">
                         Embedding: {selectedKb.embeddingModelId}
                       </span>
                     )}
@@ -290,9 +290,9 @@ export function KnowledgeView() {
                 <button
                   type="button"
                   onClick={() => void deleteKnowledgeBase(selectedKb.id)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-400 dark:hover:bg-rose-950/40"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-rose-200 px-3 py-1.5 text-xs font-medium text-rose-600 transition hover:bg-rose-50 dark:border-rose-900/60 dark:text-rose-400 dark:hover:bg-rose-950/40"
                 >
-                  <Trash2 className="h-3.5 w-3.5" />
+                  <Trash2 className="h-3.5 w-3.5 shrink-0" />
                   删除知识库
                 </button>
               </div>
@@ -303,7 +303,7 @@ export function KnowledgeView() {
                   type="button"
                   disabled={ingesting}
                   onClick={() => void handleAddFile()}
-                  className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
                 >
                   {ingesting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -317,9 +317,9 @@ export function KnowledgeView() {
                   type="button"
                   disabled={ingesting}
                   onClick={() => setUrlModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                 >
-                  <Globe className="h-3.5 w-3.5" />
+                  <Globe className="h-3.5 w-3.5 shrink-0" />
                   添加网页 URL
                 </button>
 
@@ -327,9 +327,9 @@ export function KnowledgeView() {
                   type="button"
                   disabled={ingesting}
                   onClick={() => setNoteModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
+                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl border border-zinc-200 bg-white px-3.5 py-2 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200 dark:hover:bg-zinc-700"
                 >
-                  <StickyNote className="h-3.5 w-3.5" />
+                  <StickyNote className="h-3.5 w-3.5 shrink-0" />
                   添加文本笔记
                 </button>
               </div>
@@ -399,7 +399,7 @@ export function KnowledgeView() {
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                <div className="relative min-w-[240px] flex-1">
+                <div className="relative min-w-0 flex-1 basis-52">
                   <Search className="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-zinc-400" />
                   <input
                     type="text"
@@ -415,7 +415,7 @@ export function KnowledgeView() {
                 <select
                   value={recallTopK}
                   onChange={(e) => setRecallTopK(Number(e.target.value))}
-                  className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-xs outline-none"
+                  className="h-9 shrink-0 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-xs outline-none"
                 >
                   <option value={3}>Top 3</option>
                   <option value={5}>Top 5</option>
@@ -426,7 +426,7 @@ export function KnowledgeView() {
                   type="button"
                   disabled={recallLoading || !recallQuery.trim() || selectedKb.chunks.length === 0}
                   onClick={() => void handleRecallTest()}
-                  className="chatpp-btn-primary inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-medium disabled:opacity-40"
+                  className="chatpp-btn-primary inline-flex h-9 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-4 text-xs font-medium disabled:opacity-40"
                 >
                   {recallLoading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                   测试召回
@@ -486,10 +486,10 @@ export function KnowledgeView() {
           onClick={() => setCreateOpen(false)}
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+            <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">新建知识库</h3>
               <button
                 type="button"
@@ -499,7 +499,7 @@ export function KnowledgeView() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3.5 p-5 text-xs">
+            <div className="flex-1 space-y-3.5 overflow-y-auto p-5 text-xs">
               <div>
                 <label className="mb-1 block font-medium text-zinc-500">名称 *</label>
                 <input
@@ -520,7 +520,7 @@ export function KnowledgeView() {
                   className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-sm outline-none focus:border-emerald-500 dark:border-zinc-700 dark:bg-zinc-800"
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-medium text-zinc-500">分块大小 (Chunk Size)</label>
                   <input
@@ -544,7 +544,7 @@ export function KnowledgeView() {
                   />
                 </div>
               </div>
-              <div className="grid grid-cols-2 gap-3">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block font-medium text-zinc-500">
                     Embedding 服务商 (可选)
@@ -665,10 +665,10 @@ export function KnowledgeView() {
           onClick={() => setNoteModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
+            <div className="flex shrink-0 items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
               <h3 className="text-sm font-semibold">添加文本笔记</h3>
               <button
                 type="button"
@@ -678,7 +678,7 @@ export function KnowledgeView() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3 p-5">
+            <div className="flex-1 space-y-3 overflow-y-auto p-5">
               <div>
                 <label className="mb-1 block text-xs font-medium text-zinc-500">笔记标题</label>
                 <input

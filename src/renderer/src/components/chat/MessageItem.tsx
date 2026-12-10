@@ -289,7 +289,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
             {/* User Bubble or Inline Editor */}
             {editing ? (
-              <div className="w-full min-w-[300px] sm:min-w-[440px] rounded-2xl border border-teal-600/60 bg-[var(--bg-surface)] p-3 shadow-sm space-y-2">
+              <div className="w-[min(440px,100%)] min-w-0 rounded-2xl border border-teal-600/60 bg-[var(--bg-surface)] p-3 shadow-sm space-y-2">
                 <textarea
                   autoFocus
                   rows={4}
@@ -346,7 +346,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
         {/* User Hover Actions */}
         {!editing && (
-          <div className="mr-9 flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          <div className="mr-9 flex flex-wrap items-center justify-end gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
             <span className="mr-1 text-[11px] text-zinc-400">{formatTime(message.createdAt)}</span>
             <button
               type="button"
@@ -447,18 +447,18 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
       <div className="min-w-0 flex-1 space-y-2.5">
         {/* Assistant Header Meta */}
-        <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-          <span className="font-semibold text-[var(--text-primary)]">
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]">
+          <span className="min-w-0 truncate font-semibold text-[var(--text-primary)]">
             {modelLabel || 'Assistant'}
           </span>
           {providerName && (
-            <span className="rounded-full bg-[var(--bg-muted)] px-2 py-0.5 text-[10px] font-medium">
+            <span className="shrink-0 whitespace-nowrap rounded-full bg-[var(--bg-muted)] px-2 py-0.5 text-[10px] font-medium">
               {providerName}
             </span>
           )}
-          <span className="text-[11px] text-[var(--text-muted)]">{formatTime(message.createdAt)}</span>
+          <span className="shrink-0 whitespace-nowrap text-[11px] text-[var(--text-muted)]">{formatTime(message.createdAt)}</span>
           {isStreaming && (
-            <span className="inline-flex items-center gap-1 text-[11px] text-teal-600 dark:text-teal-400">
+            <span className="inline-flex shrink-0 whitespace-nowrap items-center gap-1 text-[11px] text-teal-600 dark:text-teal-400">
               <Loader2 className="h-3 w-3 animate-spin" />
               <span>生成中...</span>
             </span>
@@ -609,17 +609,17 @@ export const MessageItem: React.FC<MessageItemProps> = ({
         {/* Bottom Footer: Variant Switcher + Hover Actions */}
         {!isStreaming && (
           <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-            <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+            <div className="flex flex-wrap items-center gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               <button
                 type="button"
                 onClick={() => void handleCopy()}
                 title="复制回复"
-                className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+                className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
               >
                 {copied ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                 ) : (
-                  <Copy className="h-3.5 w-3.5" />
+                  <Copy className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span className="text-[11px]">{copied ? '已复制' : '复制'}</span>
               </button>
@@ -628,9 +628,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 type="button"
                 onClick={() => setQuotedText(message.content)}
                 title="引用到输入框"
-                className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+                className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
               >
-                <Quote className="h-3.5 w-3.5" />
+                <Quote className="h-3.5 w-3.5 shrink-0" />
                 <span className="text-[11px]">引用</span>
               </button>
 
@@ -638,9 +638,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 type="button"
                 onClick={() => void handleRegenerate()}
                 title="重新生成"
-                className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+                className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
               >
-                <RefreshCw className="h-3.5 w-3.5" />
+                <RefreshCw className="h-3.5 w-3.5 shrink-0" />
                 <span className="text-[11px]">重试</span>
               </button>
 
@@ -650,9 +650,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   type="button"
                   onClick={() => setModelPickerOpen((v) => !v)}
                   title="切换模型重新生成"
-                  className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
+                  className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
                 >
-                  <Sparkles className="h-3.5 w-3.5" />
+                  <Sparkles className="h-3.5 w-3.5 shrink-0" />
                   <span className="text-[11px]">换模型重试</span>
                 </button>
 
@@ -694,7 +694,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 type="button"
                 onClick={() => void deleteMessage(conversationId, message.id)}
                 title="删除消息"
-                className="rounded-md p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/15 dark:hover:text-red-400"
+                className="shrink-0 rounded-md p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/15 dark:hover:text-red-400"
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
@@ -703,12 +703,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 type="button"
                 onClick={() => void handleSaveToMemory()}
                 title="存入全局共享记忆"
-                className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-teal-700 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-teal-300"
+                className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-teal-700 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-teal-300"
               >
                 {savedMemory ? (
-                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
                 ) : (
-                  <BookmarkPlus className="h-3.5 w-3.5" />
+                  <BookmarkPlus className="h-3.5 w-3.5 shrink-0" />
                 )}
                 <span className="text-[11px]">{savedMemory ? '已存记忆' : '存记忆'}</span>
               </button>
@@ -722,9 +722,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   )
                 }
                 title="从此处分叉隔离支线 / 子 Agent"
-                className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-teal-700 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-teal-300"
+                className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-teal-700 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-teal-300"
               >
-                <GitBranch className="h-3.5 w-3.5" />
+                <GitBranch className="h-3.5 w-3.5 shrink-0" />
                 <span className="text-[11px]">分叉子Agent</span>
               </button>
 
@@ -740,9 +740,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                     })
                   }
                   title="将此条回答直接回传给主对话"
-                  className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-teal-700 hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-teal-500/15"
+                  className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-xs text-teal-700 hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-teal-500/15"
                 >
-                  <CornerUpLeft className="h-3.5 w-3.5" />
+                  <CornerUpLeft className="h-3.5 w-3.5 shrink-0" />
                   <span className="text-[11px]">回传主对话</span>
                 </button>
               )}
@@ -753,13 +753,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   onClick={() => setShowRawView((v) => !v)}
                   title={showRawView ? '切换为正则美化视图' : '查看模型原始输出文本'}
                   className={cn(
-                    'flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-colors',
+                    'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-colors',
                     showRawView
                       ? 'bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300'
                       : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
                   )}
                 >
-                  {showRawView ? <Eye className="h-3 w-3" /> : <Code2 className="h-3 w-3" />}
+                  {showRawView ? <Eye className="h-3 w-3 shrink-0" /> : <Code2 className="h-3 w-3 shrink-0" />}
                   <span>{showRawView ? '美化视图' : '原文'}</span>
                 </button>
               )}

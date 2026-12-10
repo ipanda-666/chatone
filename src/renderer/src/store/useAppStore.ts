@@ -134,6 +134,7 @@ export interface AppStore {
   bootstrap: () => Promise<void>
   setActiveTab: (tab: NavTab) => void
   toggleSidebar: () => void
+  setSidebarCollapsed: (collapsed: boolean) => void
   setWorkPanelOpen: (open: boolean) => void
   setPresetDrawerOpen: (open: boolean) => void
   setMemoryDrawerOpen: (open: boolean) => void
@@ -474,23 +475,52 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
   setActiveTab: (activeTab) => set({ activeTab }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
-  setWorkPanelOpen: (workPanelOpen) => set({ workPanelOpen }),
+  setSidebarCollapsed: (sidebarCollapsed) => set({ sidebarCollapsed }),
+  setWorkPanelOpen: (workPanelOpen) =>
+    set((s) => ({
+      workPanelOpen,
+      ...(workPanelOpen
+        ? {
+            presetDrawerOpen: false,
+            memoryDrawerOpen: false,
+            artifact: { ...s.artifact, open: false }
+          }
+        : {})
+    })),
   setPresetDrawerOpen: (presetDrawerOpen) =>
     set((s) => ({
       presetDrawerOpen,
-      memoryDrawerOpen: presetDrawerOpen ? false : s.memoryDrawerOpen
+      ...(presetDrawerOpen
+        ? {
+            memoryDrawerOpen: false,
+            workPanelOpen: false,
+            artifact: { ...s.artifact, open: false }
+          }
+        : {})
     })),
   setMemoryDrawerOpen: (memoryDrawerOpen) =>
     set((s) => ({
       memoryDrawerOpen,
-      presetDrawerOpen: memoryDrawerOpen ? false : s.presetDrawerOpen
+      ...(memoryDrawerOpen
+        ? {
+            presetDrawerOpen: false,
+            workPanelOpen: false,
+            artifact: { ...s.artifact, open: false }
+          }
+        : {})
     })),
   openSubagentModal: (parentConversationId, forkedFromMessageId) =>
     set({ subagentModal: { open: true, parentConversationId, forkedFromMessageId } }),
   closeSubagentModal: () =>
     set({ subagentModal: { open: false, parentConversationId: null, forkedFromMessageId: undefined } }),
   setQuickSwitcherOpen: (quickSwitcherOpen) => set({ quickSwitcherOpen }),
-  openArtifact: (title, language, code) => set({ artifact: { open: true, title, language, code } }),
+  openArtifact: (title, language, code) =>
+    set({
+      artifact: { open: true, title, language, code },
+      presetDrawerOpen: false,
+      memoryDrawerOpen: false,
+      workPanelOpen: false
+    }),
   closeArtifact: () => set((s) => ({ artifact: { ...s.artifact, open: false } })),
   setQuotedText: (quotedText) => set({ quotedText }),
 

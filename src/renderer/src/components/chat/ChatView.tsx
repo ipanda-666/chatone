@@ -251,7 +251,7 @@ export const ChatView: React.FC = () => {
 
   if (!activeConv) {
     return (
-      <div className="chatpp-hero-glow flex flex-1 flex-col items-center justify-center bg-[var(--bg-app)] p-8 text-center">
+      <div className="chatpp-hero-glow flex h-full flex-1 flex-col items-center justify-center bg-[var(--bg-app)] p-8 text-center">
         <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-700 to-emerald-600 text-white shadow-lg shadow-teal-900/15 ring-1 ring-white/20">
           <Bot className="h-7 w-7" />
         </div>
@@ -276,24 +276,24 @@ export const ChatView: React.FC = () => {
   return (
     <div className="flex flex-1 flex-col min-w-0 h-full bg-[var(--bg-app)]">
       {/* Top Header */}
-      <header className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-4 py-2.5 bg-[var(--bg-app)]/80 backdrop-blur-md z-10">
-        <div className="flex items-center gap-2 min-w-0">
+      <header className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 @md:px-4 py-2.5 bg-[var(--bg-app)]/80 backdrop-blur-md z-10">
+        <div className="flex items-center gap-1.5 @md:gap-2 min-w-0 flex-1">
           {/* Searchable Provider/Model Selector */}
-          <div className="relative" ref={modelRef}>
+          <div className="relative min-w-0 shrink" ref={modelRef}>
             <button
               type="button"
               onClick={() => {
                 setModelDropdownOpen((v) => !v)
                 setModelSearch('')
               }}
-              className="flex items-center gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-teal-600/40 dark:hover:border-teal-400/40 px-3.5 py-1.5 text-xs shadow-2xs transition-colors max-w-[280px]"
+              className="flex w-full items-center gap-1.5 @sm:gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-teal-600/40 dark:hover:border-teal-400/40 px-2.5 @sm:px-3.5 py-1.5 text-xs shadow-2xs transition-colors max-w-[240px] @lg:max-w-[280px] whitespace-nowrap"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 flex-shrink-0" />
               <span className="truncate font-semibold text-[var(--text-primary)]">
                 {currentModelInfo?.name || currentModelId}
               </span>
               {currentProvider && (
-                <span className="hidden sm:inline-block truncate rounded-full bg-[var(--bg-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                <span className="hidden @xl:inline-block truncate max-w-[88px] rounded-full bg-[var(--bg-muted)] px-2 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                   {currentProvider.name}
                 </span>
               )}
@@ -301,7 +301,7 @@ export const ChatView: React.FC = () => {
             </button>
 
             {modelDropdownOpen && (
-              <div className="absolute left-0 top-10 z-50 w-80 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden">
+              <div className="absolute left-0 top-10 z-30 w-[min(20rem,calc(100vw-5rem))] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden">
                 <div className="border-b border-[var(--border-subtle)] p-2">
                   <div className="relative">
                     <Search className="h-3.5 w-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -393,7 +393,7 @@ export const ChatView: React.FC = () => {
             onClick={() => setPresetDrawerOpen(!presetDrawerOpen)}
             title="打开/关闭预设与提示词工作台"
             className={cn(
-              'flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs transition-colors max-w-[240px]',
+              'flex min-w-0 shrink items-center gap-1.5 rounded-full border px-2.5 @sm:px-3 py-1.5 text-xs transition-colors max-w-[180px] @lg:max-w-[240px] whitespace-nowrap',
               presetDrawerOpen ||
                 activeConv.settings.systemPrompt ||
                 activeEntryCount > 0 ||
@@ -408,10 +408,10 @@ export const ChatView: React.FC = () => {
                 ? `${activePreset.icon} ${activePreset.name}`
                 : activeConv.settings.systemPrompt || activeEntryCount > 0
                   ? '已设提示词'
-                  : '预设 / 提示词'}
+                  : '预设'}
             </span>
             {(activeEntryCount > 0 || activeTriggerCount > 0) && (
-              <span className="hidden sm:inline rounded-full bg-teal-700/15 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800 dark:bg-teal-400/20 dark:text-teal-200">
+              <span className="hidden @md:inline shrink-0 rounded-full bg-teal-700/15 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800 dark:bg-teal-400/20 dark:text-teal-200">
                 {activeEntryCount + activeTriggerCount}
               </span>
             )}
@@ -419,9 +419,9 @@ export const ChatView: React.FC = () => {
         </div>
 
         {/* Right Controls */}
-        <div className="flex items-center gap-1.5">
+        <div className="flex shrink-0 items-center gap-1">
           {exportStatus && (
-            <span className="rounded-md bg-emerald-50 dark:bg-emerald-500/15 px-2 py-1 text-[11px] text-emerald-600 dark:text-emerald-300">
+            <span className="hidden @md:inline whitespace-nowrap rounded-md bg-emerald-50 dark:bg-emerald-500/15 px-2 py-1 text-[11px] text-emerald-600 dark:text-emerald-300">
               {exportStatus}
             </span>
           )}
@@ -433,18 +433,18 @@ export const ChatView: React.FC = () => {
               onClick={() => setParamsOpen((v) => !v)}
               title="模型参数设置"
               className={cn(
-                'flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs transition-colors',
+                'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 @lg:px-2.5 py-1.5 text-xs transition-colors',
                 paramsOpen
                   ? 'bg-zinc-200/80 dark:bg-white/10 text-zinc-900 dark:text-zinc-100'
                   : 'text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06]'
               )}
             >
-              <SlidersHorizontal className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">参数</span>
+              <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @2xl:inline">参数</span>
             </button>
 
             {paramsOpen && (
-              <div className="absolute right-0 top-10 z-50 w-72 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-4 space-y-3.5 text-xs">
+              <div className="absolute right-0 top-10 z-30 w-[min(18rem,calc(100vw-5rem))] max-h-[min(26rem,75vh)] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-4 space-y-3.5 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[var(--text-primary)]">
                     对话推理参数
@@ -572,14 +572,14 @@ export const ChatView: React.FC = () => {
               type="button"
               onClick={() => setExportOpen((v) => !v)}
               title="导出当前对话"
-              className="flex items-center gap-1 rounded-lg px-2.5 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06] transition-colors"
+              className="flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 @lg:px-2.5 py-1.5 text-xs text-zinc-600 hover:bg-zinc-100 dark:text-zinc-300 dark:hover:bg-white/[0.06] transition-colors"
             >
-              <Download className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">导出</span>
+              <Download className="h-3.5 w-3.5 shrink-0" />
+              <span className="hidden @2xl:inline">导出</span>
             </button>
 
             {exportOpen && (
-              <div className="absolute right-0 top-10 z-50 w-36 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl py-1 text-xs">
+              <div className="absolute right-0 top-10 z-30 w-36 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl py-1 text-xs">
                 {(
                   [
                     ['markdown', 'Markdown (.md)'],
@@ -606,10 +606,10 @@ export const ChatView: React.FC = () => {
             type="button"
             onClick={() => openSubagentModal(parentConv ? parentConv.id : activeConv.id)}
             title="开启隔离支线 / 子 Agent（不污染主窗口上下文）"
-            className="flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-teal-600/35 hover:text-teal-800 dark:hover:text-teal-200 transition-colors"
+            className="flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 @lg:px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-teal-600/35 hover:text-teal-800 dark:hover:text-teal-200 transition-colors"
           >
-            <GitBranch className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-            <span className="hidden md:inline">子 Agent</span>
+            <GitBranch className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+            <span className="hidden @lg:inline">子 Agent</span>
           </button>
 
           {/* Global Shared Memory Toggle */}
@@ -618,14 +618,14 @@ export const ChatView: React.FC = () => {
             onClick={() => setMemoryDrawerOpen(!memoryDrawerOpen)}
             title="打开/关闭全局跨对话共享记忆库"
             className={cn(
-              'flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors',
+              'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               memoryDrawerOpen
                 ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
-            <BrainCircuit className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-            <span className="hidden lg:inline">记忆</span>
+            <BrainCircuit className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+            <span className="hidden @xl:inline">记忆</span>
             {enabledMemoryCount > 0 && (
               <span className="rounded-full bg-teal-600/12 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800 dark:bg-teal-400/20 dark:text-teal-200">
                 {enabledMemoryCount}
@@ -639,14 +639,14 @@ export const ChatView: React.FC = () => {
             onClick={handleToggleArtifact}
             title="打开/关闭实时预览抽屉 (Artifacts)"
             className={cn(
-              'flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors',
+              'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               artifact.open
                 ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
-            <Code2 className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">预览</span>
+            <Code2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @2xl:inline">预览</span>
           </button>
 
           {/* Work Panel Toggle */}
@@ -655,14 +655,14 @@ export const ChatView: React.FC = () => {
             onClick={() => setWorkPanelOpen(!workPanelOpen)}
             title="打开/关闭工作区面板"
             className={cn(
-              'flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors',
+              'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               workPanelOpen
                 ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
-            <FolderOpen className="h-3.5 w-3.5" />
-            <span className="hidden lg:inline">工作区</span>
+            <FolderOpen className="h-3.5 w-3.5 shrink-0" />
+            <span className="hidden @2xl:inline">工作区</span>
           </button>
         </div>
       </header>
@@ -670,12 +670,12 @@ export const ChatView: React.FC = () => {
       {/* Sub-Agent Context Banner (when inside a sub-agent or parent with active branches) */}
       {parentConv && (
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-600/20 bg-teal-600/[0.06] px-4 py-2 text-xs dark:border-teal-400/20 dark:bg-teal-400/[0.08]">
-          <div className="flex items-center gap-2 min-w-0">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <GitBranch className="h-3.5 w-3.5 shrink-0 text-teal-700 dark:text-teal-300" />
             <span className="truncate font-medium text-teal-900 dark:text-teal-100">
               隔离支线「{activeConv.title}」
             </span>
-            <span className="hidden sm:inline truncate text-[11px] text-teal-700/80 dark:text-teal-300/80">
+            <span className="hidden @md:inline truncate text-[11px] text-teal-700/80 dark:text-teal-300/80">
               · 隶属主对话《{parentConv.title}》
               {activeConv.subagentGoal ? ` · 目标：${activeConv.subagentGoal}` : ''}
             </span>
@@ -684,10 +684,10 @@ export const ChatView: React.FC = () => {
             <button
               type="button"
               onClick={() => selectConversation(parentConv.id)}
-              className="inline-flex items-center gap-1 rounded-lg border border-teal-600/25 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-600/10 dark:border-teal-400/30 dark:text-teal-200"
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-teal-600/25 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-600/10 dark:border-teal-400/30 dark:text-teal-200"
             >
-              <ArrowLeft className="h-3 w-3" />
-              返回主对话
+              <ArrowLeft className="h-3 w-3 shrink-0" />
+              <span>返回主对话</span>
             </button>
             <button
               type="button"
@@ -704,13 +704,13 @@ export const ChatView: React.FC = () => {
                   })
                   .finally(() => setHandoffBusy(false))
               }}
-              className="chatpp-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-45"
+              className="chatpp-btn-primary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-45"
               title="总结本支线结果并回传到主对话，同时沉淀为全局共享记忆"
             >
               {handoffBusy ? (
-                <Loader2 className="h-3 w-3 animate-spin" />
+                <Loader2 className="h-3 w-3 shrink-0 animate-spin" />
               ) : (
-                <CornerUpLeft className="h-3 w-3" />
+                <CornerUpLeft className="h-3 w-3 shrink-0" />
               )}
               <span>{handoffBusy ? '总结回传中...' : '总结回传主对话'}</span>
             </button>
@@ -795,7 +795,7 @@ export const ChatView: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setActiveTab('settings')}
-                    className="flex-shrink-0 rounded-xl bg-amber-600 hover:bg-amber-700 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition-colors"
+                    className="flex-shrink-0 whitespace-nowrap rounded-xl bg-amber-600 hover:bg-amber-700 px-3.5 py-2 text-xs font-medium text-white shadow-xs transition-colors"
                   >
                     立即配置
                   </button>
@@ -815,7 +815,7 @@ export const ChatView: React.FC = () => {
                       打开预设工作台 →
                     </button>
                   </div>
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+                  <div className="grid grid-cols-1 @sm:grid-cols-2 @xl:grid-cols-3 gap-3">
                     {quickPresets.map((preset) => {
                       const isSelected = activeConv.settings.presetId === preset.id
                       return (

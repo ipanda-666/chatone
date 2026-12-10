@@ -173,12 +173,12 @@ export const PresetDrawer: React.FC = () => {
   return (
     <aside
       className={cn(
-        'flex h-full w-[380px] max-w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]',
-        'max-lg:absolute max-lg:top-0 max-lg:right-0 max-lg:bottom-0 max-lg:z-30 max-lg:shadow-2xl'
+        'flex h-full w-[360px] 2xl:w-[380px] max-w-[calc(100vw-64px)] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]',
+        'max-2xl:absolute max-2xl:top-0 max-2xl:right-0 max-2xl:bottom-0 max-2xl:z-[42] max-2xl:shadow-2xl'
       )}
     >
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex items-center gap-2 min-w-0">
           <Sparkles className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
           <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
@@ -189,7 +189,7 @@ export const PresetDrawer: React.FC = () => {
           <button
             type="button"
             onClick={() => setActiveTab('presets')}
-            className="rounded-lg px-2 py-1 text-[11px] font-medium text-teal-700 hover:bg-teal-600/10 dark:text-teal-400 dark:hover:bg-teal-400/15"
+            className="whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium text-teal-700 hover:bg-teal-600/10 dark:text-teal-400 dark:hover:bg-teal-400/15"
             title="跳转到完整的预设中心页面"
           >
             预设中心
@@ -211,7 +211,7 @@ export const PresetDrawer: React.FC = () => {
           type="button"
           onClick={() => setDrawerTab('current')}
           className={cn(
-            'flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors',
+            'flex-1 whitespace-nowrap rounded-lg py-1.5 text-xs font-medium transition-colors',
             drawerTab === 'current'
               ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
@@ -223,7 +223,7 @@ export const PresetDrawer: React.FC = () => {
           type="button"
           onClick={() => setDrawerTab('beautify')}
           className={cn(
-            'flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors',
+            'flex-1 whitespace-nowrap rounded-lg py-1.5 text-xs font-medium transition-colors',
             drawerTab === 'beautify'
               ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
@@ -235,7 +235,7 @@ export const PresetDrawer: React.FC = () => {
           type="button"
           onClick={() => setDrawerTab('library')}
           className={cn(
-            'flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors',
+            'flex-1 whitespace-nowrap rounded-lg py-1.5 text-xs font-medium transition-colors',
             drawerTab === 'library'
               ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
@@ -269,7 +269,7 @@ export const PresetDrawer: React.FC = () => {
                   <button
                     type="button"
                     onClick={() => setDrawerTab('library')}
-                    className="rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
+                    className="whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300"
                   >
                     切换
                   </button>
@@ -279,7 +279,7 @@ export const PresetDrawer: React.FC = () => {
                       setSaveName(activePreset ? `${activePreset.name} 改` : '')
                       setSaveFormOpen((v) => !v)
                     }}
-                    className="chatpp-btn-primary inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] font-medium"
+                    className="chatpp-btn-primary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium"
                     title="把当前提示词、条目与参数存为新预设"
                   >
                     <BookmarkPlus className="h-3 w-3" />
@@ -575,7 +575,7 @@ export const PresetDrawer: React.FC = () => {
                       </p>
                     )}
 
-                    <div className="mt-2.5 flex items-center justify-end gap-1.5">
+                    <div className="mt-2.5 flex flex-wrap items-center justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={async () => {
@@ -583,7 +583,7 @@ export const PresetDrawer: React.FC = () => {
                           showNotice(`已套用提示词：${preset.name}`)
                           setDrawerTab('current')
                         }}
-                        className="rounded-lg border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                        className="whitespace-nowrap rounded-lg border border-zinc-200 px-2 py-1 text-[11px] font-medium text-zinc-600 hover:bg-zinc-100 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-800"
                       >
                         仅套用提示词
                       </button>
@@ -594,7 +594,7 @@ export const PresetDrawer: React.FC = () => {
                           showNotice(`已切换至：${preset.name}`)
                           setDrawerTab('current')
                         }}
-                        className="chatpp-btn-primary rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                        className="chatpp-btn-primary whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium"
                       >
                         套用到当前
                       </button>

@@ -111,25 +111,25 @@ export const SubagentModal: React.FC = () => {
       <form
         onSubmit={(e) => void handleSubmit(e)}
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
       >
-        <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
-          <div className="flex items-center gap-2">
-            <GitBranch className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+        <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            <GitBranch className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+            <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
               创建隔离支线 / 子 Agent
             </h3>
           </div>
           <button
             type="button"
             onClick={closeSubagentModal}
-            className="rounded-lg p-1 text-zinc-400 hover:bg-[var(--bg-muted)]"
+            className="shrink-0 rounded-lg p-1 text-zinc-400 hover:bg-[var(--bg-muted)]"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        <div className="space-y-4 p-5 text-xs">
+        <div className="flex-1 space-y-3.5 overflow-y-auto p-4 sm:p-5 text-xs">
           <div className="rounded-xl bg-[var(--bg-muted)]/60 px-3 py-2 text-[11px] text-[var(--text-secondary)]">
             隶属主对话：<strong className="text-[var(--text-primary)]">{parent.title}</strong>
             {subagentModal.forkedFromMessageId ? '（从指定消息节点分叉）' : ''}
@@ -235,7 +235,7 @@ export const SubagentModal: React.FC = () => {
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
+        <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
           <button
             type="button"
             onClick={closeSubagentModal}

@@ -132,31 +132,31 @@ export function CompareView() {
 
   const gridColsClass =
     (currentSession?.targets.length ?? effectiveSelectedKeys.length) === 2
-      ? 'grid-cols-1 lg:grid-cols-2'
+      ? 'grid-cols-1 @2xl:grid-cols-2'
       : (currentSession?.targets.length ?? effectiveSelectedKeys.length) === 3
-        ? 'grid-cols-1 lg:grid-cols-3'
-        : 'grid-cols-1 md:grid-cols-2 xl:grid-cols-4'
+        ? 'grid-cols-1 @3xl:grid-cols-3'
+        : 'grid-cols-1 @lg:grid-cols-2 @4xl:grid-cols-4'
 
   return (
-    <div className="flex h-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="flex h-full min-w-0 flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Header & Model Slots */}
-      <header className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 backdrop-blur-md px-5 py-3.5">
+      <header className="shrink-0 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-3 backdrop-blur-md @lg:px-5 @lg:py-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-teal-600/10 text-teal-700 dark:text-teal-400">
+          <div className="flex min-w-0 items-center gap-2.5">
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600/10 text-teal-700 dark:text-teal-400">
               <Columns3 className="h-4 w-4" />
             </div>
-            <div>
-              <h1 className="text-sm font-semibold">多模型 Arena 并行对比</h1>
-              <p className="text-xs text-[var(--text-secondary)]">
+            <div className="min-w-0">
+              <h1 className="truncate text-sm font-semibold">多模型 Arena 并行对比</h1>
+              <p className="truncate text-xs text-[var(--text-secondary)]">
                 选择 2~4 个模型同时作答，横向对比推理与输出质量
               </p>
             </div>
           </div>
 
           {compareSessions.length > 1 && (
-            <div className="flex items-center gap-1.5 overflow-x-auto">
-              <span className="text-xs text-zinc-500">历史对比:</span>
+            <div className="flex max-w-full items-center gap-1.5 overflow-x-auto">
+              <span className="shrink-0 whitespace-nowrap text-xs text-zinc-500">历史对比:</span>
               {compareSessions.slice(0, 6).map((sess) => {
                 const active = currentSession?.id === sess.id
                 return (
@@ -165,7 +165,7 @@ export function CompareView() {
                     type="button"
                     onClick={() => setActiveSessionId(sess.id)}
                     className={cn(
-                      'max-w-36 truncate rounded-md border px-2 py-1 text-xs transition',
+                      'max-w-36 shrink-0 truncate rounded-md border px-2 py-1 text-xs transition',
                       active
                         ? 'border-teal-600/60 bg-teal-600/10 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
                         : 'border-[var(--border-subtle)] bg-[var(--bg-muted)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)]'
@@ -185,14 +185,14 @@ export function CompareView() {
           {effectiveSelectedKeys.map((key, idx) => (
             <div
               key={`${idx}-${key}`}
-              className="flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-800/80"
+              className="flex min-w-0 max-w-full items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 py-1.5 dark:border-zinc-700 dark:bg-zinc-800/80"
             >
-              <span className="text-[11px] font-medium text-zinc-400">#{idx + 1}</span>
+              <span className="shrink-0 text-[11px] font-medium text-zinc-400">#{idx + 1}</span>
               <select
                 value={key}
                 onChange={(e) => handleChangeSlot(idx, e.target.value)}
                 disabled={isStreaming}
-                className="max-w-52 bg-transparent text-xs font-medium text-zinc-800 outline-none dark:text-zinc-100"
+                className="min-w-0 max-w-44 bg-transparent text-xs font-medium text-zinc-800 outline-none @lg:max-w-52 dark:text-zinc-100"
               >
                 {modelOptions.map((opt) => (
                   <option
@@ -223,9 +223,9 @@ export function CompareView() {
               type="button"
               onClick={handleAddSlot}
               disabled={isStreaming}
-              className="inline-flex items-center gap-1 rounded-lg border border-dashed border-[var(--border-strong)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-teal-600 hover:text-teal-700 disabled:opacity-40 dark:hover:border-teal-400 dark:hover:text-teal-300"
+              className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-dashed border-[var(--border-strong)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-teal-600 hover:text-teal-700 disabled:opacity-40 dark:hover:border-teal-400 dark:hover:text-teal-300"
             >
-              <Plus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5 shrink-0" />
               添加模型 ({effectiveSelectedKeys.length}/4)
             </button>
           )}
@@ -233,7 +233,7 @@ export function CompareView() {
       </header>
 
       {/* Main Comparison Columns */}
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
         {runError && (
           <div className="mb-3 flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2 text-xs text-rose-700 dark:border-rose-900/60 dark:bg-rose-950/40 dark:text-rose-300">
             <AlertCircle className="h-4 w-4 shrink-0" />
@@ -264,16 +264,16 @@ export function CompareView() {
           </div>
         ) : (
           <div className="flex h-full flex-col gap-3">
-            <div className="flex items-center justify-between rounded-xl border border-zinc-200 bg-white px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-zinc-200 bg-white px-4 py-2.5 dark:border-zinc-800 dark:bg-zinc-900">
               <div className="min-w-0 flex-1">
                 <span className="mr-2 rounded bg-zinc-100 px-1.5 py-0.5 text-[11px] font-medium text-zinc-600 dark:bg-zinc-800 dark:text-zinc-400">
                   Prompt
                 </span>
-                <span className="text-sm font-medium text-zinc-800 dark:text-zinc-100">
+                <span className="break-words text-sm font-medium text-zinc-800 dark:text-zinc-100">
                   {currentSession.prompt}
                 </span>
               </div>
-              <span className="ml-3 shrink-0 text-xs text-zinc-400">
+              <span className="shrink-0 whitespace-nowrap text-xs text-zinc-400">
                 {formatTime(currentSession.createdAt)}
               </span>
             </div>
@@ -287,7 +287,7 @@ export function CompareView() {
                 return (
                   <div
                     key={target.id}
-                    className="chatpp-card flex min-h-[340px] flex-col overflow-hidden rounded-xl"
+                    className="chatpp-card flex min-h-[260px] min-w-0 flex-col overflow-hidden rounded-xl @lg:min-h-[340px]"
                   >
                     {/* Card Header */}
                     <div className="flex items-center justify-between border-b border-zinc-100 px-3.5 py-2.5 dark:border-zinc-800">
@@ -365,12 +365,12 @@ export function CompareView() {
                     </div>
 
                     {/* Card Footer Actions */}
-                    <div className="flex items-center justify-between border-t border-zinc-100 bg-zinc-50/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900/50">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 bg-zinc-50/60 px-3 py-2 dark:border-zinc-800 dark:bg-zinc-900/50">
                       <button
                         type="button"
                         disabled={!target.content}
                         onClick={() => void handleCopy(target.id, target.content)}
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-1 text-xs text-zinc-600 transition hover:bg-zinc-200/70 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-xs text-zinc-600 transition hover:bg-zinc-200/70 disabled:opacity-40 dark:text-zinc-400 dark:hover:bg-zinc-800"
                       >
                         {copiedId === target.id ? (
                           <>
@@ -396,9 +396,9 @@ export function CompareView() {
                             target.content
                           )
                         }
-                        className="chatpp-btn-primary inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-40"
+                        className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium disabled:opacity-40"
                       >
-                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                        <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
                         选此回答继续对话
                       </button>
                     </div>
@@ -411,7 +411,7 @@ export function CompareView() {
       </div>
 
       {/* Prompt Input Footer */}
-      <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-5 py-3">
+      <footer className="shrink-0 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] px-4 py-3 @lg:px-5">
         <div className="mx-auto flex max-w-4xl items-end gap-2.5">
           <textarea
             rows={2}
@@ -424,14 +424,14 @@ export function CompareView() {
               }
             }}
             placeholder="输入要同时测试的提示词... (Ctrl/Cmd + Enter 发送)"
-            className="max-h-40 min-h-[44px] flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
+            className="max-h-40 min-h-[44px] min-w-0 flex-1 resize-none rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3.5 py-2.5 text-sm text-[var(--text-primary)] outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
           />
 
           {isStreaming && currentSession ? (
             <button
               type="button"
               onClick={() => void stopCompareSession(currentSession.id)}
-              className="inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl bg-rose-600 px-4 text-sm font-medium text-white transition hover:bg-rose-500"
+              className="inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-rose-600 px-4 text-sm font-medium text-white transition hover:bg-rose-500"
             >
               <Square className="h-4 w-4 fill-current" />
               停止
@@ -441,9 +441,9 @@ export function CompareView() {
               type="button"
               onClick={() => void handleRun()}
               disabled={!prompt.trim() || modelOptions.length < 2}
-              className="chatpp-btn-primary inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl px-4 text-sm font-medium disabled:opacity-40"
+              className="chatpp-btn-primary inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-4 text-sm font-medium disabled:opacity-40"
             >
-              <Send className="h-4 w-4" />
+              <Send className="h-4 w-4 shrink-0" />
               并行对比
             </button>
           )}

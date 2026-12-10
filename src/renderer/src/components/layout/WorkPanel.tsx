@@ -171,19 +171,19 @@ export const WorkPanel: React.FC = () => {
   }
 
   return (
-    <aside className="max-lg:absolute max-lg:right-0 max-lg:top-0 max-lg:bottom-0 flex h-full w-80 max-w-[90vw] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-lg lg:shadow-none z-20">
+    <aside className="max-2xl:absolute max-2xl:right-0 max-2xl:top-0 max-2xl:bottom-0 max-2xl:z-[42] max-2xl:shadow-2xl flex h-full w-80 max-w-[calc(100vw-64px)] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-lg 2xl:shadow-none z-20">
       {/* Header */}
-      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
-        <div className="flex items-center gap-2">
-          <FolderOpen className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-          <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
+        <div className="flex min-w-0 items-center gap-2">
+          <FolderOpen className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+          <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
             Work / Agent 工作区
           </h3>
         </div>
         <button
           type="button"
           onClick={() => setWorkPanelOpen(false)}
-          className="rounded-lg p-1 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
+          className="shrink-0 rounded-lg p-1 text-zinc-500 hover:bg-zinc-200/70 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-100"
           title="关闭工作区面板"
         >
           <X className="h-4 w-4" />
@@ -197,7 +197,7 @@ export const WorkPanel: React.FC = () => {
             type="button"
             disabled={!activeConv}
             onClick={() => void handlePickDirectory()}
-            className="chatpp-btn-primary flex-1 flex items-center justify-center gap-1.5 rounded-lg disabled:opacity-50 px-3 py-1.5 text-xs font-medium"
+            className="chatpp-btn-primary flex-1 flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg disabled:opacity-50 px-3 py-1.5 text-xs font-medium"
           >
             <FolderPlus className="h-3.5 w-3.5" />
             <span>{workDir ? '切换工作目录' : '选择本地目录'}</span>

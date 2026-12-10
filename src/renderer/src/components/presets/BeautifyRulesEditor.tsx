@@ -172,7 +172,7 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
                       {rule.name || '未命名规则'}
                     </span>
                     {regexError && (
-                      <span className="rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-600 dark:text-rose-400">
+                      <span className="shrink-0 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-600 dark:text-rose-400">
                         语法有误
                       </span>
                     )}
@@ -181,7 +181,7 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
                   <button
                     type="button"
                     onClick={() => removeRule(rule.id)}
-                    className="rounded p-0.5 text-[var(--text-muted)] hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                    className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
                     title="删除规则"
                   >
                     <Trash2 className="h-3 w-3" />
@@ -190,7 +190,7 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
 
                 {expanded && (
                   <div className="space-y-2.5 border-t border-[var(--border-subtle)] p-3 text-xs">
-                    <div className={cn('grid gap-2', compact ? 'grid-cols-1' : 'grid-cols-3')}>
+                    <div className={cn('grid gap-2', compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3')}>
                       <div>
                         <label className="mb-1 block text-[11px] text-[var(--text-muted)]">规则名称</label>
                         <input
@@ -201,9 +201,9 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
                         />
                       </div>
 
-                      <div className={compact ? '' : 'col-span-2'}>
+                      <div className={compact ? '' : 'sm:col-span-2'}>
                         <div className="flex gap-1.5">
-                          <div className="flex-1">
+                          <div className="min-w-0 flex-1">
                             <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
                               匹配正则 Pattern
                             </label>
@@ -215,7 +215,7 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
                               className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 px-2.5 font-mono text-xs outline-none focus:border-teal-600"
                             />
                           </div>
-                          <div className="w-16">
+                          <div className="w-16 shrink-0">
                             <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Flags</label>
                             <input
                               type="text"

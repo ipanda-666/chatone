@@ -353,52 +353,52 @@ export function PresetsView() {
   )
 
   return (
-    <div className="flex h-full flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div className="flex h-full min-w-0 flex-col bg-[var(--bg-app)] text-[var(--text-primary)]">
       {/* Header */}
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 backdrop-blur-md px-6 py-4">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-3 backdrop-blur-md @lg:px-6 @lg:py-4">
+        <div className="flex min-w-0 items-center gap-2.5">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-amber-500/12 text-amber-600 dark:text-amber-400">
             <BookMarked className="h-4.5 w-4.5" />
           </div>
-          <div>
-            <h1 className="text-base font-semibold">系统提示词与助手预设中心</h1>
-            <p className="text-xs text-[var(--text-secondary)]">
+          <div className="min-w-0">
+            <h1 className="truncate text-base font-semibold">系统提示词与助手预设中心</h1>
+            <p className="truncate text-xs text-[var(--text-secondary)]">
               配置全局 System Prompt、管理场景化智能体与斜杠 (`/`) 快捷指令
             </p>
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           {notice && (
-            <span className="rounded-lg bg-teal-600/10 px-2.5 py-1 text-xs font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-200">
+            <span className="whitespace-nowrap rounded-lg bg-teal-600/10 px-2.5 py-1 text-xs font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-200">
               {notice}
             </span>
           )}
-          <div className="inline-flex rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-0.5">
+          <div className="inline-flex flex-wrap rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-0.5">
             <button
               type="button"
               onClick={() => setSubTab('presets')}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
+                'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition',
                 subTab === 'presets'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               )}
             >
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
               全局提示词与预设 ({presets.length})
             </button>
             <button
               type="button"
               onClick={() => setSubTab('snippets')}
               className={cn(
-                'inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition',
+                'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium transition',
                 subTab === 'snippets'
                   ? 'bg-[var(--bg-surface)] text-[var(--text-primary)] shadow-xs'
                   : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
               )}
             >
-              <Slash className="h-3.5 w-3.5" />
+              <Slash className="h-3.5 w-3.5 shrink-0" />
               斜杠指令 ({snippets.length})
             </button>
           </div>
@@ -406,7 +406,7 @@ export function PresetsView() {
       </header>
 
       <div
-        className="flex-1 overflow-y-auto p-6"
+        className="flex-1 overflow-y-auto p-4 @lg:p-6"
         onDragOver={(e) => {
           if (subTab !== 'presets') return
           e.preventDefault()
@@ -505,7 +505,7 @@ export function PresetsView() {
                       type="button"
                       onClick={() => setSelectedCategory(cat)}
                       className={cn(
-                        'rounded-full px-3 py-1 text-xs font-medium transition',
+                        'shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition',
                         selectedCategory === cat
                           ? 'chatpp-btn-primary'
                           : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
@@ -517,14 +517,14 @@ export function PresetsView() {
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
-                  <div className="relative">
+                  <div className="relative w-full @sm:w-48">
                     <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
                     <input
                       type="text"
                       value={search}
                       onChange={(e) => setSearch(e.target.value)}
                       placeholder="搜索预设..."
-                      className="h-8 w-48 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs outline-none focus:border-teal-600"
+                      className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs outline-none focus:border-teal-600"
                     />
                   </div>
 
@@ -543,37 +543,37 @@ export function PresetsView() {
                   <button
                     type="button"
                     onClick={() => fileInputRef.current?.click()}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
                     title="支持直接拖拽 .json 文件到当前页面"
                   >
-                    <Upload className="h-3.5 w-3.5" />
+                    <Upload className="h-3.5 w-3.5 shrink-0" />
                     导入 JSON
                   </button>
 
                   <button
                     type="button"
                     onClick={() => setPasteModalOpen((v) => !v)}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
-                    <FileJson className="h-3.5 w-3.5" />
+                    <FileJson className="h-3.5 w-3.5 shrink-0" />
                     粘贴导入
                   </button>
 
                   <button
                     type="button"
                     onClick={handleExportPresets}
-                    className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+                    className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-2.5 text-xs font-medium text-zinc-700 transition hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
                   >
-                    <Download className="h-3.5 w-3.5" />
+                    <Download className="h-3.5 w-3.5 shrink-0" />
                     导出 JSON
                   </button>
 
                   <button
                     type="button"
                     onClick={openNewPreset}
-                    className="chatpp-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
+                    className="chatpp-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
                   >
-                    <Plus className="h-3.5 w-3.5" />
+                    <Plus className="h-3.5 w-3.5 shrink-0" />
                     新建预设
                   </button>
                 </div>
@@ -635,34 +635,34 @@ export function PresetsView() {
               )}
 
               {/* Presets Grid */}
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
+              <div className="grid grid-cols-1 gap-4 @md:grid-cols-2 @2xl:grid-cols-3">
                 {filteredPresets.map((preset) => (
                   <div
                     key={preset.id}
-                    className="chatpp-card group flex flex-col justify-between rounded-2xl p-4 transition hover:-translate-y-0.5 hover:border-teal-600/40 hover:shadow-md"
+                    className="chatpp-card group flex min-w-0 flex-col justify-between rounded-2xl p-4 transition hover:-translate-y-0.5 hover:border-teal-600/40 hover:shadow-md"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5">
-                          <span className="flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-muted)] text-xl">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-muted)] text-xl">
                             {preset.icon || '✨'}
                           </span>
-                          <div>
+                          <div className="min-w-0">
                             <div className="flex items-center gap-1.5">
-                              <h3 className="text-sm font-semibold">{preset.name}</h3>
+                              <h3 className="truncate text-sm font-semibold">{preset.name}</h3>
                               {preset.isBuiltin && (
-                                <span className="rounded bg-[var(--bg-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
+                                <span className="shrink-0 whitespace-nowrap rounded bg-[var(--bg-muted)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]">
                                   内置
                                 </span>
                               )}
                             </div>
-                            <span className="text-[11px] font-medium text-teal-700 dark:text-teal-400">
+                            <span className="block truncate text-[11px] font-medium text-teal-700 dark:text-teal-400">
                               {preset.category}
                             </span>
                           </div>
                         </div>
 
-                        <div className="flex items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1">
                           <button
                             type="button"
                             onClick={() => void togglePinPreset(preset.id)}
@@ -712,23 +712,23 @@ export function PresetsView() {
                       </div>
                     </div>
 
-                    <div className="mt-4 flex items-center justify-between border-t border-zinc-100 pt-3 dark:border-zinc-800">
+                    <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-zinc-100 pt-3 dark:border-zinc-800">
                       <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-zinc-400">
-                        <span>T: {preset.temperature ?? 0.7}</span>
+                        <span className="whitespace-nowrap">T: {preset.temperature ?? 0.7}</span>
                         <span>·</span>
-                        <span>上下文: {preset.contextMessages ?? 16}</span>
+                        <span className="whitespace-nowrap">上下文: {preset.contextMessages ?? 16}</span>
                         {(preset.entries?.length ?? 0) > 0 && (
-                          <span className="rounded bg-teal-600/10 px-1.5 py-0.5 text-[10px] text-teal-800 dark:bg-teal-400/15 dark:text-teal-300">
+                          <span className="whitespace-nowrap rounded bg-teal-600/10 px-1.5 py-0.5 text-[10px] text-teal-800 dark:bg-teal-400/15 dark:text-teal-300">
                             {preset.entries!.length} 条目
                           </span>
                         )}
                         {(preset.triggers?.length ?? 0) > 0 && (
-                          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600 dark:bg-amber-500/15 dark:text-amber-300">
+                          <span className="whitespace-nowrap rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-600 dark:bg-amber-500/15 dark:text-amber-300">
                             {preset.triggers!.length} 触发
                           </span>
                         )}
                         {(preset.regexRules?.length ?? 0) > 0 && (
-                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                          <span className="whitespace-nowrap rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
                             {preset.regexRules!.length} 美化
                           </span>
                         )}
@@ -736,9 +736,9 @@ export function PresetsView() {
                       <button
                         type="button"
                         onClick={() => void createConversation({ preset })}
-                        className="chatpp-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium"
+                        className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                       >
-                        <MessageSquarePlus className="h-3.5 w-3.5" />
+                        <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
                         立即开启对话
                       </button>
                     </div>
@@ -750,27 +750,27 @@ export function PresetsView() {
             /* Slash Snippets Tab */
             <div className="space-y-4">
               <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="relative">
+                <div className="relative w-full @sm:w-64">
                   <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
                   <input
                     type="text"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
                     placeholder="搜索斜杠指令..."
-                    className="h-8 w-64 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs outline-none focus:border-teal-600"
+                    className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] pr-3 pl-8 text-xs outline-none focus:border-teal-600"
                   />
                 </div>
                 <button
                   type="button"
                   onClick={openNewSnippet}
-                  className="chatpp-btn-primary inline-flex h-8 items-center gap-1.5 rounded-lg px-3 text-xs font-medium"
+                  className="chatpp-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
                 >
-                  <Plus className="h-3.5 w-3.5" />
+                  <Plus className="h-3.5 w-3.5 shrink-0" />
                   新建斜杠指令
                 </button>
               </div>
 
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-3 @md:grid-cols-2">
                 {filteredSnippets.map((snip) => (
                   <div
                     key={snip.id}
@@ -826,15 +826,15 @@ export function PresetsView() {
             className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-zinc-200 px-5 py-3.5 dark:border-zinc-800">
-              <div className="flex items-center gap-3">
-                <h3 className="text-sm font-semibold">编辑助手预设</h3>
-                <div className="inline-flex rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-zinc-200 px-4 py-3 sm:px-5 sm:py-3.5 dark:border-zinc-800">
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2 sm:gap-3">
+                <h3 className="shrink-0 whitespace-nowrap text-sm font-semibold">编辑助手预设</h3>
+                <div className="inline-flex max-w-full overflow-x-auto rounded-lg border border-zinc-200 bg-zinc-100 p-0.5 dark:border-zinc-700 dark:bg-zinc-800">
                   <button
                     type="button"
                     onClick={() => setPresetModalTab('basic')}
                     className={cn(
-                      'rounded-md px-2.5 py-1 text-xs font-medium transition',
+                      'shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition',
                       presetModalTab === 'basic'
                         ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
                         : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400'
@@ -846,7 +846,7 @@ export function PresetsView() {
                     type="button"
                     onClick={() => setPresetModalTab('entries')}
                     className={cn(
-                      'rounded-md px-2.5 py-1 text-xs font-medium transition',
+                      'shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition',
                       presetModalTab === 'entries'
                         ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
                         : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400'
@@ -858,7 +858,7 @@ export function PresetsView() {
                     type="button"
                     onClick={() => setPresetModalTab('triggers')}
                     className={cn(
-                      'rounded-md px-2.5 py-1 text-xs font-medium transition',
+                      'shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition',
                       presetModalTab === 'triggers'
                         ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
                         : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400'
@@ -870,7 +870,7 @@ export function PresetsView() {
                     type="button"
                     onClick={() => setPresetModalTab('beautify')}
                     className={cn(
-                      'rounded-md px-2.5 py-1 text-xs font-medium transition',
+                      'shrink-0 whitespace-nowrap rounded-md px-2.5 py-1 text-xs font-medium transition',
                       presetModalTab === 'beautify'
                         ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
                         : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400'
@@ -883,7 +883,7 @@ export function PresetsView() {
               <button
                 type="button"
                 onClick={() => setPresetModalOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                className="shrink-0 rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
                 <X className="h-4 w-4" />
               </button>
@@ -1207,7 +1207,7 @@ export function PresetsView() {
               )}
             </div>
 
-            <div className="flex items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
+            <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
               <button
                 type="button"
                 onClick={() => setPresetModalOpen(false)}
@@ -1235,10 +1235,10 @@ export function PresetsView() {
           onClick={() => setSnippetModalOpen(false)}
         >
           <div
-            className="w-full max-w-lg overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
+            className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
+            <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-5 py-3.5">
               <h3 className="text-sm font-semibold">编辑斜杠指令</h3>
               <button
                 type="button"
@@ -1248,8 +1248,8 @@ export function PresetsView() {
                 <X className="h-4 w-4" />
               </button>
             </div>
-            <div className="space-y-3 p-5">
-              <div className="grid grid-cols-2 gap-3">
+            <div className="flex-1 space-y-3 overflow-y-auto p-5">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div>
                   <label className="mb-1 block text-xs font-medium text-zinc-500">触发命令</label>
                   <input

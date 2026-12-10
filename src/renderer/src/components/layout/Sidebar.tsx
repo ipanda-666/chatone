@@ -290,8 +290,8 @@ export const Sidebar: React.FC = () => {
           {!isEditing && (
             <div
               className={cn(
-                'flex items-center gap-0.5 transition-opacity',
-                showExportMenu ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                'items-center gap-0.5 shrink-0',
+                showExportMenu ? 'flex' : 'hidden group-hover:flex group-focus-within:flex'
               )}
               onClick={(e) => e.stopPropagation()}
             >
@@ -375,9 +375,9 @@ export const Sidebar: React.FC = () => {
   }
 
   return (
-    <aside className="flex h-full flex-shrink-0 select-none">
+    <aside className="relative flex h-full flex-shrink-0 select-none">
       {/* Left Icon Rail */}
-      <nav className="flex w-[68px] flex-col items-center justify-between border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
+      <nav className="flex w-[64px] shrink-0 flex-col items-center justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
         <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <div
             className="relative mb-2 flex h-10 w-10 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-700 via-teal-600 to-emerald-600 dark:from-teal-500 dark:to-emerald-500 text-white dark:text-teal-950 font-bold text-sm shadow-md shadow-teal-900/15 ring-1 ring-white/25"
@@ -442,14 +442,14 @@ export const Sidebar: React.FC = () => {
 
       {/* Collapsible Conversation Sidebar */}
       {!sidebarCollapsed && (
-        <div className="flex w-64 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+        <div className="max-lg:absolute max-lg:left-[64px] max-lg:top-0 max-lg:bottom-0 max-lg:z-[45] max-lg:shadow-2xl flex h-full w-60 xl:w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
           {/* Top Action Bar */}
           <div className="p-3 space-y-2.5 border-b border-[var(--border-subtle)]">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void createConversation()}
-                className="chatpp-btn-primary flex-1 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+                className="chatpp-btn-primary flex-1 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>新建对话</span>

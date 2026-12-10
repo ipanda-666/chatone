@@ -400,7 +400,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
       {/* @ Preset Quick Picker */}
       {showAtMenu && (
-        <div className="absolute bottom-full left-4 right-4 mb-2 max-w-md max-h-72 overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5 z-40">
+        <div className="absolute bottom-full left-4 right-4 mb-2 max-w-md max-h-[min(18rem,45vh)] overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5 z-40">
           <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-zinc-400">
             <AtSign className="h-3 w-3" />
             <span>快速切换助手预设</span>
@@ -455,7 +455,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
       {/* Quick Replies Bar */}
       {convSettings.quickReplies && convSettings.quickReplies.length > 0 && (
-        <div className="mb-2 flex flex-wrap items-center gap-1.5">
+        <div className="mb-2 flex max-h-20 overflow-y-auto flex-wrap items-center gap-1.5">
           {convSettings.quickReplies.map((reply, idx) => (
             <button
               key={`${idx}-${reply}`}
@@ -465,7 +465,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 textareaRef.current?.focus()
               }}
               title="点击填入输入框"
-              className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-teal-600/40 hover:bg-teal-600/8 hover:text-teal-800 dark:hover:border-teal-400/40 dark:hover:bg-teal-400/15 dark:hover:text-teal-200"
+              className="whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-teal-600/40 hover:bg-teal-600/8 hover:text-teal-800 dark:hover:border-teal-400/40 dark:hover:bg-teal-400/15 dark:hover:text-teal-200"
             >
               {reply}
             </button>
@@ -507,7 +507,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
         {/* Attachment Preview Strip */}
         {attachments.length > 0 && (
-          <div className="flex flex-wrap gap-2 border-b border-zinc-200/70 dark:border-white/[0.06] px-3.5 py-2.5">
+          <div className="flex max-h-24 overflow-y-auto flex-wrap gap-2 border-b border-zinc-200/70 dark:border-white/[0.06] px-3.5 py-2">
             {attachments.map((att) => (
               <div
                 key={att.id}
@@ -554,19 +554,19 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               ? '输入消息... (Enter 发送，Shift+Enter 换行，/ 指令，@ 预设，支持粘贴或拖拽文件)'
               : '输入消息... (Ctrl+Enter 发送，/ 指令，@ 预设，支持粘贴或拖拽文件)'
           }
-          className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-[220px]"
+          className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-relaxed text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400 dark:placeholder:text-zinc-500 focus:outline-none max-h-[min(220px,28vh)]"
         />
 
         {/* Bottom Toolbar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 pb-2.5 pt-1">
-          <div className="flex flex-wrap items-center gap-1">
+        <div className="flex items-end justify-between gap-2 px-3 pb-2.5 pt-1">
+          <div className="flex min-w-0 flex-wrap items-center gap-1">
             {/* Attach File */}
             <button
               type="button"
               onClick={() => void handlePickAttachments()}
               disabled={parsingFiles}
               title="上传文件或图片"
-              className="flex items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200 transition-colors"
+              className="flex shrink-0 items-center gap-1 rounded-lg px-2 py-1.5 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 disabled:opacity-50 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200 transition-colors"
             >
               <Paperclip className="h-4 w-4" />
             </button>
@@ -581,13 +581,13 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               }
               title="开启/关闭深度思考 (Thinking)"
               className={cn(
-                'flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors',
+                'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2 @sm:px-2.5 py-1 text-xs font-medium transition-colors',
                 convSettings.enableThinking
                   ? 'bg-teal-600/12 text-teal-800 ring-1 ring-teal-600/25 dark:bg-teal-400/15 dark:text-teal-200 dark:ring-teal-400/30'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
               )}
             >
-              <Brain className="h-3.5 w-3.5" />
+              <Brain className="h-3.5 w-3.5 shrink-0" />
               <span>思考</span>
             </button>
 
@@ -601,13 +601,13 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               }
               title="开启/关闭联网搜索"
               className={cn(
-                'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 @sm:px-2.5 py-1 text-xs font-medium transition-colors',
                 convSettings.enableSearch
                   ? 'bg-sky-50 text-sky-700 ring-1 ring-sky-200 dark:bg-sky-500/15 dark:text-sky-300 dark:ring-sky-500/30'
                   : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
               )}
             >
-              <Globe className="h-3.5 w-3.5" />
+              <Globe className="h-3.5 w-3.5 shrink-0" />
               <span>联网</span>
             </button>
 
@@ -618,18 +618,18 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 onClick={() => setKbPopoverOpen((v) => !v)}
                 title="关联知识库"
                 className={cn(
-                  'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                  'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 @sm:px-2.5 py-1 text-xs font-medium transition-colors',
                   selectedKbIds.length > 0
                     ? 'bg-emerald-50 text-emerald-700 ring-1 ring-emerald-200 dark:bg-emerald-500/15 dark:text-emerald-300 dark:ring-emerald-500/30'
                     : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
                 )}
               >
-                <BookOpen className="h-3.5 w-3.5" />
+                <BookOpen className="h-3.5 w-3.5 shrink-0" />
                 <span>知识库{selectedKbIds.length > 0 ? ` (${selectedKbIds.length})` : ''}</span>
               </button>
 
               {kbPopoverOpen && (
-                <div className="absolute bottom-9 left-0 z-40 w-64 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
+                <div className="absolute bottom-9 left-0 z-40 w-[min(16rem,calc(100vw-6rem))] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
                   <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
                     选择要检索的知识库
                   </div>
@@ -682,18 +682,18 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 onClick={() => setMcpPopoverOpen((v) => !v)}
                 title="启用 MCP 工具服务"
                 className={cn(
-                  'flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-medium transition-colors',
+                  'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 @sm:px-2.5 py-1 text-xs font-medium transition-colors',
                   selectedMcpIds.length > 0
                     ? 'bg-amber-50 text-amber-700 ring-1 ring-amber-200 dark:bg-amber-500/15 dark:text-amber-300 dark:ring-amber-500/30'
                     : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
                 )}
               >
-                <Plug className="h-3.5 w-3.5" />
+                <Plug className="h-3.5 w-3.5 shrink-0" />
                 <span>MCP{selectedMcpIds.length > 0 ? ` (${selectedMcpIds.length})` : ''}</span>
               </button>
 
               {mcpPopoverOpen && (
-                <div className="absolute bottom-9 left-0 z-40 w-64 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
+                <div className="absolute bottom-9 left-0 z-40 w-[min(16rem,calc(100vw-6rem))] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
                   <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
                     选择本次对话可用的 MCP 服务
                   </div>
@@ -756,25 +756,25 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               onClick={() => setWorkPanelOpen(!workPanelOpen)}
               title="打开/关闭本地工作区面板"
               className={cn(
-                'flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-medium transition-colors',
+                'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2 @sm:px-2.5 py-1 text-xs font-medium transition-colors',
                 workPanelOpen || convSettings.workDir
                   ? 'bg-teal-600/12 text-teal-800 ring-1 ring-teal-600/25 dark:bg-teal-400/15 dark:text-teal-200 dark:ring-teal-400/30'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
               )}
             >
-              <FolderOpen className="h-3.5 w-3.5" />
+              <FolderOpen className="h-3.5 w-3.5 shrink-0" />
               <span>工作区</span>
             </button>
           </div>
 
           {/* Send / Stop Button */}
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {isStreaming ? (
               <button
                 type="button"
                 onClick={() => void stopStreaming(conversation.id)}
                 title="停止生成"
-                className="flex h-8 items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 px-3 text-xs font-medium text-white shadow-xs transition-colors"
+                className="flex shrink-0 whitespace-nowrap h-8 items-center gap-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 px-3 text-xs font-medium text-white shadow-xs transition-colors"
               >
                 <Square className="h-3 w-3 fill-current" />
                 <span>停止</span>

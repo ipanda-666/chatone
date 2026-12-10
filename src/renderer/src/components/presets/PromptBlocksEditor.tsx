@@ -151,10 +151,10 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                   </button>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                    <span className="hidden sm:inline whitespace-nowrap rounded bg-zinc-100 px-1.5 py-0.5 font-mono text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
                       {entry.role}
                     </span>
-                    <span className="rounded bg-teal-600/10 px-1.5 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
+                    <span className="whitespace-nowrap rounded bg-teal-600/10 px-1.5 py-0.5 text-[10px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
                       {positionBadge(entry.position, entry.depth)}
                     </span>
                     <button
@@ -188,7 +188,7 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
 
                 {expanded && (
                   <div className="space-y-2.5 border-t border-zinc-100 p-3 text-xs dark:border-zinc-800">
-                    <div className={cn('grid gap-2', compact ? 'grid-cols-1' : 'grid-cols-2 sm:grid-cols-4')}>
+                    <div className={cn('grid gap-2', compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-4')}>
                       <div className={compact ? '' : 'sm:col-span-2'}>
                         <label className="mb-1 block text-[11px] text-zinc-500">条目名称</label>
                         <input
@@ -217,8 +217,8 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                         </select>
                       </div>
 
-                      <div className="flex gap-1.5">
-                        <div className="flex-1">
+                      <div className={cn('flex gap-1.5', compact ? '' : 'sm:col-span-1')}>
+                        <div className="min-w-0 flex-1">
                           <label className="mb-1 block text-[11px] text-zinc-500">注入位置</label>
                           <select
                             value={entry.position}
@@ -239,7 +239,7 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                         </div>
 
                         {entry.position === 'depth' && (
-                          <div className="w-16">
+                          <div className="w-16 shrink-0">
                             <label className="mb-1 block text-[11px] text-zinc-500">深度</label>
                             <input
                               type="number"
@@ -385,7 +385,7 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
                       {trig.name || '关键词规则'}
                     </span>
                     {trig.keywords.length > 0 && (
-                      <span className="truncate rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                      <span className="max-w-[120px] shrink-0 truncate rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
                         {trig.keywords.slice(0, 3).join(', ')}
                         {trig.keywords.length > 3 ? ` +${trig.keywords.length - 3}` : ''}
                       </span>
@@ -393,7 +393,7 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
                   </button>
 
                   <div className="flex shrink-0 items-center gap-1">
-                    <span className="rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                    <span className="whitespace-nowrap rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
                       {positionBadge(trig.position, trig.depth)}
                     </span>
                     <button
@@ -409,7 +409,7 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
 
                 {expanded && (
                   <div className="space-y-2.5 border-t border-zinc-100 p-3 text-xs dark:border-zinc-800">
-                    <div className={cn('grid gap-2', compact ? 'grid-cols-1' : 'grid-cols-2')}>
+                    <div className={cn('grid gap-2', compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2')}>
                       <div>
                         <label className="mb-1 block text-[11px] text-zinc-500">规则名称</label>
                         <input
@@ -442,7 +442,7 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className={cn('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4')}>
                       <div>
                         <label className="mb-1 block text-[11px] text-zinc-500">扫描最近消息</label>
                         <input

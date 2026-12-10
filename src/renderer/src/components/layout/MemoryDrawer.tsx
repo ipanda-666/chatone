@@ -161,8 +161,8 @@ export const MemoryDrawer: React.FC = () => {
   return (
     <aside
       className={cn(
-        'flex h-full w-[390px] max-w-full shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]',
-        'max-lg:absolute max-lg:top-0 max-lg:right-0 max-lg:bottom-0 max-lg:z-30 max-lg:shadow-2xl'
+        'flex h-full w-[360px] 2xl:w-[390px] max-w-[calc(100vw-64px)] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]',
+        'max-2xl:absolute max-2xl:top-0 max-2xl:right-0 max-2xl:bottom-0 max-2xl:z-[42] max-2xl:shadow-2xl'
       )}
     >
       {/* Header */}
@@ -222,26 +222,26 @@ export const MemoryDrawer: React.FC = () => {
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={openNewForm}
-            className="chatpp-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium"
+            className="chatpp-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium"
           >
-            <Plus className="h-3.5 w-3.5" />
-            新增共享记忆
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            <span>新增共享记忆</span>
           </button>
           <button
             type="button"
             disabled={!activeConv || activeConv.messages.length === 0 || extracting}
             onClick={() => void handleExtract()}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-teal-600/35 bg-teal-600/10 px-3 py-2 text-xs font-medium text-teal-800 hover:bg-teal-600/15 disabled:opacity-45 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-200"
+            className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-teal-600/35 bg-teal-600/10 px-3 py-2 text-xs font-medium text-teal-800 hover:bg-teal-600/15 disabled:opacity-45 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-200"
             title="调用当前模型自动从当前对话中提取核心结论、偏好与背景"
           >
             {extracting ? (
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
             ) : (
-              <Sparkles className="h-3.5 w-3.5" />
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
             )}
             <span>{extracting ? '提炼中...' : 'AI 提炼本对话'}</span>
           </button>
