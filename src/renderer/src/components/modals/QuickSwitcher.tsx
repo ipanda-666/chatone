@@ -131,7 +131,8 @@ export function QuickSwitcher() {
       })
     }
 
-    const matchingPresets = presets
+    const matchingPresets = [...presets]
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
       .filter((p) => {
         if (!q) return true
         return (
@@ -140,7 +141,7 @@ export function QuickSwitcher() {
           p.description.toLowerCase().includes(q)
         )
       })
-      .slice(0, 6)
+      .slice(0, 8)
 
     for (const p of matchingPresets) {
       result.push({

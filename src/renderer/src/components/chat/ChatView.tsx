@@ -14,8 +14,7 @@ import {
   Search,
   SlidersHorizontal,
   Sparkles,
-  Wrench,
-  X
+  Wrench
 } from 'lucide-react'
 import type { AssistantPreset } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
@@ -33,14 +32,17 @@ export const ChatView: React.FC = () => {
   const streamingByConv = useAppStore((s) => s.streamingByConv)
   const artifact = useAppStore((s) => s.artifact)
   const workPanelOpen = useAppStore((s) => s.workPanelOpen)
+  const presetDrawerOpen = useAppStore((s) => s.presetDrawerOpen)
 
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const createConversation = useAppStore((s) => s.createConversation)
   const setConversationModel = useAppStore((s) => s.setConversationModel)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
+  const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
   const openArtifact = useAppStore((s) => s.openArtifact)
   const closeArtifact = useAppStore((s) => s.closeArtifact)
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
+  const setPresetDrawerOpen = useAppStore((s) => s.setPresetDrawerOpen)
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,
@@ -51,8 +53,6 @@ export const ChatView: React.FC = () => {
   const [modelSearch, setModelSearch] = useState('')
   const [paramsOpen, setParamsOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
-  const [promptModalOpen, setPromptModalOpen] = useState(false)
-  const [promptDraft, setPromptDraft] = useState('')
   const [exportStatus, setExportStatus] = useState<string | null>(null)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
 
@@ -83,17 +83,7 @@ export const ChatView: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    if (!promptModalOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setPromptModalOpen(false)
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [promptModalOpen])
-
-  useEffect(() => {
     if (activeConv) {
-      setPromptDraft(activeConv.settings.systemPrompt ?? '')
       autoScrollRef.current = true
       setShowScrollBottom(false)
     }
@@ -151,6 +141,15 @@ export const ChatView: React.FC = () => {
 
   const currentModelInfo = currentProvider?.models.find((m) => m.id === currentModelId)
   const activePreset = presets.find((p) => p.id === activeConv?.settings.presetId)
+  const activeEntryCount = (activeConv?.settings.entries ?? []).filter((e) => e.enabled).length
+  const activeTriggerCount = (activeConv?.settings.triggers ?? []).filter((t) => t.enabled).length
+  const quickPresets = useMemo(
+    () =>
+      [...presets]
+        .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+        .slice(0, 9),
+    [presets]
+  )
 
   const hasReadyProvider = useMemo(
     () =>
@@ -183,27 +182,7 @@ export const ChatView: React.FC = () => {
 
   const handleApplyPreset = async (preset: AssistantPreset) => {
     if (!activeConv) return
-    await updateConversationSettings(activeConv.id, {
-      presetId: preset.id,
-      systemPrompt: preset.systemPrompt,
-      temperature: preset.temperature ?? activeConv.settings.temperature,
-      maxTokens: preset.maxTokens ?? activeConv.settings.maxTokens,
-      contextMessages: preset.contextMessages ?? activeConv.settings.contextMessages,
-      enableSearch: preset.enableSearch ?? activeConv.settings.enableSearch,
-      enableThinking: preset.enableThinking ?? activeConv.settings.enableThinking
-    })
-    if (preset.defaultProviderId && preset.defaultModelId) {
-      await setConversationModel(activeConv.id, preset.defaultProviderId, preset.defaultModelId)
-    }
-    setPromptDraft(preset.systemPrompt)
-  }
-
-  const handleSaveSystemPrompt = async () => {
-    if (!activeConv) return
-    await updateConversationSettings(activeConv.id, {
-      systemPrompt: promptDraft
-    })
-    setPromptModalOpen(false)
+    await applyPresetToConversation(activeConv.id, preset, 'all')
   }
 
   const showExportNotice = (msg: string) => {
@@ -371,17 +350,17 @@ export const ChatView: React.FC = () => {
             )}
           </div>
 
-          {/* System Prompt & Preset Quick Button */}
+          {/* System Prompt & Preset Drawer Toggle */}
           <button
             type="button"
-            onClick={() => {
-              setPromptDraft(activeConv.settings.systemPrompt ?? '')
-              setPromptModalOpen(true)
-            }}
-            title="编辑系统提示词 / 切换预设"
+            onClick={() => setPresetDrawerOpen(!presetDrawerOpen)}
+            title="打开/关闭预设与提示词工作台"
             className={cn(
-              'hidden md:flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors max-w-[200px]',
-              activeConv.settings.systemPrompt
+              'flex items-center gap-1.5 rounded-xl border px-2.5 py-1.5 text-xs transition-colors max-w-[240px]',
+              presetDrawerOpen ||
+                activeConv.settings.systemPrompt ||
+                activeEntryCount > 0 ||
+                activeTriggerCount > 0
                 ? 'border-indigo-200 bg-indigo-50/70 text-indigo-700 dark:border-indigo-500/30 dark:bg-indigo-500/10 dark:text-indigo-300'
                 : 'border-zinc-200 dark:border-white/10 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-100 dark:hover:bg-white/[0.06]'
             )}
@@ -390,10 +369,15 @@ export const ChatView: React.FC = () => {
             <span className="truncate">
               {activePreset
                 ? `${activePreset.icon} ${activePreset.name}`
-                : activeConv.settings.systemPrompt
+                : activeConv.settings.systemPrompt || activeEntryCount > 0
                   ? '已设提示词'
-                  : '系统提示词'}
+                  : '预设 / 提示词'}
             </span>
+            {(activeEntryCount > 0 || activeTriggerCount > 0) && (
+              <span className="hidden sm:inline rounded bg-indigo-100 px-1 py-0.5 text-[10px] font-medium text-indigo-700 dark:bg-indigo-500/25 dark:text-indigo-200">
+                {activeEntryCount + activeTriggerCount}
+              </span>
+            )}
           </button>
         </div>
 
@@ -663,14 +647,20 @@ export const ChatView: React.FC = () => {
               )}
 
               {/* Quick-Start Preset Cards */}
-              {presets.length > 0 && (
+              {quickPresets.length > 0 && (
                 <div className="mt-8 w-full">
                   <div className="mb-3 flex items-center justify-between text-xs font-medium text-zinc-400 dark:text-zinc-500 px-1">
-                    <span>快速选择助手预设</span>
-                    <span>输入 / 调用指令 · @ 切换预设 · Ctrl+K 全局切换</span>
+                    <span>快速选择助手预设（置顶优先）</span>
+                    <button
+                      type="button"
+                      onClick={() => setPresetDrawerOpen(true)}
+                      className="text-indigo-500 hover:underline"
+                    >
+                      打开预设工作台 →
+                    </button>
                   </div>
                   <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
-                    {presets.slice(0, 6).map((preset) => {
+                    {quickPresets.map((preset) => {
                       const isSelected = activeConv.settings.presetId === preset.id
                       return (
                         <button
@@ -732,115 +722,6 @@ export const ChatView: React.FC = () => {
 
       {/* Composer */}
       <Composer conversation={activeConv} />
-
-      {/* System Prompt & Preset Modal */}
-      {promptModalOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4"
-          onClick={() => setPromptModalOpen(false)}
-        >
-          <div
-            className="w-full max-w-2xl rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-2xl overflow-hidden"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between border-b border-zinc-200 dark:border-zinc-800 px-5 py-3.5">
-              <div className="flex items-center gap-2">
-                <Sparkles className="h-4 w-4 text-indigo-500" />
-                <h3 className="text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                  系统提示词与助手预设
-                </h3>
-              </div>
-              <button
-                type="button"
-                onClick={() => setPromptModalOpen(false)}
-                className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
-              >
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-
-            <div className="p-5 space-y-4">
-              {presets.length > 0 && (
-                <div className="space-y-2">
-                  <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">
-                    从预设快速填充：
-                  </div>
-                  <div className="flex flex-wrap gap-1.5 max-h-28 overflow-y-auto">
-                    {presets.map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => {
-                          setPromptDraft(preset.systemPrompt)
-                          void updateConversationSettings(activeConv.id, {
-                            presetId: preset.id,
-                            temperature: preset.temperature ?? activeConv.settings.temperature,
-                            contextMessages:
-                              preset.contextMessages ?? activeConv.settings.contextMessages
-                          })
-                        }}
-                        className={cn(
-                          'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1 text-xs transition-colors',
-                          activeConv.settings.presetId === preset.id
-                            ? 'border-indigo-400 bg-indigo-50 text-indigo-700 dark:border-indigo-500/50 dark:bg-indigo-500/15 dark:text-indigo-200'
-                            : 'border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-700 dark:text-zinc-300'
-                        )}
-                      >
-                        <span>{preset.icon}</span>
-                        <span>{preset.name}</span>
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between text-xs">
-                  <span className="font-medium text-zinc-700 dark:text-zinc-300">
-                    当前对话 System Prompt
-                  </span>
-                  <span className="text-[11px] text-zinc-400">
-                    支持变量：{'{{date}}'} {'{{time}}'} {'{{weekday}}'}
-                  </span>
-                </div>
-                <textarea
-                  rows={7}
-                  value={promptDraft}
-                  onChange={(e) => setPromptDraft(e.target.value)}
-                  placeholder="输入系统提示词来设定 AI 的角色、语气、输出格式或约束条件..."
-                  className="w-full rounded-xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800/80 p-3 text-xs leading-relaxed text-zinc-900 dark:text-zinc-100 focus:border-indigo-400 focus:outline-none"
-                />
-              </div>
-            </div>
-
-            <div className="flex items-center justify-between border-t border-zinc-200 dark:border-zinc-800 px-5 py-3 bg-zinc-50/70 dark:bg-zinc-900/50">
-              <button
-                type="button"
-                onClick={() => setPromptDraft('')}
-                className="text-xs text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
-              >
-                清空提示词
-              </button>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setPromptModalOpen(false)}
-                  className="rounded-lg px-3 py-1.5 text-xs text-zinc-600 hover:bg-zinc-200/70 dark:text-zinc-300 dark:hover:bg-zinc-800"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleSaveSystemPrompt()}
-                  className="rounded-lg bg-indigo-600 hover:bg-indigo-700 px-4 py-1.5 text-xs font-medium text-white"
-                >
-                  保存设置
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
     </div>
   )
 }

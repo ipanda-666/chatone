@@ -17,8 +17,9 @@ import type {
   ProviderConfig,
   SlashSnippet
 } from '@shared/types'
-import { DEFAULT_APP_SETTINGS } from '@shared/presets'
+import { applyPromptVariables, DEFAULT_APP_SETTINGS } from '@shared/presets'
 import { getBridge } from '@/lib/bridge'
+import { cloneEntries, cloneTriggers } from '@/lib/presetUtils'
 import { uid } from '@/lib/utils'
 
 export type NavTab = 'chat' | 'compare' | 'presets' | 'knowledge' | 'mcp' | 'settings'
@@ -95,6 +96,7 @@ export interface AppStore {
   activeTab: NavTab
   sidebarCollapsed: boolean
   workPanelOpen: boolean
+  presetDrawerOpen: boolean
   quickSwitcherOpen: boolean
   artifact: ArtifactState
   quotedText: string | null
@@ -116,6 +118,7 @@ export interface AppStore {
   setActiveTab: (tab: NavTab) => void
   toggleSidebar: () => void
   setWorkPanelOpen: (open: boolean) => void
+  setPresetDrawerOpen: (open: boolean) => void
   setQuickSwitcherOpen: (open: boolean) => void
   openArtifact: (title: string, language: string, code: string) => void
   closeArtifact: () => void
@@ -131,6 +134,22 @@ export interface AppStore {
 
   upsertPreset: (preset: AssistantPreset) => Promise<void>
   deletePreset: (id: string) => Promise<void>
+  togglePinPreset: (id: string) => Promise<void>
+  applyPresetToConversation: (
+    conversationId: string,
+    preset: AssistantPreset,
+    mode?: 'all' | 'prompt-only'
+  ) => Promise<void>
+  saveConversationAsPreset: (
+    conversationId: string,
+    meta: {
+      name: string
+      icon?: string
+      category?: string
+      description?: string
+      firstMessage?: string
+    }
+  ) => Promise<AssistantPreset | null>
   upsertSnippet: (snippet: SlashSnippet) => Promise<void>
   deleteSnippet: (id: string) => Promise<void>
 
@@ -206,6 +225,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   activeTab: 'chat',
   sidebarCollapsed: false,
   workPanelOpen: false,
+  presetDrawerOpen: false,
   quickSwitcherOpen: false,
   artifact: { open: false, title: '', language: 'html', code: '' },
   quotedText: null,
@@ -398,6 +418,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setActiveTab: (activeTab) => set({ activeTab }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setWorkPanelOpen: (workPanelOpen) => set({ workPanelOpen }),
+  setPresetDrawerOpen: (presetDrawerOpen) => set({ presetDrawerOpen }),
   setQuickSwitcherOpen: (quickSwitcherOpen) => set({ quickSwitcherOpen }),
   openArtifact: (title, language, code) => set({ artifact: { open: true, title, language, code } }),
   closeArtifact: () => set((s) => ({ artifact: { ...s.artifact, open: false } })),
@@ -455,6 +476,102 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ presets: saved })
   },
 
+  togglePinPreset: async (id) => {
+    const list = get().presets.map((p) => (p.id === id ? { ...p, pinned: !p.pinned } : p))
+    const saved = await getBridge().savePresets(list)
+    set({ presets: saved })
+  },
+
+  applyPresetToConversation: async (conversationId, preset, mode = 'all') => {
+    const conv = get().conversations.find((c) => c.id === conversationId)
+    if (!conv) return
+    const nextSettings: ConversationSettings = {
+      ...conv.settings,
+      presetId: preset.id,
+      systemPrompt: preset.systemPrompt,
+      entries: cloneEntries(preset.entries),
+      triggers: cloneTriggers(preset.triggers),
+      quickReplies: preset.quickReplies ? [...preset.quickReplies] : undefined
+    }
+    if (mode === 'all') {
+      if (preset.temperature !== undefined) nextSettings.temperature = preset.temperature
+      if (preset.topP !== undefined) nextSettings.topP = preset.topP
+      if (preset.maxTokens !== undefined) nextSettings.maxTokens = preset.maxTokens
+      if (preset.contextMessages !== undefined) nextSettings.contextMessages = preset.contextMessages
+      if (preset.enableSearch !== undefined) nextSettings.enableSearch = preset.enableSearch
+      if (preset.enableThinking !== undefined) nextSettings.enableThinking = preset.enableThinking
+    }
+
+    let nextMessages = conv.messages
+    if (conv.messages.length === 0 && preset.firstMessage?.trim()) {
+      nextMessages = [
+        {
+          id: uid(),
+          role: 'assistant',
+          content: applyPromptVariables(preset.firstMessage.trim(), 'Desktop', {
+            model: conv.modelId,
+            user: '用户',
+            assistant: preset.name
+          }),
+          createdAt: Date.now()
+        }
+      ]
+    }
+
+    const resolved =
+      mode === 'all' && preset.defaultProviderId && preset.defaultModelId
+        ? getActiveModel(get().providers, get().settings, conv, {
+            providerId: preset.defaultProviderId,
+            modelId: preset.defaultModelId
+          })
+        : null
+
+    const next = get().conversations.map((c) =>
+      c.id === conversationId
+        ? {
+            ...c,
+            ...(resolved?.provider ? { providerId: resolved.provider.id, modelId: resolved.modelId } : {}),
+            settings: nextSettings,
+            messages: nextMessages,
+            updatedAt: Date.now()
+          }
+        : c
+    )
+    set({ conversations: next })
+    await enqueueSaveConversations(next)
+  },
+
+  saveConversationAsPreset: async (conversationId, meta) => {
+    const conv = get().conversations.find((c) => c.id === conversationId)
+    if (!conv || !meta.name.trim()) return null
+    const newPreset: AssistantPreset = {
+      id: uid(),
+      name: meta.name.trim(),
+      icon: meta.icon?.trim() || '✨',
+      category: meta.category?.trim() || '自定义',
+      description: meta.description?.trim() || '',
+      systemPrompt: conv.settings.systemPrompt ?? '',
+      firstMessage: meta.firstMessage?.trim() || undefined,
+      entries: cloneEntries(conv.settings.entries),
+      triggers: cloneTriggers(conv.settings.triggers),
+      quickReplies: conv.settings.quickReplies ? [...conv.settings.quickReplies] : undefined,
+      pinned: true,
+      defaultProviderId: conv.providerId,
+      defaultModelId: conv.modelId,
+      temperature: conv.settings.temperature,
+      topP: conv.settings.topP,
+      maxTokens: conv.settings.maxTokens,
+      contextMessages: conv.settings.contextMessages,
+      enableSearch: conv.settings.enableSearch,
+      enableThinking: conv.settings.enableThinking,
+      isBuiltin: false,
+      createdAt: Date.now()
+    }
+    await get().upsertPreset(newPreset)
+    await get().updateConversationSettings(conversationId, { presetId: newPreset.id })
+    return newPreset
+  },
+
   upsertSnippet: async (snippet) => {
     const list = [...get().snippets]
     const idx = list.findIndex((s) => s.id === snippet.id)
@@ -487,7 +604,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
       settings: {
         systemPrompt: preset?.systemPrompt ?? '',
         presetId: preset?.id,
+        entries: cloneEntries(preset?.entries),
+        triggers: cloneTriggers(preset?.triggers),
+        quickReplies: preset?.quickReplies ? [...preset.quickReplies] : undefined,
         temperature: preset?.temperature ?? 0.7,
+        topP: preset?.topP,
         maxTokens: preset?.maxTokens,
         contextMessages: preset?.contextMessages ?? 16,
         enableThinking: preset?.enableThinking ?? true,
@@ -495,7 +616,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
         kbIds: [],
         mcpServerIds: []
       },
-      messages: [],
+      messages: preset?.firstMessage?.trim()
+        ? [
+            {
+              id: uid(),
+              role: 'assistant',
+              content: applyPromptVariables(preset.firstMessage.trim(), 'Desktop', {
+                model: resolved.modelId,
+                user: '用户',
+                assistant: preset.name
+              }),
+              createdAt: Date.now()
+            }
+          ]
+        : [],
       createdAt: Date.now(),
       updatedAt: Date.now()
     }

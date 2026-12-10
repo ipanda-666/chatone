@@ -217,6 +217,55 @@ export const BUILTIN_PRESETS: AssistantPreset[] = [
     contextMessages: 10,
     isBuiltin: true,
     createdAt: 1700000000007
+  },
+  {
+    id: 'preset-story',
+    name: '沉浸式创作与互动伙伴',
+    icon: '🎭',
+    category: '创作互动',
+    description: '内置模块化条目开关、深度防忘约束、开场白与关键词触发规则示例。',
+    systemPrompt:
+      '你是一位擅长沉浸式故事创作与情境对话的伙伴。请保持叙事连贯、细节生动，并尊重用户的每一次选择与设定。',
+    firstMessage:
+      '灯光微暗，桌面上的笔记本刚刚翻开第一页。\n\n「你想先设定一个故事背景，还是直接从一段对话场景开始？」',
+    pinned: true,
+    entries: [
+      {
+        id: 'entry-style',
+        name: '画面感与节奏控制',
+        content: '描写时注重环境氛围、动作细节与对话张力，避免空洞总结，每次推进适度留白以便互动。',
+        enabled: true,
+        role: 'system',
+        position: 'top'
+      },
+      {
+        id: 'entry-depth-rule',
+        name: '贴近上下文约束（防忘规则）',
+        content: '[即时提醒] 回复需紧扣当前场景状态与人物语气，不要替用户做决定或总结大道理。',
+        enabled: true,
+        role: 'system',
+        position: 'depth',
+        depth: 1
+      }
+    ],
+    triggers: [
+      {
+        id: 'trig-world',
+        name: '世界观/设定补充触发',
+        keywords: ['设定集', '世界观', '背景规则'],
+        content: '[触发补充] 当讨论世界观或规则设定时，优先保持时间线与能力体系前后一致，如有未定义细节可主动询问用户确认。',
+        enabled: true,
+        role: 'system',
+        position: 'depth',
+        depth: 1,
+        scanDepth: 4
+      }
+    ],
+    quickReplies: ['继续推进剧情', '换个视角描写', '总结当前状态与线索'],
+    temperature: 0.85,
+    contextMessages: 24,
+    isBuiltin: true,
+    createdAt: 1700000000008
   }
 ]
 
@@ -273,17 +322,25 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   }
 }
 
-export function applyPromptVariables(template: string, osName = 'Desktop'): string {
+export function applyPromptVariables(
+  template: string,
+  osName = 'Desktop',
+  extra?: { model?: string; user?: string; assistant?: string }
+): string {
   if (!template) return ''
   const now = new Date()
   const pad = (n: number) => String(n).padStart(2, '0')
   const date = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`
   const time = `${pad(now.getHours())}:${pad(now.getMinutes())}`
   const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六']
-  return template
+  let out = template
     .replaceAll('{{date}}', date)
     .replaceAll('{{time}}', time)
     .replaceAll('{{datetime}}', `${date} ${time}`)
     .replaceAll('{{weekday}}', weekdays[now.getDay()])
     .replaceAll('{{os}}', osName)
+  if (extra?.model) out = out.replaceAll('{{model}}', extra.model)
+  if (extra?.user) out = out.replaceAll('{{user}}', extra.user)
+  if (extra?.assistant) out = out.replaceAll('{{assistant}}', extra.assistant)
+  return out
 }

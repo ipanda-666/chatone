@@ -6,6 +6,9 @@ directories:
 files:
   - "!**/.vscode/*"
   - "!src/*"
+  - "!docs/*"
+  - "!dist/**"
+  - "!dist-*/**"
   - "!electron.vite.config.*"
   - "!tsconfig.*"
 asarUnpack:

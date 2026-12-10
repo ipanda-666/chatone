@@ -98,9 +98,38 @@ export interface ChatMessage {
   activeVariantIndex?: number
 }
 
+export type PromptRole = 'system' | 'user' | 'assistant'
+
+export type PromptPosition = 'top' | 'bottom' | 'depth'
+
+export interface PromptEntry {
+  id: string
+  name: string
+  content: string
+  enabled: boolean
+  role: PromptRole
+  position: PromptPosition
+  depth?: number
+}
+
+export interface KeywordTrigger {
+  id: string
+  name: string
+  keywords: string[]
+  content: string
+  enabled: boolean
+  role: PromptRole
+  position: PromptPosition
+  depth?: number
+  scanDepth?: number
+}
+
 export interface ConversationSettings {
   systemPrompt?: string
   presetId?: string
+  entries?: PromptEntry[]
+  triggers?: KeywordTrigger[]
+  quickReplies?: string[]
   temperature?: number
   topP?: number
   maxTokens?: number
@@ -133,9 +162,15 @@ export interface AssistantPreset {
   category: string
   description: string
   systemPrompt: string
+  firstMessage?: string
+  entries?: PromptEntry[]
+  triggers?: KeywordTrigger[]
+  quickReplies?: string[]
+  pinned?: boolean
   defaultProviderId?: string
   defaultModelId?: string
   temperature?: number
+  topP?: number
   maxTokens?: number
   contextMessages?: number
   enableSearch?: boolean

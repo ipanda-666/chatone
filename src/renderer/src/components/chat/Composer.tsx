@@ -52,7 +52,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
   const setQuotedText = useAppStore((s) => s.setQuotedText)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
-  const setConversationModel = useAppStore((s) => s.setConversationModel)
+  const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
   const sendMessage = useAppStore((s) => s.sendMessage)
   const stopStreaming = useAppStore((s) => s.stopStreaming)
 
@@ -143,12 +143,14 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
   const filteredPresets = useMemo(() => {
     if (atMatch === null) return []
-    return presets.filter(
-      (p) =>
-        p.name.toLowerCase().includes(atMatch) ||
-        p.category.toLowerCase().includes(atMatch) ||
-        p.description.toLowerCase().includes(atMatch)
-    )
+    return [...presets]
+      .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+      .filter(
+        (p) =>
+          p.name.toLowerCase().includes(atMatch) ||
+          p.category.toLowerCase().includes(atMatch) ||
+          p.description.toLowerCase().includes(atMatch)
+      )
   }, [presets, atMatch])
 
   const showSlashMenu = slashQuery !== null && filteredSnippets.length > 0
@@ -169,18 +171,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       setText((prev) =>
         prev.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : '')).trimStart()
       )
-      await updateConversationSettings(conversation.id, {
-        presetId: preset.id,
-        systemPrompt: preset.systemPrompt,
-        temperature: preset.temperature ?? convSettings.temperature,
-        maxTokens: preset.maxTokens ?? convSettings.maxTokens,
-        contextMessages: preset.contextMessages ?? convSettings.contextMessages,
-        enableSearch: preset.enableSearch ?? convSettings.enableSearch,
-        enableThinking: preset.enableThinking ?? convSettings.enableThinking
-      })
-      if (preset.defaultProviderId && preset.defaultModelId) {
-        await setConversationModel(conversation.id, preset.defaultProviderId, preset.defaultModelId)
-      }
+      await applyPresetToConversation(conversation.id, preset, 'all')
       setPresetNotice(`已应用预设：${preset.icon} ${preset.name}`)
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
       noticeTimerRef.current = window.setTimeout(() => setPresetNotice(null), 2200)
@@ -459,6 +450,26 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
           >
             <X className="h-3.5 w-3.5" />
           </button>
+        </div>
+      )}
+
+      {/* Quick Replies Bar */}
+      {convSettings.quickReplies && convSettings.quickReplies.length > 0 && (
+        <div className="mb-2 flex flex-wrap items-center gap-1.5">
+          {convSettings.quickReplies.map((reply, idx) => (
+            <button
+              key={`${idx}-${reply}`}
+              type="button"
+              onClick={() => {
+                setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${reply}` : reply))
+                textareaRef.current?.focus()
+              }}
+              title="点击填入输入框"
+              className="rounded-full border border-zinc-200 bg-zinc-50 px-2.5 py-1 text-[11px] font-medium text-zinc-600 transition-colors hover:border-indigo-300 hover:bg-indigo-50 hover:text-indigo-700 dark:border-white/10 dark:bg-white/[0.04] dark:text-zinc-300 dark:hover:border-indigo-500/40 dark:hover:bg-indigo-500/15 dark:hover:text-indigo-200"
+            >
+              {reply}
+            </button>
+          ))}
         </div>
       )}
 

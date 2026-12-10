@@ -4,6 +4,7 @@ import { useAppStore, type NavTab } from '@/store/useAppStore'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { ArtifactDrawer } from '@/components/layout/ArtifactDrawer'
 import { WorkPanel } from '@/components/layout/WorkPanel'
+import { PresetDrawer } from '@/components/layout/PresetDrawer'
 import { ChatView } from '@/components/chat/ChatView'
 import { CompareView } from '@/components/compare/CompareView'
 import { PresetsView } from '@/components/presets/PresetsView'
@@ -121,6 +122,7 @@ export default function App() {
           <div className="min-w-0 flex-1 overflow-hidden">
             <ChatView />
           </div>
+          <PresetDrawer />
           <WorkPanel />
           <ArtifactDrawer />
         </div>

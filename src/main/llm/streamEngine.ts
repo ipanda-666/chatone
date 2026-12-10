@@ -6,6 +6,8 @@ import type {
   ChatStreamRequest,
   KBCitation,
   ModelInfo,
+  PromptPosition,
+  PromptRole,
   ProviderConfig,
   SearchCitation,
   ToolCallRecord
@@ -41,9 +43,94 @@ interface RoundResult {
 }
 
 type LoopMsg =
+  | { role: 'system'; content: string }
   | { role: 'user'; msg: ChatMessage }
   | { role: 'assistant'; content: string; reasoning?: string; toolCalls?: ParsedToolCall[] }
   | { role: 'tool'; toolCallId: string; apiName: string; content: string }
+
+interface ActiveInjection {
+  role: PromptRole
+  position: PromptPosition
+  depth: number
+  content: string
+}
+
+function matchesTriggerKeyword(keyword: string, haystack: string): boolean {
+  const kw = keyword.trim()
+  if (!kw) return false
+  const regexMatch = kw.match(/^\/(.+)\/([gimsuy]*)$/)
+  if (regexMatch) {
+    try {
+      const flags = regexMatch[2].replace(/[gy]/g, '')
+      return new RegExp(regexMatch[1], flags).test(haystack)
+    } catch {
+      return false
+    }
+  }
+  return haystack.toLowerCase().includes(kw.toLowerCase())
+}
+
+function collectActiveInjections(
+  settings: ChatStreamRequest['settings'],
+  nonSystemMessages: ChatMessage[],
+  osName: string,
+  modelId: string
+): ActiveInjection[] {
+  const result: ActiveInjection[] = []
+  const varExtra = { model: modelId, user: '用户' }
+
+  for (const entry of settings.entries ?? []) {
+    if (!entry.enabled || !entry.content?.trim()) continue
+    const resolved = applyPromptVariables(entry.content.trim(), osName, varExtra)
+    if (!resolved) continue
+    result.push({
+      role: entry.role || 'system',
+      position: entry.position || 'top',
+      depth: Math.max(0, Math.round(entry.depth ?? 0)),
+      content: resolved
+    })
+  }
+
+  for (const trig of settings.triggers ?? []) {
+    if (!trig.enabled || !trig.content?.trim() || !trig.keywords?.length) continue
+    const scanDepth = Math.max(1, Math.round(trig.scanDepth ?? 4))
+    const recentText = nonSystemMessages
+      .slice(-scanDepth)
+      .map((m) => buildUserTextWithAttachments(m))
+      .join('\n')
+    if (!recentText) continue
+    const hit = trig.keywords.some((kw) => matchesTriggerKeyword(kw, recentText))
+    if (!hit) continue
+    const resolved = applyPromptVariables(trig.content.trim(), osName, varExtra)
+    if (!resolved) continue
+    result.push({
+      role: trig.role || 'system',
+      position: trig.position || 'depth',
+      depth: Math.max(0, Math.round(trig.depth ?? 1)),
+      content: resolved
+    })
+  }
+
+  return result
+}
+
+function injectionToLoopMsg(inj: ActiveInjection): LoopMsg {
+  if (inj.role === 'user') {
+    return {
+      role: 'user',
+      msg: {
+        id: randomUUID(),
+        role: 'user',
+        content: inj.content,
+        createdAt: Date.now()
+      }
+    }
+  }
+  if (inj.role === 'assistant') {
+    return { role: 'assistant', content: inj.content }
+  }
+  return { role: 'system', content: inj.content }
+}
 
 function cleanBaseUrl(url: string): string {
   return url.trim().replace(/\/+$/, '')
@@ -406,12 +493,35 @@ export class StreamEngine {
 
     try {
       const osName = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'
+      const nonSystemMessages = req.messages.filter((m) => m.role !== 'system')
+      const activeInjections = collectActiveInjections(
+        req.settings,
+        nonSystemMessages,
+        osName,
+        req.modelId
+      )
+
       const systemParts: string[] = []
       if (req.globalSystemPrompt?.trim()) {
-        systemParts.push(applyPromptVariables(req.globalSystemPrompt.trim(), osName))
+        systemParts.push(
+          applyPromptVariables(req.globalSystemPrompt.trim(), osName, {
+            model: req.modelId,
+            user: '用户'
+          })
+        )
       }
       if (req.settings.systemPrompt?.trim()) {
-        systemParts.push(applyPromptVariables(req.settings.systemPrompt.trim(), osName))
+        systemParts.push(
+          applyPromptVariables(req.settings.systemPrompt.trim(), osName, {
+            model: req.modelId,
+            user: '用户'
+          })
+        )
+      }
+      for (const inj of activeInjections) {
+        if (inj.position === 'top' && inj.role === 'system') {
+          systemParts.push(inj.content)
+        }
       }
 
       const lastUserMsg = [...req.messages].reverse().find((m) => m.role === 'user')
@@ -561,13 +671,12 @@ export class StreamEngine {
 
       const combinedSystemPrompt = systemParts.join('\n\n')
       const maxContext = req.settings.contextMessages ?? 20
-      const nonSystemMessages = req.messages.filter((m) => m.role !== 'system')
       const trimmedMessages =
         maxContext > 0 && nonSystemMessages.length > maxContext
           ? nonSystemMessages.slice(-maxContext)
           : [...nonSystemMessages]
 
-      const loopMessages: LoopMsg[] = trimmedMessages
+      const baseLoopMessages: LoopMsg[] = trimmedMessages
         .filter(
           (m) =>
             m.role === 'user' ||
@@ -578,6 +687,34 @@ export class StreamEngine {
             ? { role: 'user', msg: m }
             : { role: 'assistant', content: m.content }
         )
+
+      const slotBuckets = new Map<number, LoopMsg[]>()
+      const addAtSlot = (slotIdx: number, msg: LoopMsg) => {
+        const arr = slotBuckets.get(slotIdx) ?? []
+        arr.push(msg)
+        slotBuckets.set(slotIdx, arr)
+      }
+
+      for (const inj of activeInjections) {
+        if (inj.position === 'top' && inj.role === 'system') continue
+        if (inj.position === 'top') {
+          addAtSlot(0, injectionToLoopMsg(inj))
+        } else if (inj.position === 'bottom') {
+          addAtSlot(baseLoopMessages.length, injectionToLoopMsg(inj))
+        } else {
+          const slot = Math.max(0, baseLoopMessages.length - inj.depth)
+          addAtSlot(slot, injectionToLoopMsg(inj))
+        }
+      }
+
+      const loopMessages: LoopMsg[] = []
+      for (let idx = 0; idx <= baseLoopMessages.length; idx++) {
+        const injectedHere = slotBuckets.get(idx)
+        if (injectedHere) loopMessages.push(...injectedHere)
+        if (idx < baseLoopMessages.length) {
+          loopMessages.push(baseLoopMessages[idx])
+        }
+      }
 
       const maxRounds = unifiedTools.length > 0 ? 8 : 1
 
@@ -754,7 +891,9 @@ export class StreamEngine {
     if (systemPrompt) apiMessages.push({ role: 'system', content: systemPrompt })
 
     for (const item of loopMessages) {
-      if (item.role === 'user') {
+      if (item.role === 'system') {
+        apiMessages.push({ role: 'system', content: item.content })
+      } else if (item.role === 'user') {
         const text = buildUserTextWithAttachments(item.msg)
         const images = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl)
         if (images.length > 0) {
@@ -940,7 +1079,9 @@ export class StreamEngine {
     const { base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning } = params
     const input: Array<Record<string, unknown>> = []
     for (const item of loopMessages) {
-      if (item.role === 'user') {
+      if (item.role === 'system') {
+        input.push({ role: 'system', content: item.content })
+      } else if (item.role === 'user') {
         const text = buildUserTextWithAttachments(item.msg)
         const images = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl)
         if (images.length > 0) {
@@ -1065,15 +1206,26 @@ export class StreamEngine {
     const { base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning } = params
     const messages: Array<{ role: 'user' | 'assistant'; content: unknown }> = []
 
-    // Anthropic requires first turn to be 'user' and consecutive tool results coalesced into one 'user' message
-    let i = 0
-    while (i < loopMessages.length && loopMessages[i].role !== 'user') {
-      i++
+    const pushAnthropicTurn = (role: 'user' | 'assistant', content: string | Array<Record<string, unknown>>) => {
+      const prev = messages[messages.length - 1]
+      if (prev && prev.role === role) {
+        const prevBlocks: Array<Record<string, unknown>> =
+          typeof prev.content === 'string'
+            ? [{ type: 'text', text: prev.content }]
+            : (prev.content as Array<Record<string, unknown>>)
+        const nextBlocks: Array<Record<string, unknown>> =
+          typeof content === 'string' ? [{ type: 'text', text: content }] : content
+        prev.content = [...prevBlocks, ...nextBlocks]
+        return
+      }
+      messages.push({ role, content })
     }
 
-    for (; i < loopMessages.length; i++) {
+    for (let i = 0; i < loopMessages.length; i++) {
       const item = loopMessages[i]
-      if (item.role === 'user') {
+      if (item.role === 'system') {
+        pushAnthropicTurn('user', `[系统指令]\n${item.content}`)
+      } else if (item.role === 'user') {
         const text = buildUserTextWithAttachments(item.msg) || ' '
         const images = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl)
         if (images.length > 0) {
@@ -1085,9 +1237,9 @@ export class StreamEngine {
               source: { type: 'base64', media_type: parsed.mimeType, data: parsed.base64 }
             }))
           blocks.push({ type: 'text', text: text.trim() || '请查看图片' })
-          messages.push({ role: 'user', content: blocks })
+          pushAnthropicTurn('user', blocks)
         } else {
-          messages.push({ role: 'user', content: text })
+          pushAnthropicTurn('user', text)
         }
       } else if (item.role === 'assistant') {
         if (item.toolCalls && item.toolCalls.length > 0) {
@@ -1096,9 +1248,9 @@ export class StreamEngine {
           for (const tc of item.toolCalls) {
             blocks.push({ type: 'tool_use', id: tc.id, name: tc.apiName, input: tc.args })
           }
-          messages.push({ role: 'assistant', content: blocks })
+          pushAnthropicTurn('assistant', blocks)
         } else if (item.content) {
-          messages.push({ role: 'assistant', content: item.content })
+          pushAnthropicTurn('assistant', item.content)
         }
       } else if (item.role === 'tool') {
         const toolResultBlocks: Array<Record<string, unknown>> = []
@@ -1112,8 +1264,12 @@ export class StreamEngine {
           i++
         }
         i-- // outer loop will increment
-        messages.push({ role: 'user', content: toolResultBlocks })
+        pushAnthropicTurn('user', toolResultBlocks)
       }
+    }
+
+    if (messages.length > 0 && messages[0].role !== 'user') {
+      messages.unshift({ role: 'user', content: ' ' })
     }
 
     const maxTokens = settings.maxTokens && settings.maxTokens > 0 ? settings.maxTokens : 8192
@@ -1227,14 +1383,21 @@ export class StreamEngine {
     const { base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning } = params
     const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = []
 
-    let i = 0
-    while (i < loopMessages.length && loopMessages[i].role !== 'user') {
-      i++
+    const pushGeminiTurn = (role: 'user' | 'model', parts: Array<Record<string, unknown>>) => {
+      if (parts.length === 0) return
+      const prev = contents[contents.length - 1]
+      if (prev && prev.role === role) {
+        prev.parts.push(...parts)
+        return
+      }
+      contents.push({ role, parts })
     }
 
-    for (; i < loopMessages.length; i++) {
+    for (let i = 0; i < loopMessages.length; i++) {
       const item = loopMessages[i]
-      if (item.role === 'user') {
+      if (item.role === 'system') {
+        pushGeminiTurn('user', [{ text: `[系统指令]\n${item.content}` }])
+      } else if (item.role === 'user') {
         const text = buildUserTextWithAttachments(item.msg)
         const parts: Array<Record<string, unknown>> = [{ text: text || '请查看图片' }]
         for (const att of item.msg.attachments ?? []) {
@@ -1245,7 +1408,7 @@ export class StreamEngine {
             }
           }
         }
-        contents.push({ role: 'user', parts })
+        pushGeminiTurn('user', parts)
       } else if (item.role === 'assistant') {
         const parts: Array<Record<string, unknown>> = []
         if (item.content) parts.push({ text: item.content })
@@ -1255,9 +1418,7 @@ export class StreamEngine {
             ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {})
           })
         }
-        if (parts.length > 0) {
-          contents.push({ role: 'model', parts })
-        }
+        pushGeminiTurn('model', parts)
       } else if (item.role === 'tool') {
         const fnParts: Array<Record<string, unknown>> = []
         while (i < loopMessages.length && loopMessages[i].role === 'tool') {
@@ -1271,8 +1432,12 @@ export class StreamEngine {
           i++
         }
         i--
-        contents.push({ role: 'user', parts: fnParts })
+        pushGeminiTurn('user', fnParts)
       }
+    }
+
+    if (contents.length > 0 && contents[0].role !== 'user') {
+      contents.unshift({ role: 'user', parts: [{ text: ' ' }] })
     }
 
     const body: Record<string, unknown> = { contents }
@@ -1391,7 +1556,9 @@ export class StreamEngine {
     if (systemPrompt) messages.push({ role: 'system', content: systemPrompt })
 
     for (const item of loopMessages) {
-      if (item.role === 'user') {
+      if (item.role === 'system') {
+        messages.push({ role: 'system', content: item.content })
+      } else if (item.role === 'user') {
         const images = (item.msg.attachments ?? [])
           .filter((a) => a.type === 'image' && a.dataUrl)
           .map((a) => parseDataUrl(a.dataUrl!)?.base64)
