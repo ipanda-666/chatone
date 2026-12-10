@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookMarked,
-  Columns3,
   CornerDownLeft,
   Database,
   MessageSquare,
@@ -28,12 +27,6 @@ const TAB_ITEMS: Array<{ tab: NavTab; label: string; subtitle: string; icon: Rea
     label: '对话工作台',
     subtitle: '返回 AI 对话与 Agent 工作区',
     icon: <MessageSquare className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-  },
-  {
-    tab: 'compare',
-    label: '多模型 Arena 对比',
-    subtitle: '同时对比 2~4 个模型的输出',
-    icon: <Columns3 className="h-4 w-4 text-sky-500" />
   },
   {
     tab: 'presets',

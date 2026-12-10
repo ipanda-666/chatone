@@ -7,7 +7,6 @@ import type {
   Attachment,
   ChatMessage,
   ChatStreamEvent,
-  CompareSession,
   Conversation,
   ConversationSettings,
   KnowledgeBase,
@@ -26,7 +25,7 @@ import { CHATPP_STYLE_CONTRACT_PROMPT } from '@/lib/beautifyPacks'
 import { cloneEntries, cloneRegexRules, cloneTriggers } from '@/lib/presetUtils'
 import { uid } from '@/lib/utils'
 
-export type NavTab = 'chat' | 'compare' | 'presets' | 'knowledge' | 'mcp' | 'settings'
+export type NavTab = 'chat' | 'presets' | 'knowledge' | 'mcp' | 'settings'
 export type SettingsTab = 'providers' | 'search' | 'beautify' | 'general' | 'backup'
 
 export interface ArtifactState {
@@ -44,13 +43,6 @@ interface StreamingTarget {
   startedAt: number
 }
 
-interface CompareStreamTarget {
-  kind: 'compare'
-  sessionId: string
-  targetId: string
-  startedAt: number
-}
-
 interface OneShotStreamTarget {
   kind: 'oneshot'
   buffer: string
@@ -58,7 +50,7 @@ interface OneShotStreamTarget {
   reject: (err: Error) => void
 }
 
-type ActiveStreamTarget = StreamingTarget | CompareStreamTarget | OneShotStreamTarget
+type ActiveStreamTarget = StreamingTarget | OneShotStreamTarget
 
 const streamTargets = new Map<string, ActiveStreamTarget>()
 let streamUnsubscribe: (() => void) | null = null
@@ -132,7 +124,6 @@ export interface AppStore {
   mcpStatuses: Record<string, MCPServerStatus>
   streamingByConv: Record<string, { requestId: string; messageId: string }>
   pendingApprovals: AgentApprovalRequest[]
-  compareSessions: CompareSession[]
 
   bootstrap: () => Promise<void>
   setActiveTab: (tab: NavTab) => void
@@ -230,18 +221,6 @@ export interface AppStore {
   switchMessageVariant: (conversationId: string, messageId: string, index: number) => Promise<void>
   deleteMessage: (conversationId: string, messageId: string) => Promise<void>
 
-  runComparePrompt: (
-    prompt: string,
-    targets: Array<{ providerId: string; modelId: string; label: string }>
-  ) => Promise<void>
-  stopCompareSession: (sessionId: string) => Promise<void>
-  continueCompareInChat: (
-    prompt: string,
-    providerId: string,
-    modelId: string,
-    answer: string
-  ) => Promise<void>
-
   createKnowledgeBase: (input: {
     name: string
     description: string
@@ -294,7 +273,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
   mcpStatuses: {},
   streamingByConv: {},
   pendingApprovals: [],
-  compareSessions: [],
 
   bootstrap: async () => {
     if (get().initialized) return
@@ -413,7 +391,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             streamTargets.delete(ev.requestId)
             void enqueueSaveConversations(get().conversations).catch(() => {})
           }
-        } else if (target.kind === 'oneshot') {
+        } else {
           if (ev.type === 'delta') {
             target.buffer += ev.text
           } else if (ev.type === 'done') {
@@ -422,27 +400,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
           } else if (ev.type === 'error') {
             streamTargets.delete(ev.requestId)
             target.reject(new Error(ev.error))
-          }
-        } else {
-          set((state) => ({
-            compareSessions: state.compareSessions.map((sess) => {
-              if (sess.id !== target.sessionId) return sess
-              return {
-                ...sess,
-                targets: sess.targets.map((t) => {
-                  if (t.id !== target.targetId) return t
-                  if (ev.type === 'delta') return { ...t, content: t.content + ev.text }
-                  if (ev.type === 'reasoning')
-                    return { ...t, reasoning: (t.reasoning ?? '') + ev.text }
-                  if (ev.type === 'done') return { ...t, status: 'done', durationMs: ev.durationMs }
-                  if (ev.type === 'error') return { ...t, status: 'error', error: ev.error }
-                  return t
-                })
-              }
-            })
-          }))
-          if (ev.type === 'done' || ev.type === 'error') {
-            streamTargets.delete(ev.requestId)
           }
         }
       })
@@ -1642,137 +1599,6 @@ ${prompt}
     await enqueueSaveConversations(next)
   },
 
-  runComparePrompt: async (prompt, targets) => {
-    const state = get()
-    const sessionId = uid()
-    const compareTargets = targets.map((t) => ({
-      id: uid(),
-      providerId: t.providerId,
-      modelId: t.modelId,
-      label: t.label,
-      content: '',
-      reasoning: '',
-      status: 'streaming' as const
-    }))
-
-    const session: CompareSession = {
-      id: sessionId,
-      prompt,
-      targets: compareTargets,
-      createdAt: Date.now()
-    }
-
-    set((s) => ({ compareSessions: [session, ...s.compareSessions] }))
-
-    const userMsg: ChatMessage = {
-      id: uid(),
-      role: 'user',
-      content: prompt,
-      createdAt: Date.now()
-    }
-
-    await Promise.all(
-      compareTargets.map(async (target) => {
-        const markError = (errMsg: string) => {
-          streamTargets.delete(target.id)
-          set((s) => ({
-            compareSessions: s.compareSessions.map((sess) =>
-              sess.id === sessionId
-                ? {
-                    ...sess,
-                    targets: sess.targets.map((t) =>
-                      t.id === target.id ? { ...t, status: 'error', error: errMsg } : t
-                    )
-                  }
-                : sess
-            )
-          }))
-        }
-
-        const provider = state.providers.find((p) => p.id === target.providerId && p.enabled)
-        if (!provider) {
-          markError('模型服务商未启用或已被删除')
-          return
-        }
-
-        const requestId = target.id
-        streamTargets.set(requestId, {
-          kind: 'compare',
-          sessionId,
-          targetId: target.id,
-          startedAt: Date.now()
-        })
-
-        try {
-          await getBridge().startChatStream({
-            requestId,
-            conversationId: sessionId,
-            provider,
-            modelId: target.modelId,
-            messages: [userMsg],
-            settings: { temperature: 0.7, enableThinking: true },
-            globalSystemPrompt: state.settings.useGlobalSystemPrompt
-              ? state.settings.globalSystemPrompt
-              : '',
-            webSearchConfig: state.settings.webSearch
-          })
-        } catch (err) {
-          markError(err instanceof Error ? err.message : String(err))
-        }
-      })
-    )
-  },
-
-  stopCompareSession: async (sessionId) => {
-    const sess = get().compareSessions.find((s) => s.id === sessionId)
-    if (!sess) return
-    await Promise.allSettled(
-      sess.targets.map(async (t) => {
-        if (t.status === 'streaming') {
-          try {
-            await getBridge().abortChatStream(t.id)
-          } finally {
-            streamTargets.delete(t.id)
-          }
-        }
-      })
-    )
-    set((s) => ({
-      compareSessions: s.compareSessions.map((item) =>
-        item.id === sessionId
-          ? {
-              ...item,
-              targets: item.targets.map((t) =>
-                t.status === 'streaming' ? { ...t, status: 'done' } : t
-              )
-            }
-          : item
-      )
-    }))
-  },
-
-  continueCompareInChat: async (prompt, providerId, modelId, answer) => {
-    const conv = await get().createConversation({
-      title: `对比延续: ${prompt.slice(0, 18)}`,
-      providerId,
-      modelId
-    })
-    const msgs: ChatMessage[] = [
-      { id: uid(), role: 'user', content: prompt, createdAt: Date.now() },
-      {
-        id: uid(),
-        role: 'assistant',
-        content: answer,
-        providerId,
-        modelId,
-        createdAt: Date.now()
-      }
-    ]
-    const next = get().conversations.map((c) => (c.id === conv.id ? { ...c, messages: msgs } : c))
-    set({ conversations: next, activeConversationId: conv.id, activeTab: 'chat' })
-    await enqueueSaveConversations(next)
-  },
-
   createKnowledgeBase: async (input) => {
     const kb: KnowledgeBase = {
       id: uid(),
@@ -1922,11 +1748,7 @@ ${prompt}
   applySnapshot: async (snap) => {
     const bridge = getBridge()
     const activeConvIds = Object.keys(get().streamingByConv)
-    const activeCompareIds = get().compareSessions.map((s) => s.id)
-    await Promise.allSettled([
-      ...activeConvIds.map((cid) => get().stopStreaming(cid)),
-      ...activeCompareIds.map((sid) => get().stopCompareSession(sid))
-    ])
+    await Promise.allSettled(activeConvIds.map((cid) => get().stopStreaming(cid)))
     streamTargets.clear()
 
     let conversations = snap.conversations ?? []
@@ -1970,7 +1792,6 @@ ${prompt}
       mcpStatuses: statusMap,
       streamingByConv: {},
       pendingApprovals: [],
-      compareSessions: [],
       quotedText: null,
       artifact: { open: false, title: '', language: 'html', code: '' }
     })

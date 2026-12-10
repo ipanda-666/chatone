@@ -336,25 +336,6 @@ export interface AppSettings {
   webdav?: WebDAVConfig
 }
 
-export interface CompareTarget {
-  id: string
-  providerId: string
-  modelId: string
-  label: string
-  content: string
-  reasoning?: string
-  status: 'idle' | 'streaming' | 'done' | 'error'
-  error?: string
-  durationMs?: number
-}
-
-export interface CompareSession {
-  id: string
-  prompt: string
-  targets: CompareTarget[]
-  createdAt: number
-}
-
 export interface AppStateSnapshot {
   schemaVersion: 1
   exportedAt: number

@@ -7,7 +7,6 @@ import { WorkPanel } from '@/components/layout/WorkPanel'
 import { PresetDrawer } from '@/components/layout/PresetDrawer'
 import { MemoryDrawer } from '@/components/layout/MemoryDrawer'
 import { ChatView } from '@/components/chat/ChatView'
-import { CompareView } from '@/components/compare/CompareView'
 import { PresetsView } from '@/components/presets/PresetsView'
 import { KnowledgeView } from '@/components/knowledge/KnowledgeView'
 import { MCPView } from '@/components/mcp/MCPView'
@@ -205,11 +204,6 @@ export default function App() {
           <ArtifactDrawer />
         </div>
 
-        {visitedTabs.has('compare') && (
-          <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'compare' && 'hidden')}>
-            <CompareView />
-          </div>
-        )}
         {visitedTabs.has('presets') && (
           <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'presets' && 'hidden')}>
             <PresetsView />

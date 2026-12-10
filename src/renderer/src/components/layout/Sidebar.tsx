@@ -3,7 +3,6 @@ import {
   BookOpen,
   Check,
   ChevronDown,
-  Columns2,
   Download,
   GitBranch,
   MessageSquare,
@@ -31,7 +30,6 @@ import { cn, formatDateGroup } from '@/lib/utils'
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
   { id: 'chat', label: '对话工作台', shortLabel: '对话', icon: MessageSquare },
-  { id: 'compare', label: '多模型对比', shortLabel: '对比', icon: Columns2 },
   { id: 'presets', label: '提示词与助手预设中心', shortLabel: '预设', icon: Sparkles },
   { id: 'knowledge', label: '本地知识库', shortLabel: '知识库', icon: BookOpen },
   { id: 'mcp', label: 'MCP 工具', shortLabel: 'MCP', icon: Plug },
