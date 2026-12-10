@@ -13,13 +13,16 @@ import type {
   KnowledgeBase,
   MCPServerConfig,
   MCPServerStatus,
+  MemoryCategory,
+  MemoryEntry,
   ModelInfo,
   ProviderConfig,
-  SlashSnippet
+  SlashSnippet,
+  SubagentContextMode
 } from '@shared/types'
 import { applyPromptVariables, DEFAULT_APP_SETTINGS } from '@shared/presets'
 import { getBridge } from '@/lib/bridge'
-import { cloneEntries, cloneTriggers } from '@/lib/presetUtils'
+import { cloneEntries, cloneRegexRules, cloneTriggers } from '@/lib/presetUtils'
 import { uid } from '@/lib/utils'
 
 export type NavTab = 'chat' | 'compare' | 'presets' | 'knowledge' | 'mcp' | 'settings'
@@ -46,7 +49,14 @@ interface CompareStreamTarget {
   startedAt: number
 }
 
-type ActiveStreamTarget = StreamingTarget | CompareStreamTarget
+interface OneShotStreamTarget {
+  kind: 'oneshot'
+  buffer: string
+  resolve: (text: string) => void
+  reject: (err: Error) => void
+}
+
+type ActiveStreamTarget = StreamingTarget | CompareStreamTarget | OneShotStreamTarget
 
 const streamTargets = new Map<string, ActiveStreamTarget>()
 let streamUnsubscribe: (() => void) | null = null
@@ -97,6 +107,12 @@ export interface AppStore {
   sidebarCollapsed: boolean
   workPanelOpen: boolean
   presetDrawerOpen: boolean
+  memoryDrawerOpen: boolean
+  subagentModal: {
+    open: boolean
+    parentConversationId: string | null
+    forkedFromMessageId?: string
+  }
   quickSwitcherOpen: boolean
   artifact: ArtifactState
   quotedText: string | null
@@ -106,6 +122,7 @@ export interface AppStore {
   presets: AssistantPreset[]
   snippets: SlashSnippet[]
   conversations: Conversation[]
+  memories: MemoryEntry[]
   activeConversationId: string | null
   knowledgeBases: KnowledgeBase[]
   mcpServers: MCPServerConfig[]
@@ -119,6 +136,9 @@ export interface AppStore {
   toggleSidebar: () => void
   setWorkPanelOpen: (open: boolean) => void
   setPresetDrawerOpen: (open: boolean) => void
+  setMemoryDrawerOpen: (open: boolean) => void
+  openSubagentModal: (parentConversationId: string, forkedFromMessageId?: string) => void
+  closeSubagentModal: () => void
   setQuickSwitcherOpen: (open: boolean) => void
   openArtifact: (title: string, language: string, code: string) => void
   closeArtifact: () => void
@@ -165,6 +185,29 @@ export interface AppStore {
   togglePinConversation: (id: string) => Promise<void>
   updateConversationSettings: (id: string, patch: Partial<ConversationSettings>) => Promise<void>
   setConversationModel: (id: string, providerId: string, modelId: string) => Promise<void>
+
+  upsertMemory: (entry: MemoryEntry) => Promise<void>
+  deleteMemory: (id: string) => Promise<void>
+  toggleMemoryEnabled: (id: string) => Promise<void>
+  toggleMemoryPinned: (id: string) => Promise<void>
+  extractMemoriesFromConversation: (conversationId: string) => Promise<MemoryEntry[]>
+
+  spawnSubagent: (opts: {
+    parentConversationId: string
+    title: string
+    goal?: string
+    mode: SubagentContextMode
+    forkedFromMessageId?: string
+    providerId?: string
+    modelId?: string
+    initialPrompt?: string
+  }) => Promise<Conversation>
+  handoffSubagentToParent: (opts: {
+    subagentId: string
+    mode: 'raw' | 'ai-summary'
+    customContent?: string
+    alsoSaveMemory?: boolean
+  }) => Promise<{ ok: boolean; summary: string }>
 
   sendMessage: (conversationId: string, text: string, attachments?: Attachment[]) => Promise<void>
   stopStreaming: (conversationId: string) => Promise<void>
@@ -226,6 +269,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
   sidebarCollapsed: false,
   workPanelOpen: false,
   presetDrawerOpen: false,
+  memoryDrawerOpen: false,
+  subagentModal: { open: false, parentConversationId: null },
   quickSwitcherOpen: false,
   artifact: { open: false, title: '', language: 'html', code: '' },
   quotedText: null,
@@ -235,6 +280,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   presets: [],
   snippets: [],
   conversations: [],
+  memories: [],
   activeConversationId: null,
   knowledgeBases: [],
   mcpServers: [],
@@ -360,6 +406,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
             streamTargets.delete(ev.requestId)
             void enqueueSaveConversations(get().conversations).catch(() => {})
           }
+        } else if (target.kind === 'oneshot') {
+          if (ev.type === 'delta') {
+            target.buffer += ev.text
+          } else if (ev.type === 'done') {
+            streamTargets.delete(ev.requestId)
+            target.resolve(target.buffer)
+          } else if (ev.type === 'error') {
+            streamTargets.delete(ev.requestId)
+            target.reject(new Error(ev.error))
+          }
         } else {
           set((state) => ({
             compareSessions: state.compareSessions.map((sess) => {
@@ -403,6 +459,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
         presets: snap.presets,
         snippets: snap.snippets,
         conversations,
+        memories: snap.memories ?? [],
         activeConversationId: conversations[0]?.id ?? null,
         knowledgeBases: snap.knowledgeBases ?? [],
         mcpServers: snap.mcpServers ?? [],
@@ -418,7 +475,20 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setActiveTab: (activeTab) => set({ activeTab }),
   toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
   setWorkPanelOpen: (workPanelOpen) => set({ workPanelOpen }),
-  setPresetDrawerOpen: (presetDrawerOpen) => set({ presetDrawerOpen }),
+  setPresetDrawerOpen: (presetDrawerOpen) =>
+    set((s) => ({
+      presetDrawerOpen,
+      memoryDrawerOpen: presetDrawerOpen ? false : s.memoryDrawerOpen
+    })),
+  setMemoryDrawerOpen: (memoryDrawerOpen) =>
+    set((s) => ({
+      memoryDrawerOpen,
+      presetDrawerOpen: memoryDrawerOpen ? false : s.presetDrawerOpen
+    })),
+  openSubagentModal: (parentConversationId, forkedFromMessageId) =>
+    set({ subagentModal: { open: true, parentConversationId, forkedFromMessageId } }),
+  closeSubagentModal: () =>
+    set({ subagentModal: { open: false, parentConversationId: null, forkedFromMessageId: undefined } }),
   setQuickSwitcherOpen: (quickSwitcherOpen) => set({ quickSwitcherOpen }),
   openArtifact: (title, language, code) => set({ artifact: { open: true, title, language, code } }),
   closeArtifact: () => set((s) => ({ artifact: { ...s.artifact, open: false } })),
@@ -491,7 +561,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       systemPrompt: preset.systemPrompt,
       entries: cloneEntries(preset.entries),
       triggers: cloneTriggers(preset.triggers),
-      quickReplies: preset.quickReplies ? [...preset.quickReplies] : undefined
+      quickReplies: preset.quickReplies ? [...preset.quickReplies] : undefined,
+      customCss: preset.customCss,
+      regexRules: cloneRegexRules(preset.regexRules)
     }
     if (mode === 'all') {
       if (preset.temperature !== undefined) nextSettings.temperature = preset.temperature
@@ -555,6 +627,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
       entries: cloneEntries(conv.settings.entries),
       triggers: cloneTriggers(conv.settings.triggers),
       quickReplies: conv.settings.quickReplies ? [...conv.settings.quickReplies] : undefined,
+      customCss: conv.settings.customCss?.trim() || undefined,
+      regexRules:
+        conv.settings.regexRules && conv.settings.regexRules.length > 0
+          ? cloneRegexRules(conv.settings.regexRules)
+          : undefined,
       pinned: true,
       defaultProviderId: conv.providerId,
       defaultModelId: conv.modelId,
@@ -607,6 +684,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
         entries: cloneEntries(preset?.entries),
         triggers: cloneTriggers(preset?.triggers),
         quickReplies: preset?.quickReplies ? [...preset.quickReplies] : undefined,
+        customCss: preset?.customCss,
+        regexRules: cloneRegexRules(preset?.regexRules),
         temperature: preset?.temperature ?? 0.7,
         topP: preset?.topP,
         maxTokens: preset?.maxTokens,
@@ -645,7 +724,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (get().streamingByConv[id]) {
       await get().stopStreaming(id)
     }
-    const next = get().conversations.filter((c) => c.id !== id)
+    const next = get()
+      .conversations.filter((c) => c.id !== id)
+      .map((c) =>
+        c.parentConversationId === id
+          ? { ...c, parentConversationId: undefined, kind: 'chat' as const }
+          : c
+      )
     let activeId = get().activeConversationId
     if (activeId === id) {
       activeId = next[0]?.id ?? null
@@ -692,6 +777,420 @@ export const useAppStore = create<AppStore>((set, get) => ({
     )
     set({ conversations: next })
     await enqueueSaveConversations(next)
+  },
+
+  upsertMemory: async (entry) => {
+    const list = [...get().memories]
+    const idx = list.findIndex((m) => m.id === entry.id)
+    if (idx >= 0) list[idx] = entry
+    else list.unshift(entry)
+    const saved = await getBridge().saveMemories(list)
+    set({ memories: saved })
+  },
+
+  deleteMemory: async (id) => {
+    const list = get().memories.filter((m) => m.id !== id)
+    const saved = await getBridge().saveMemories(list)
+    set({ memories: saved })
+  },
+
+  toggleMemoryEnabled: async (id) => {
+    const list = get().memories.map((m) =>
+      m.id === id ? { ...m, enabled: !m.enabled, updatedAt: Date.now() } : m
+    )
+    const saved = await getBridge().saveMemories(list)
+    set({ memories: saved })
+  },
+
+  toggleMemoryPinned: async (id) => {
+    const list = get().memories.map((m) =>
+      m.id === id ? { ...m, pinned: !m.pinned, updatedAt: Date.now() } : m
+    )
+    const saved = await getBridge().saveMemories(list)
+    set({ memories: saved })
+  },
+
+  extractMemoriesFromConversation: async (conversationId) => {
+    const state = get()
+    const conv = state.conversations.find((c) => c.id === conversationId)
+    if (!conv || conv.messages.length === 0) {
+      throw new Error('当前对话暂无内容可提炼')
+    }
+    const { provider, modelId } = getActiveModel(state.providers, state.settings, conv)
+    if (!provider || !modelId) {
+      throw new Error('没有可用的模型服务商来执行记忆提炼')
+    }
+
+    const transcript = conv.messages
+      .slice(-18)
+      .map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${m.content.slice(0, 1200)}`)
+      .join('\n\n')
+
+    const rawOutput = await new Promise<string>((resolve, reject) => {
+      const requestId = uid()
+      const timer = window.setTimeout(() => {
+        if (streamTargets.has(requestId)) {
+          streamTargets.delete(requestId)
+          void getBridge().abortChatStream(requestId).catch(() => {})
+          reject(new Error('记忆提炼超时'))
+        }
+      }, 60000)
+
+      streamTargets.set(requestId, {
+        kind: 'oneshot',
+        buffer: '',
+        resolve: (text) => {
+          clearTimeout(timer)
+          resolve(text)
+        },
+        reject: (err) => {
+          clearTimeout(timer)
+          reject(err)
+        }
+      })
+
+      getBridge()
+        .startChatStream({
+          requestId,
+          conversationId,
+          provider,
+          modelId,
+          messages: [
+            {
+              id: uid(),
+              role: 'user',
+              content: `请从以下对话中提炼 1~4 条值得跨窗口长期保留的关键记忆（项目背景、技术决策、用户偏好、角色设定或规则），只输出 JSON 数组，不要 Markdown 代码块，每项格式为 {"title":"简短标题","category":"project|preference|fact|character|rule","content":"精简准确的描述"}：\n\n${transcript}`,
+              createdAt: Date.now()
+            }
+          ],
+          settings: {
+            systemPrompt:
+              '你是一个精确的记忆提炼器。只返回合法 JSON 数组，不要任何多余说明。',
+            disableGlobalMemory: true,
+            temperature: 0.2,
+            enableThinking: false,
+            enableSearch: false
+          },
+          webSearchConfig: state.settings.webSearch
+        })
+        .catch((err) => {
+          clearTimeout(timer)
+          streamTargets.delete(requestId)
+          reject(err instanceof Error ? err : new Error(String(err)))
+        })
+    })
+
+    const cleaned = rawOutput.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')
+    const match = cleaned.match(/\[[\s\S]*\]/)
+    let parsed: Array<{ title?: string; category?: string; content?: string }> = []
+    if (match) {
+      parsed = JSON.parse(match[0]) as Array<{ title?: string; category?: string; content?: string }>
+    }
+    const validCategories: MemoryCategory[] = ['fact', 'preference', 'project', 'character', 'rule']
+    const now = Date.now()
+    const created: MemoryEntry[] = parsed
+      .filter((item) => item && typeof item.content === 'string' && item.content.trim())
+      .slice(0, 5)
+      .map((item, idx) => ({
+        id: uid(),
+        title: (item.title || `对话提炼 ${idx + 1}`).trim().slice(0, 40),
+        content: item.content!.trim(),
+        category: validCategories.includes(item.category as MemoryCategory)
+          ? (item.category as MemoryCategory)
+          : 'fact',
+        enabled: true,
+        pinned: false,
+        sourceConversationId: conversationId,
+        createdAt: now + idx,
+        updatedAt: now + idx
+      }))
+
+    if (created.length === 0) {
+      throw new Error('未能从对话中解析出有效记忆条目')
+    }
+
+    const nextMemories = [...created, ...get().memories]
+    const saved = await getBridge().saveMemories(nextMemories)
+    set({ memories: saved })
+    return created
+  },
+
+  spawnSubagent: async (opts) => {
+    const state = get()
+    const parent = state.conversations.find((c) => c.id === opts.parentConversationId)
+    if (!parent) throw new Error('未找到父对话')
+
+    const resolved = getActiveModel(state.providers, state.settings, parent, {
+      providerId: opts.providerId,
+      modelId: opts.modelId
+    })
+
+    let baseMessages: ChatMessage[] = []
+    const sliceMessages = (() => {
+      if (!opts.forkedFromMessageId) return parent.messages
+      const idx = parent.messages.findIndex((m) => m.id === opts.forkedFromMessageId)
+      return idx >= 0 ? parent.messages.slice(0, idx + 1) : parent.messages
+    })()
+
+    if (opts.mode === 'fork') {
+      baseMessages = sliceMessages.map((m) => ({
+        ...structuredClone(m),
+        id: uid()
+      }))
+    } else if (opts.mode === 'summary' && sliceMessages.length > 0) {
+      let summaryText = ''
+      if (resolved.provider && resolved.modelId) {
+        try {
+          const transcript = sliceMessages
+            .slice(-14)
+            .map((m) => `${m.role === 'user' ? '用户' : '助手'}: ${m.content.slice(0, 900)}`)
+            .join('\n\n')
+
+          summaryText = await new Promise<string>((resolve, reject) => {
+            const requestId = uid()
+            const timer = window.setTimeout(() => {
+              if (streamTargets.has(requestId)) {
+                streamTargets.delete(requestId)
+                void getBridge().abortChatStream(requestId).catch(() => {})
+                reject(new Error('timeout'))
+              }
+            }, 30000)
+
+            streamTargets.set(requestId, {
+              kind: 'oneshot',
+              buffer: '',
+              resolve: (text) => {
+                clearTimeout(timer)
+                resolve(text)
+              },
+              reject: (err) => {
+                clearTimeout(timer)
+                reject(err)
+              }
+            })
+
+            getBridge()
+              .startChatStream({
+                requestId,
+                conversationId: parent.id,
+                provider: resolved.provider!,
+                modelId: resolved.modelId,
+                messages: [
+                  {
+                    id: uid(),
+                    role: 'user',
+                    content: `请用 3~6 句精炼要点概括以下主对话的前情提要与已确定结论，供子 Agent 支线快速接手（不要寒暄）：\n\n${transcript}`,
+                    createdAt: Date.now()
+                  }
+                ],
+                settings: {
+                  systemPrompt: '只输出精炼中文前情提要要点。',
+                  disableGlobalMemory: true,
+                  temperature: 0.2,
+                  enableThinking: false,
+                  enableSearch: false
+                },
+                webSearchConfig: state.settings.webSearch
+              })
+              .catch((err) => {
+                clearTimeout(timer)
+                streamTargets.delete(requestId)
+                reject(err)
+              })
+          })
+        } catch {
+          summaryText = ''
+        }
+      }
+
+      if (!summaryText.trim()) {
+        summaryText = sliceMessages
+          .slice(-6)
+          .map(
+            (m) =>
+              `- ${m.role === 'user' ? '用户' : '助手'}: ${m.content.replace(/\s+/g, ' ').slice(0, 180)}`
+          )
+          .join('\n')
+      }
+
+      baseMessages = [
+        {
+          id: uid(),
+          role: 'assistant',
+          content: `**【支线初始化 · 来自主对话《${parent.title}》的前情提要】**\n\n${summaryText.trim()}${
+            opts.goal?.trim() ? `\n\n**当前支线任务目标：** ${opts.goal.trim()}` : ''
+          }`,
+          createdAt: Date.now()
+        }
+      ]
+    } else if (opts.goal?.trim()) {
+      baseMessages = [
+        {
+          id: uid(),
+          role: 'assistant',
+          content: `**【隔离支线子 Agent 已就绪】**\n- 隶属主对话：《${parent.title}》\n- 任务目标：${opts.goal.trim()}\n- 上下文模式：隔离上下文 + 全局共享记忆`,
+          createdAt: Date.now()
+        }
+      ]
+    }
+
+    const goalDirective = opts.goal?.trim()
+      ? `\n\n[子 Agent 支线任务目标]\n你当前正在一个隔离的子 Agent 支线中独立运行，专注于解决以下目标：\n${opts.goal.trim()}`
+      : ''
+
+    const subagent: Conversation = {
+      id: uid(),
+      title: opts.title.trim() || `支线 · ${parent.title}`,
+      kind: 'subagent',
+      parentConversationId: parent.id,
+      forkedFromMessageId: opts.forkedFromMessageId,
+      subagentGoal: opts.goal?.trim() || undefined,
+      providerId: resolved.provider?.id,
+      modelId: resolved.modelId,
+      settings: {
+        ...structuredClone(parent.settings),
+        systemPrompt: `${parent.settings.systemPrompt ?? ''}${goalDirective}`.trim()
+      },
+      messages: baseMessages,
+      createdAt: Date.now(),
+      updatedAt: Date.now()
+    }
+
+    const next = [subagent, ...get().conversations]
+    set({ conversations: next, activeConversationId: subagent.id, activeTab: 'chat' })
+    await enqueueSaveConversations(next)
+
+    if (opts.initialPrompt?.trim()) {
+      void get().sendMessage(subagent.id, opts.initialPrompt.trim())
+    }
+
+    return subagent
+  },
+
+  handoffSubagentToParent: async (opts) => {
+    const state = get()
+    const sub = state.conversations.find((c) => c.id === opts.subagentId)
+    if (!sub || !sub.parentConversationId) {
+      throw new Error('当前对话不是可回传的子 Agent 支线')
+    }
+    const parent = state.conversations.find((c) => c.id === sub.parentConversationId)
+    if (!parent) {
+      throw new Error('关联的主对话已不存在')
+    }
+
+    let summary = opts.customContent?.trim() || ''
+    if (!summary) {
+      if (opts.mode === 'ai-summary' && sub.messages.length > 0) {
+        const { provider, modelId } = getActiveModel(state.providers, state.settings, sub)
+        if (provider && modelId) {
+          const transcript = sub.messages
+            .slice(-16)
+            .map((m) => `${m.role === 'user' ? '用户' : '子Agent'}: ${m.content.slice(0, 1200)}`)
+            .join('\n\n')
+          summary = await new Promise<string>((resolve, reject) => {
+            const requestId = uid()
+            const timer = window.setTimeout(() => {
+              if (streamTargets.has(requestId)) {
+                streamTargets.delete(requestId)
+                void getBridge().abortChatStream(requestId).catch(() => {})
+                reject(new Error('支线总结超时'))
+              }
+            }, 60000)
+
+            streamTargets.set(requestId, {
+              kind: 'oneshot',
+              buffer: '',
+              resolve: (text) => {
+                clearTimeout(timer)
+                resolve(text)
+              },
+              reject: (err) => {
+                clearTimeout(timer)
+                reject(err)
+              }
+            })
+
+            getBridge()
+              .startChatStream({
+                requestId,
+                conversationId: sub.id,
+                provider,
+                modelId,
+                messages: [
+                  {
+                    id: uid(),
+                    role: 'user',
+                    content: `请将以下子 Agent 支线讨论浓缩为一份清晰的结论汇报，以便回传给主对话继续推进：\n\n${transcript}`,
+                    createdAt: Date.now()
+                  }
+                ],
+                settings: {
+                  systemPrompt: '你是一个技术与任务汇报总结助手，请直接输出条理清晰的结论要点。',
+                  disableGlobalMemory: true,
+                  temperature: 0.2,
+                  enableThinking: false,
+                  enableSearch: false
+                },
+                webSearchConfig: state.settings.webSearch
+              })
+              .catch((err) => {
+                clearTimeout(timer)
+                streamTargets.delete(requestId)
+                reject(err instanceof Error ? err : new Error(String(err)))
+              })
+          })
+        }
+      }
+
+      if (!summary.trim()) {
+        const lastAssistant = [...sub.messages]
+          .reverse()
+          .find((m) => m.role === 'assistant' && m.content.trim())
+        summary = lastAssistant?.content.trim() || ''
+      }
+    }
+
+    if (!summary) {
+      throw new Error('子 Agent 支线暂无可回传的结果')
+    }
+
+    const handoffMsg: ChatMessage = {
+      id: uid(),
+      role: 'assistant',
+      content: `**【子 Agent 支线结论回传 · ${sub.title}】**\n${sub.subagentGoal ? `> 任务目标：${sub.subagentGoal}\n\n` : '\n'}${summary.trim()}`,
+      createdAt: Date.now()
+    }
+
+    const now = Date.now()
+    const nextConvs = get().conversations.map((c) => {
+      if (c.id === parent.id) {
+        return { ...c, messages: [...c.messages, handoffMsg], updatedAt: now }
+      }
+      if (c.id === sub.id) {
+        return { ...c, handoffSummary: summary.trim(), updatedAt: now }
+      }
+      return c
+    })
+
+    set({ conversations: nextConvs, activeConversationId: parent.id, activeTab: 'chat' })
+    await enqueueSaveConversations(nextConvs)
+
+    if (opts.alsoSaveMemory) {
+      const mem: MemoryEntry = {
+        id: uid(),
+        title: `支线结论：${sub.title}`.slice(0, 40),
+        content: summary.trim().slice(0, 1200),
+        category: 'project',
+        enabled: true,
+        pinned: false,
+        sourceConversationId: sub.id,
+        createdAt: now,
+        updatedAt: now
+      }
+      await get().upsertMemory(mem)
+    }
+
+    return { ok: true, summary: summary.trim() }
   },
 
   sendMessage: async (conversationId, text, attachments = []) => {
@@ -1345,6 +1844,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
       presets: snap.presets,
       snippets: snap.snippets,
       conversations,
+      memories: snap.memories ?? [],
       activeConversationId: conversations[0]?.id ?? null,
       knowledgeBases: snap.knowledgeBases ?? [],
       mcpServers: snap.mcpServers ?? [],

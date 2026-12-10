@@ -1,15 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
+  ArrowLeft,
   Bot,
   Brain,
+  BrainCircuit,
   Check,
   ChevronDown,
   Code2,
+  CornerUpLeft,
   Download,
   Eye,
   FolderOpen,
+  GitBranch,
   KeyRound,
+  Loader2,
   MessageSquarePlus,
   Search,
   SlidersHorizontal,
@@ -25,6 +30,7 @@ import { MessageItem } from './MessageItem'
 
 export const ChatView: React.FC = () => {
   const conversations = useAppStore((s) => s.conversations)
+  const memories = useAppStore((s) => s.memories)
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const providers = useAppStore((s) => s.providers)
   const presets = useAppStore((s) => s.presets)
@@ -33,9 +39,11 @@ export const ChatView: React.FC = () => {
   const artifact = useAppStore((s) => s.artifact)
   const workPanelOpen = useAppStore((s) => s.workPanelOpen)
   const presetDrawerOpen = useAppStore((s) => s.presetDrawerOpen)
+  const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen)
 
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const createConversation = useAppStore((s) => s.createConversation)
+  const selectConversation = useAppStore((s) => s.selectConversation)
   const setConversationModel = useAppStore((s) => s.setConversationModel)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
@@ -43,6 +51,9 @@ export const ChatView: React.FC = () => {
   const closeArtifact = useAppStore((s) => s.closeArtifact)
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
   const setPresetDrawerOpen = useAppStore((s) => s.setPresetDrawerOpen)
+  const setMemoryDrawerOpen = useAppStore((s) => s.setMemoryDrawerOpen)
+  const openSubagentModal = useAppStore((s) => s.openSubagentModal)
+  const handoffSubagentToParent = useAppStore((s) => s.handoffSubagentToParent)
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,
@@ -54,6 +65,7 @@ export const ChatView: React.FC = () => {
   const [paramsOpen, setParamsOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportStatus, setExportStatus] = useState<string | null>(null)
+  const [handoffBusy, setHandoffBusy] = useState(false)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
 
   const modelRef = useRef<HTMLDivElement>(null)
@@ -143,6 +155,26 @@ export const ChatView: React.FC = () => {
   const activePreset = presets.find((p) => p.id === activeConv?.settings.presetId)
   const activeEntryCount = (activeConv?.settings.entries ?? []).filter((e) => e.enabled).length
   const activeTriggerCount = (activeConv?.settings.triggers ?? []).filter((t) => t.enabled).length
+  const enabledMemoryCount = useMemo(
+    () => memories.filter((m) => m.enabled).length,
+    [memories]
+  )
+  const parentConv = useMemo(
+    () =>
+      activeConv?.parentConversationId
+        ? conversations.find((c) => c.id === activeConv.parentConversationId) ?? null
+        : null,
+    [conversations, activeConv?.parentConversationId]
+  )
+  const childSubagents = useMemo(
+    () =>
+      activeConv
+        ? conversations
+            .filter((c) => c.parentConversationId === activeConv.id)
+            .sort((a, b) => b.updatedAt - a.updatedAt)
+        : [],
+    [conversations, activeConv?.id]
+  )
   const quickPresets = useMemo(
     () =>
       [...presets]
@@ -569,6 +601,38 @@ export const ChatView: React.FC = () => {
             )}
           </div>
 
+          {/* Sub-Agent Branch Launcher */}
+          <button
+            type="button"
+            onClick={() => openSubagentModal(parentConv ? parentConv.id : activeConv.id)}
+            title="开启隔离支线 / 子 Agent（不污染主窗口上下文）"
+            className="flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-teal-600/35 hover:text-teal-800 dark:hover:text-teal-200 transition-colors"
+          >
+            <GitBranch className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+            <span className="hidden md:inline">子 Agent</span>
+          </button>
+
+          {/* Global Shared Memory Toggle */}
+          <button
+            type="button"
+            onClick={() => setMemoryDrawerOpen(!memoryDrawerOpen)}
+            title="打开/关闭全局跨对话共享记忆库"
+            className={cn(
+              'flex items-center gap-1 rounded-full px-2.5 py-1.5 text-xs font-medium transition-colors',
+              memoryDrawerOpen
+                ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+                : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
+            )}
+          >
+            <BrainCircuit className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
+            <span className="hidden lg:inline">记忆</span>
+            {enabledMemoryCount > 0 && (
+              <span className="rounded-full bg-teal-600/12 px-1.5 py-0.5 text-[10px] font-semibold text-teal-800 dark:bg-teal-400/20 dark:text-teal-200">
+                {enabledMemoryCount}
+              </span>
+            )}
+          </button>
+
           {/* Artifact Toggle */}
           <button
             type="button"
@@ -602,6 +666,82 @@ export const ChatView: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {/* Sub-Agent Context Banner (when inside a sub-agent or parent with active branches) */}
+      {parentConv && (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-teal-600/20 bg-teal-600/[0.06] px-4 py-2 text-xs dark:border-teal-400/20 dark:bg-teal-400/[0.08]">
+          <div className="flex items-center gap-2 min-w-0">
+            <GitBranch className="h-3.5 w-3.5 shrink-0 text-teal-700 dark:text-teal-300" />
+            <span className="truncate font-medium text-teal-900 dark:text-teal-100">
+              隔离支线「{activeConv.title}」
+            </span>
+            <span className="hidden sm:inline truncate text-[11px] text-teal-700/80 dark:text-teal-300/80">
+              · 隶属主对话《{parentConv.title}》
+              {activeConv.subagentGoal ? ` · 目标：${activeConv.subagentGoal}` : ''}
+            </span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => selectConversation(parentConv.id)}
+              className="inline-flex items-center gap-1 rounded-lg border border-teal-600/25 bg-[var(--bg-surface)] px-2.5 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-600/10 dark:border-teal-400/30 dark:text-teal-200"
+            >
+              <ArrowLeft className="h-3 w-3" />
+              返回主对话
+            </button>
+            <button
+              type="button"
+              disabled={handoffBusy || activeConv.messages.length === 0}
+              onClick={() => {
+                setHandoffBusy(true)
+                void handoffSubagentToParent({
+                  subagentId: activeConv.id,
+                  mode: 'ai-summary',
+                  alsoSaveMemory: true
+                })
+                  .catch((err) => {
+                    showExportNotice(err instanceof Error ? err.message : '回传失败')
+                  })
+                  .finally(() => setHandoffBusy(false))
+              }}
+              className="chatpp-btn-primary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-45"
+              title="总结本支线结果并回传到主对话，同时沉淀为全局共享记忆"
+            >
+              {handoffBusy ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <CornerUpLeft className="h-3 w-3" />
+              )}
+              <span>{handoffBusy ? '总结回传中...' : '总结回传主对话'}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {!parentConv && childSubagents.length > 0 && (
+        <div className="flex items-center gap-2 overflow-x-auto border-b border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-4 py-1.5 text-[11px]">
+          <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--text-secondary)]">
+            <GitBranch className="h-3 w-3 text-teal-600 dark:text-teal-400" />
+            子 Agent 支线 ({childSubagents.length}):
+          </span>
+          {childSubagents.map((sub) => {
+            const subStreaming = Boolean(streamingByConv[sub.id])
+            return (
+              <button
+                key={sub.id}
+                type="button"
+                onClick={() => selectConversation(sub.id)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-primary)] hover:border-teal-600/40 hover:text-teal-800 dark:hover:text-teal-200 transition-colors"
+              >
+                {subStreaming && (
+                  <span className="h-1.5 w-1.5 rounded-full bg-teal-500 animate-pulse" />
+                )}
+                <span className="max-w-[160px] truncate">{sub.title}</span>
+              </button>
+            )
+          })}
+        </div>
+      )}
 
       {/* Message List / Empty State */}
       <div className="relative flex-1 min-h-0">

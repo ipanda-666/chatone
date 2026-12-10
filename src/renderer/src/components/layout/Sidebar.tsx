@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Columns2,
   Download,
+  GitBranch,
   MessageSquare,
   Monitor,
   Moon,
@@ -111,16 +112,34 @@ export const Sidebar: React.FC = () => {
         ? '主题：深色（点击切换）'
         : '主题：跟随系统（点击切换）'
 
+  const convIdSet = useMemo(() => new Set(conversations.map((c) => c.id)), [conversations])
+
+  const childrenByParent = useMemo(() => {
+    const map = new Map<string, Conversation[]>()
+    const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)
+    for (const c of sorted) {
+      if (c.parentConversationId && convIdSet.has(c.parentConversationId)) {
+        const arr = map.get(c.parentConversationId) ?? []
+        arr.push(c)
+        map.set(c.parentConversationId, arr)
+      }
+    }
+    return map
+  }, [conversations, convIdSet])
+
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)
-    if (!q) return sorted
+    if (!q) {
+      // When not searching, top-level groups exclude child subagents (which render nested under parents)
+      return sorted.filter((c) => !c.parentConversationId || !convIdSet.has(c.parentConversationId))
+    }
     return sorted.filter(
       (c) =>
         c.title.toLowerCase().includes(q) ||
         c.messages.some((m) => m.content.toLowerCase().includes(q))
     )
-  }, [conversations, searchQuery])
+  }, [conversations, searchQuery, convIdSet])
 
   const pinnedList = useMemo(
     () => filteredConversations.filter((c) => c.pinned),
@@ -185,146 +204,170 @@ export const Sidebar: React.FC = () => {
     }
   }
 
-  const renderConversationRow = (conv: Conversation) => {
+  const renderConversationRow = (conv: Conversation, isNestedChild = false) => {
     const isActive = conv.id === activeConversationId && activeTab === 'chat'
     const isStreaming = Boolean(streamingByConv[conv.id])
     const isEditing = editingId === conv.id
     const showExportMenu = exportMenuId === conv.id
+    const isSubagent = conv.kind === 'subagent' || Boolean(conv.parentConversationId)
+    const nestedChildren =
+      !isNestedChild && !searchQuery.trim() ? childrenByParent.get(conv.id) ?? [] : []
 
     return (
-      <div
-        key={conv.id}
-        onClick={() => {
-          if (!isEditing) selectConversation(conv.id)
-        }}
-        className={cn(
-          'group relative flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition-all cursor-pointer select-none',
-          isActive
-            ? 'bg-white/95 dark:bg-[#191f2a] text-teal-900 dark:text-teal-200 font-medium shadow-xs ring-1 ring-stone-900/[0.06] dark:ring-teal-400/20 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-teal-600 dark:before:bg-teal-400'
-            : 'text-stone-700 hover:bg-stone-900/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.05]'
-        )}
-      >
-        <div className="relative flex-shrink-0">
-          {isStreaming ? (
-            <span className="flex h-2 w-2">
-              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-75" />
-              <span className="relative inline-flex rounded-full h-2 w-2 bg-teal-600 dark:bg-teal-400" />
-            </span>
-          ) : conv.pinned ? (
-            <Pin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
-          ) : (
-            <MessageSquare className="w-3.5 h-3.5 text-stone-400 dark:text-zinc-500" />
+      <div key={conv.id} className="space-y-0.5">
+        <div
+          onClick={() => {
+            if (!isEditing) selectConversation(conv.id)
+          }}
+          className={cn(
+            'group relative flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition-all cursor-pointer select-none',
+            isNestedChild && 'py-1.5',
+            isActive
+              ? 'bg-white/95 dark:bg-[#191f2a] text-teal-900 dark:text-teal-200 font-medium shadow-xs ring-1 ring-stone-900/[0.06] dark:ring-teal-400/20 before:absolute before:left-0 before:top-2 before:bottom-2 before:w-[3px] before:rounded-r-full before:bg-teal-600 dark:before:bg-teal-400'
+              : 'text-stone-700 hover:bg-stone-900/[0.04] dark:text-zinc-300 dark:hover:bg-white/[0.05]'
           )}
-        </div>
-
-        {isEditing ? (
-          <div
-            className="flex-1 flex items-center gap-1 min-w-0"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <input
-              autoFocus
-              value={editingTitle}
-              onChange={(e) => setEditingTitle(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-                  e.preventDefault()
-                  void commitRename(conv.id)
-                } else if (e.key === 'Escape') {
-                  e.preventDefault()
-                  renameCancelledRef.current = true
-                  setEditingId(null)
-                }
-              }}
-              onBlur={() => void commitRename(conv.id)}
-              className="w-full rounded bg-white dark:bg-zinc-900 border border-teal-500 px-1.5 py-0.5 text-xs text-stone-900 dark:text-zinc-100 outline-none"
-            />
-            <button
-              type="button"
-              onMouseDown={(e) => e.preventDefault()}
-              onClick={() => void commitRename(conv.id)}
-              className="p-0.5 text-emerald-600 hover:text-emerald-500"
-              title="保存"
-            >
-              <Check className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        ) : (
-          <span className="flex-1 truncate text-[13px] leading-snug">{conv.title || '新对话'}</span>
-        )}
-
-        {!isEditing && (
-          <div
-            className={cn(
-              'flex items-center gap-0.5 transition-opacity',
-              showExportMenu ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+        >
+          <div className="relative flex-shrink-0">
+            {isStreaming ? (
+              <span className="flex h-2 w-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-teal-400 opacity-75" />
+                <span className="relative inline-flex rounded-full h-2 w-2 bg-teal-600 dark:bg-teal-400" />
+              </span>
+            ) : isSubagent ? (
+              <GitBranch className="w-3.5 h-3.5 text-teal-600 dark:text-teal-400" />
+            ) : conv.pinned ? (
+              <Pin className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400" />
+            ) : (
+              <MessageSquare className="w-3.5 h-3.5 text-stone-400 dark:text-zinc-500" />
             )}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                void togglePinConversation(conv.id)
-              }}
-              className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
-              title={conv.pinned ? '取消置顶' : '置顶对话'}
+          </div>
+
+          {isEditing ? (
+            <div
+              className="flex-1 flex items-center gap-1 min-w-0"
+              onClick={(e) => e.stopPropagation()}
             >
-              {conv.pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
-            </button>
-            <button
-              type="button"
-              onClick={(e) => startRename(conv, e)}
-              className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
-              title="重命名"
+              <input
+                autoFocus
+                value={editingTitle}
+                onChange={(e) => setEditingTitle(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                    e.preventDefault()
+                    void commitRename(conv.id)
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault()
+                    renameCancelledRef.current = true
+                    setEditingId(null)
+                  }
+                }}
+                onBlur={() => void commitRename(conv.id)}
+                className="w-full rounded bg-white dark:bg-zinc-900 border border-teal-500 px-1.5 py-0.5 text-xs text-stone-900 dark:text-zinc-100 outline-none"
+              />
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => void commitRename(conv.id)}
+                className="p-0.5 text-emerald-600 hover:text-emerald-500"
+                title="保存"
+              >
+                <Check className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          ) : (
+            <div className="flex flex-1 items-center gap-1.5 min-w-0">
+              <span className={cn('truncate leading-snug', isNestedChild ? 'text-xs' : 'text-[13px]')}>
+                {conv.title || '新对话'}
+              </span>
+              {isSubagent && (
+                <span className="shrink-0 rounded bg-teal-600/10 px-1 py-0.5 text-[9px] font-medium text-teal-700 dark:bg-teal-400/15 dark:text-teal-300">
+                  支线
+                </span>
+              )}
+            </div>
+          )}
+
+          {!isEditing && (
+            <div
+              className={cn(
+                'flex items-center gap-0.5 transition-opacity',
+                showExportMenu ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+              )}
+              onClick={(e) => e.stopPropagation()}
             >
-              <Pencil className="w-3 h-3" />
-            </button>
-            <div className="relative" ref={showExportMenu ? exportMenuRef : undefined}>
+              {!isSubagent && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    void togglePinConversation(conv.id)
+                  }}
+                  className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  title={conv.pinned ? '取消置顶' : '置顶对话'}
+                >
+                  {conv.pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={(e) => startRename(conv, e)}
+                className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                title="重命名"
+              >
+                <Pencil className="w-3 h-3" />
+              </button>
+              <div className="relative" ref={showExportMenu ? exportMenuRef : undefined}>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setExportMenuId(showExportMenu ? null : conv.id)
+                  }}
+                  className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  title="导出对话"
+                >
+                  <Download className="w-3 h-3" />
+                </button>
+                {showExportMenu && (
+                  <div className="absolute right-0 top-7 z-40 w-32 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg py-1 text-xs">
+                    {(
+                      [
+                        ['markdown', 'Markdown (.md)'],
+                        ['html', '网页 (.html)'],
+                        ['doc', 'Word (.doc)'],
+                        ['json', 'JSON (.json)']
+                      ] as const
+                    ).map(([fmt, label]) => (
+                      <button
+                        key={fmt}
+                        type="button"
+                        onClick={() => void handleExport(conv, fmt)}
+                        className="w-full text-left px-3 py-1.5 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 onClick={(e) => {
                   e.stopPropagation()
-                  setExportMenuId(showExportMenu ? null : conv.id)
+                  void deleteConversation(conv.id)
                 }}
-                className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
-                title="导出对话"
+                className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-500/20 text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+                title="删除对话"
               >
-                <Download className="w-3 h-3" />
+                <Trash2 className="w-3 h-3" />
               </button>
-              {showExportMenu && (
-                <div className="absolute right-0 top-7 z-40 w-32 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-lg py-1 text-xs">
-                  {(
-                    [
-                      ['markdown', 'Markdown (.md)'],
-                      ['html', '网页 (.html)'],
-                      ['doc', 'Word (.doc)'],
-                      ['json', 'JSON (.json)']
-                    ] as const
-                  ).map(([fmt, label]) => (
-                    <button
-                      key={fmt}
-                      type="button"
-                      onClick={() => void handleExport(conv, fmt)}
-                      className="w-full text-left px-3 py-1.5 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              )}
             </div>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation()
-                void deleteConversation(conv.id)
-              }}
-              className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-500/20 text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
-              title="删除对话"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
+          )}
+        </div>
+
+        {nestedChildren.length > 0 && (
+          <div className="ml-3.5 space-y-0.5 border-l border-teal-600/25 pl-2 dark:border-teal-400/25">
+            {nestedChildren.map((child) => renderConversationRow(child, true))}
           </div>
         )}
       </div>
@@ -492,7 +535,7 @@ export const Sidebar: React.FC = () => {
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-zinc-500">
                   置顶对话
                 </div>
-                {pinnedList.map(renderConversationRow)}
+                {pinnedList.map((c) => renderConversationRow(c))}
               </div>
             )}
 
@@ -501,7 +544,7 @@ export const Sidebar: React.FC = () => {
                 <div className="px-2.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-stone-400 dark:text-zinc-500">
                   {group.label}
                 </div>
-                {group.items.map(renderConversationRow)}
+                {group.items.map((c) => renderConversationRow(c))}
               </div>
             ))}
 

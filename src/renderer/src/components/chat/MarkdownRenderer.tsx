@@ -8,12 +8,15 @@ import mermaid from 'mermaid'
 import { Check, Copy, Play } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
+import { splitContentSegments } from '@/lib/displayPipeline'
 import { cn } from '@/lib/utils'
+import { InlineHtmlCard } from './InlineHtmlCard'
 
 interface MarkdownRendererProps {
   content: string
   className?: string
   streaming?: boolean
+  disableInlineHtml?: boolean
 }
 
 function extractText(node: React.ReactNode): string {
@@ -237,7 +240,18 @@ const CodeBlockWrapper: React.FC<CodeBlockWrapperProps> = ({ language, rawCode, 
 }
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
-  ({ content, className, streaming }) => {
+  ({ content, className, streaming, disableInlineHtml }) => {
+    const inlineHtmlMode = useAppStore((s) => s.settings.inlineHtmlMode ?? 'all-html')
+    const segments = useMemo(
+      () =>
+        splitContentSegments(
+          content,
+          disableInlineHtml ? 'off' : inlineHtmlMode,
+          streaming
+        ),
+      [content, disableInlineHtml, inlineHtmlMode, streaming]
+    )
+
     const components = useMemo(
       () => ({
         pre({ children }: { children?: React.ReactNode }) {
@@ -290,13 +304,20 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
 
     return (
       <div className={cn('chatpp-prose text-[14px]', className)}>
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm, remarkMath]}
-          rehypePlugins={[rehypeKatex, rehypeHighlight]}
-          components={components}
-        >
-          {content}
-        </ReactMarkdown>
+        {segments.map((seg, idx) =>
+          seg.type === 'html-card' ? (
+            <InlineHtmlCard key={`card-${idx}`} html={seg.html} label={seg.label} />
+          ) : (
+            <ReactMarkdown
+              key={`md-${idx}`}
+              remarkPlugins={[remarkGfm, remarkMath]}
+              rehypePlugins={[rehypeKatex, rehypeHighlight]}
+              components={components}
+            >
+              {seg.content}
+            </ReactMarkdown>
+          )
+        )}
       </div>
     )
   }

@@ -10,7 +10,7 @@ import {
   Upload,
   X
 } from 'lucide-react'
-import type { AssistantPreset, KeywordTrigger, PromptEntry } from '@shared/types'
+import type { AssistantPreset, KeywordTrigger, PromptEntry, RegexRule } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { parsePresetsJsonText } from '@/lib/presetUtils'
 import { cn } from '@/lib/utils'
@@ -18,6 +18,7 @@ import {
   KeywordTriggersEditor,
   PromptEntriesEditor
 } from '@/components/presets/PromptBlocksEditor'
+import { CustomCssEditor, RegexRulesEditor } from '@/components/presets/BeautifyRulesEditor'
 
 const QUICK_VARS = ['{{date}}', '{{time}}', '{{model}}', '{{user}}']
 
@@ -40,9 +41,10 @@ export const PresetDrawer: React.FC = () => {
     [conversations, activeConversationId]
   )
 
-  const [drawerTab, setDrawerTab] = useState<'current' | 'library'>('current')
+  const [drawerTab, setDrawerTab] = useState<'current' | 'beautify' | 'library'>('current')
   const [promptDraft, setPromptDraft] = useState('')
   const [quickRepliesDraft, setQuickRepliesDraft] = useState('')
+  const [cssDraft, setCssDraft] = useState('')
   const [searchQuery, setSearchQuery] = useState('')
   const [saveFormOpen, setSaveFormOpen] = useState(false)
   const [saveName, setSaveName] = useState('')
@@ -53,6 +55,7 @@ export const PresetDrawer: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null)
 
   const promptTimerRef = useRef<number | null>(null)
+  const cssTimerRef = useRef<number | null>(null)
   const noticeTimerRef = useRef<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
@@ -60,12 +63,14 @@ export const PresetDrawer: React.FC = () => {
   useEffect(() => {
     setPromptDraft(activeConv?.settings.systemPrompt ?? '')
     setQuickRepliesDraft((activeConv?.settings.quickReplies ?? []).join('\n'))
+    setCssDraft(activeConv?.settings.customCss ?? '')
     setSaveFormOpen(false)
   }, [activeConv?.id, activeConv?.settings.presetId])
 
   useEffect(() => {
     return () => {
       if (promptTimerRef.current) clearTimeout(promptTimerRef.current)
+      if (cssTimerRef.current) clearTimeout(cssTimerRef.current)
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
     }
   }, [])
@@ -163,6 +168,7 @@ export const PresetDrawer: React.FC = () => {
   const activePreset = presets.find((p) => p.id === activeConv.settings.presetId)
   const entries: PromptEntry[] = activeConv.settings.entries ?? []
   const triggers: KeywordTrigger[] = activeConv.settings.triggers ?? []
+  const regexRules: RegexRule[] = activeConv.settings.regexRules ?? []
 
   return (
     <aside
@@ -211,7 +217,19 @@ export const PresetDrawer: React.FC = () => {
               : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
           )}
         >
-          当前对话配置
+          当前配置
+        </button>
+        <button
+          type="button"
+          onClick={() => setDrawerTab('beautify')}
+          className={cn(
+            'flex-1 rounded-lg py-1.5 text-xs font-medium transition-colors',
+            drawerTab === 'beautify'
+              ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
+          )}
+        >
+          美化正则
         </button>
         <button
           type="button"
@@ -366,6 +384,39 @@ export const PresetDrawer: React.FC = () => {
                 }}
                 placeholder="例如：继续推进剧情&#10;换个角度总结"
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 py-2 text-xs outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
+              />
+            </div>
+          </div>
+        ) : drawerTab === 'beautify' ? (
+          <div className="space-y-5">
+            <RegexRulesEditor
+              compact
+              rules={regexRules}
+              onChange={(next) =>
+                void updateConversationSettings(activeConv.id, { regexRules: next })
+              }
+            />
+            <div className="border-t border-[var(--border-subtle)] pt-4">
+              <CustomCssEditor
+                title="本对话自定义 CSS（可随预设保存）"
+                value={cssDraft}
+                onChange={(css) => {
+                  setCssDraft(css)
+                  if (cssTimerRef.current) clearTimeout(cssTimerRef.current)
+                  const convId = activeConv.id
+                  cssTimerRef.current = window.setTimeout(() => {
+                    void updateConversationSettings(convId, { customCss: css })
+                  }, 350)
+                }}
+                onBlur={() => {
+                  if (cssTimerRef.current) {
+                    clearTimeout(cssTimerRef.current)
+                    cssTimerRef.current = null
+                  }
+                  if (cssDraft !== (activeConv.settings.customCss ?? '')) {
+                    void updateConversationSettings(activeConv.id, { customCss: cssDraft })
+                  }
+                }}
               />
             </div>
           </div>

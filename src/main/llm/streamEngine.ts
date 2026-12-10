@@ -524,6 +524,40 @@ export class StreamEngine {
         }
       }
 
+      // Global Shared Memory injection across all conversations & sub-agents
+      const appSettings = deps.store.getSettings()
+      if (appSettings.enableGlobalMemory !== false && !req.settings.disableGlobalMemory) {
+        const enabledMemories = deps.store
+          .getMemories()
+          .filter((m) => m.enabled && m.content.trim())
+          .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+
+        if (enabledMemories.length > 0) {
+          const categoryNames: Record<string, string> = {
+            project: '项目',
+            preference: '偏好',
+            fact: '事实',
+            character: '设定',
+            rule: '规则'
+          }
+          const lines: string[] = []
+          let charBudget = 8000
+          for (const mem of enabledMemories.slice(0, 40)) {
+            const cat = categoryNames[mem.category] ?? '记忆'
+            const pinTag = mem.pinned ? '·置顶' : ''
+            const line = `- [${cat}${pinTag}] ${mem.title ? `${mem.title}：` : ''}${mem.content.trim()}`
+            if (lines.length > 0 && charBudget - line.length < 0) break
+            lines.push(line)
+            charBudget -= line.length
+          }
+          if (lines.length > 0) {
+            systemParts.push(
+              `[全局共享记忆库（跨对话与子 Agent 自动共享）]\n以下是用户沉淀的持久化跨窗口上下文，请在回答时自然衔接，无需用户重复说明：\n${lines.join('\n')}`
+            )
+          }
+        }
+      }
+
       const lastUserMsg = [...req.messages].reverse().find((m) => m.role === 'user')
       const lastUserText = lastUserMsg?.content?.trim() ?? ''
 

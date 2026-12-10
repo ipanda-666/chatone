@@ -3,7 +3,8 @@ import type {
   KeywordTrigger,
   PromptEntry,
   PromptPosition,
-  PromptRole
+  PromptRole,
+  RegexRule
 } from '@shared/types'
 import { uid } from './utils'
 
@@ -19,6 +20,13 @@ export function cloneTriggers(triggers?: KeywordTrigger[]): KeywordTrigger[] {
     ...t,
     id: t.id || uid(),
     keywords: [...(t.keywords ?? [])]
+  }))
+}
+
+export function cloneRegexRules(rules?: RegexRule[]): RegexRule[] {
+  return (rules ?? []).map((r) => ({
+    ...r,
+    id: r.id || uid()
   }))
 }
 
@@ -89,6 +97,26 @@ function sanitizeTriggers(raw: unknown): KeywordTrigger[] | undefined {
   return list.length > 0 ? list : undefined
 }
 
+function sanitizeRegexRules(raw: unknown): RegexRule[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const list: RegexRule[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') continue
+    const rec = item as Record<string, unknown>
+    if (typeof rec.pattern !== 'string' || !rec.pattern) continue
+    if (typeof rec.replacement !== 'string') continue
+    list.push({
+      id: typeof rec.id === 'string' && rec.id.trim() ? rec.id : uid(),
+      name: typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : '正则美化规则',
+      pattern: rec.pattern,
+      flags: typeof rec.flags === 'string' ? rec.flags : 'gs',
+      replacement: rec.replacement,
+      enabled: rec.enabled !== false
+    })
+  }
+  return list.length > 0 ? list : undefined
+}
+
 export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
   const parsed = JSON.parse(jsonText) as unknown
   const arr = Array.isArray(parsed) ? parsed : [parsed]
@@ -99,6 +127,8 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
     const rec = item as Record<string, unknown>
     if (typeof rec.name !== 'string' || !rec.name.trim()) continue
     const entries = sanitizeEntries(rec.entries)
+    const regexRules = sanitizeRegexRules(rec.regexRules)
+    const customCss = typeof rec.customCss === 'string' && rec.customCss.trim() ? rec.customCss : undefined
     const systemPrompt = typeof rec.systemPrompt === 'string' ? rec.systemPrompt : ''
     if (!systemPrompt && !entries?.length && typeof rec.firstMessage !== 'string') continue
 
@@ -117,6 +147,8 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
       entries,
       triggers: sanitizeTriggers(rec.triggers),
       quickReplies: quickReplies?.length ? quickReplies : undefined,
+      customCss,
+      regexRules,
       pinned: Boolean(rec.pinned),
       defaultProviderId: typeof rec.defaultProviderId === 'string' ? rec.defaultProviderId : undefined,
       defaultModelId: typeof rec.defaultModelId === 'string' ? rec.defaultModelId : undefined,

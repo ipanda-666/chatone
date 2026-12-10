@@ -18,11 +18,12 @@ import {
 import type { AssistantPreset, SlashSnippet } from '@shared/types'
 import { applyPromptVariables } from '@shared/presets'
 import { useAppStore } from '@/store/useAppStore'
-import { cloneEntries, cloneTriggers, parsePresetsJsonText } from '@/lib/presetUtils'
+import { cloneEntries, cloneRegexRules, cloneTriggers, parsePresetsJsonText } from '@/lib/presetUtils'
 import {
   KeywordTriggersEditor,
   PromptEntriesEditor
 } from '@/components/presets/PromptBlocksEditor'
+import { CustomCssEditor, RegexRulesEditor } from '@/components/presets/BeautifyRulesEditor'
 import { cn, uid } from '@/lib/utils'
 
 const PROMPT_VARIABLES = [
@@ -58,7 +59,7 @@ export function PresetsView() {
   // Preset modal state
   const [editingPreset, setEditingPreset] = useState<AssistantPreset | null>(null)
   const [presetModalOpen, setPresetModalOpen] = useState(false)
-  const [presetModalTab, setPresetModalTab] = useState<'basic' | 'entries' | 'triggers'>('basic')
+  const [presetModalTab, setPresetModalTab] = useState<'basic' | 'entries' | 'triggers' | 'beautify'>('basic')
   const [quickRepliesText, setQuickRepliesText] = useState('')
   const [pasteModalOpen, setPasteModalOpen] = useState(false)
   const [pasteJsonDraft, setPasteJsonDraft] = useState('')
@@ -217,7 +218,8 @@ export function PresetsView() {
     setEditingPreset({
       ...preset,
       entries: cloneEntries(preset.entries) ?? [],
-      triggers: cloneTriggers(preset.triggers) ?? []
+      triggers: cloneTriggers(preset.triggers) ?? [],
+      regexRules: cloneRegexRules(preset.regexRules) ?? []
     })
     setQuickRepliesText((preset.quickReplies ?? []).join('\n'))
     setPresetModalTab('basic')
@@ -231,6 +233,7 @@ export function PresetsView() {
       name: `${preset.name} (副本)`,
       entries: cloneEntries(preset.entries),
       triggers: cloneTriggers(preset.triggers),
+      regexRules: cloneRegexRules(preset.regexRules),
       quickReplies: preset.quickReplies ? [...preset.quickReplies] : undefined,
       pinned: false,
       isBuiltin: false,
@@ -272,6 +275,11 @@ export function PresetsView() {
       triggers:
         editingPreset.triggers && editingPreset.triggers.length > 0
           ? editingPreset.triggers
+          : undefined,
+      customCss: editingPreset.customCss?.trim() || undefined,
+      regexRules:
+        editingPreset.regexRules && editingPreset.regexRules.length > 0
+          ? editingPreset.regexRules
           : undefined,
       temperature: temp,
       topP,
@@ -719,6 +727,11 @@ export function PresetsView() {
                             {preset.triggers!.length} 触发
                           </span>
                         )}
+                        {(preset.regexRules?.length ?? 0) > 0 && (
+                          <span className="rounded bg-emerald-50 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-300">
+                            {preset.regexRules!.length} 美化
+                          </span>
+                        )}
                       </div>
                       <button
                         type="button"
@@ -852,6 +865,18 @@ export function PresetsView() {
                     )}
                   >
                     关键词触发 ({editingPreset.triggers?.length ?? 0})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPresetModalTab('beautify')}
+                    className={cn(
+                      'rounded-md px-2.5 py-1 text-xs font-medium transition',
+                      presetModalTab === 'beautify'
+                        ? 'bg-white text-zinc-900 shadow-xs dark:bg-zinc-900 dark:text-zinc-100'
+                        : 'text-zinc-500 hover:text-zinc-900 dark:text-zinc-400'
+                    )}
+                  >
+                    美化与正则 ({editingPreset.regexRules?.length ?? 0})
                   </button>
                 </div>
               </div>
@@ -1160,11 +1185,25 @@ export function PresetsView() {
                   entries={editingPreset.entries ?? []}
                   onChange={(entries) => setEditingPreset({ ...editingPreset, entries })}
                 />
-              ) : (
+              ) : presetModalTab === 'triggers' ? (
                 <KeywordTriggersEditor
                   triggers={editingPreset.triggers ?? []}
                   onChange={(triggers) => setEditingPreset({ ...editingPreset, triggers })}
                 />
+              ) : (
+                <div className="space-y-5">
+                  <RegexRulesEditor
+                    rules={editingPreset.regexRules ?? []}
+                    onChange={(regexRules) => setEditingPreset({ ...editingPreset, regexRules })}
+                  />
+                  <div className="border-t border-[var(--border-subtle)] pt-4">
+                    <CustomCssEditor
+                      title="预设专属 CSS 样式（应用此预设时自动注入）"
+                      value={editingPreset.customCss ?? ''}
+                      onChange={(customCss) => setEditingPreset({ ...editingPreset, customCss })}
+                    />
+                  </div>
+                </div>
               )}
             </div>
 

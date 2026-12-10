@@ -1,16 +1,21 @@
-import React, { useEffect, useRef, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   AlertCircle,
   BookOpen,
+  BookmarkPlus,
   Bot,
   Brain,
   Check,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Code2,
   Copy,
+  CornerUpLeft,
   ExternalLink,
+  Eye,
   FileText,
+  GitBranch,
   Globe,
   Loader2,
   Pencil,
@@ -25,6 +30,7 @@ import {
 import type { ChatMessage, KBCitation, ToolCallRecord } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
+import { applyDisplayRegexRules } from '@/lib/displayPipeline'
 import { cn, formatBytes, formatTime } from '@/lib/utils'
 import { MarkdownRenderer } from './MarkdownRenderer'
 
@@ -110,14 +116,24 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   isStreaming = false
 }) => {
   const providers = useAppStore((s) => s.providers)
+  const globalRegexRules = useAppStore((s) => s.settings.regexRules)
+  const activeConv = useAppStore((s) =>
+    s.conversations.find((c) => c.id === conversationId)
+  )
+  const convRegexRules = activeConv?.settings.regexRules
   const setQuotedText = useAppStore((s) => s.setQuotedText)
   const regenerateMessage = useAppStore((s) => s.regenerateMessage)
   const editAndResendMessage = useAppStore((s) => s.editAndResendMessage)
   const switchMessageVariant = useAppStore((s) => s.switchMessageVariant)
   const deleteMessage = useAppStore((s) => s.deleteMessage)
+  const upsertMemory = useAppStore((s) => s.upsertMemory)
+  const openSubagentModal = useAppStore((s) => s.openSubagentModal)
+  const handoffSubagentToParent = useAppStore((s) => s.handoffSubagentToParent)
 
   const [copied, setCopied] = useState(false)
+  const [savedMemory, setSavedMemory] = useState(false)
   const [reasoningOpen, setReasoningOpen] = useState(true)
+  const [showRawView, setShowRawView] = useState(false)
   const [editing, setEditing] = useState(false)
   const [editValue, setEditValue] = useState(message.content)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
@@ -158,6 +174,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const variantsCount = message.variants?.length ?? 0
   const activeVariantIdx = message.activeVariantIndex ?? Math.max(0, variantsCount - 1)
 
+  const displayTransformed = useMemo(() => {
+    if (isUser || !message.content) return { output: message.content, matched: false }
+    const combined = [...(globalRegexRules ?? []), ...(convRegexRules ?? [])]
+    return applyDisplayRegexRules(message.content, combined)
+  }, [isUser, message.content, globalRegexRules, convRegexRules])
+
+  const renderedContent = showRawView ? message.content : displayTransformed.output
+
   const providerName = providers.find((p) => p.id === message.providerId)?.name
   const modelLabel = message.modelId || ''
 
@@ -174,6 +198,26 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     } catch {
       // ignore clipboard error
     }
+  }
+
+  const handleSaveToMemory = async () => {
+    const clean = message.content.trim()
+    if (!clean) return
+    const now = Date.now()
+    const firstLine = clean.split(/\r?\n/)[0].replace(/[#>*`]/g, '').trim()
+    await upsertMemory({
+      id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+      title: (firstLine || (isUser ? '用户记忆' : '助手结论')).slice(0, 32),
+      content: clean.slice(0, 1500),
+      category: 'fact',
+      enabled: true,
+      pinned: false,
+      sourceConversationId: conversationId,
+      createdAt: now,
+      updatedAt: now
+    })
+    setSavedMemory(true)
+    window.setTimeout(() => setSavedMemory(false), 1800)
   }
 
   const handleOpenUrl = (url: string) => {
@@ -337,6 +381,31 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </button>
             <button
               type="button"
+              onClick={() => void handleSaveToMemory()}
+              title="存入全局共享记忆"
+              className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-teal-700 dark:hover:bg-white/[0.06] dark:hover:text-teal-300"
+            >
+              {savedMemory ? (
+                <Check className="h-3.5 w-3.5 text-emerald-500" />
+              ) : (
+                <BookmarkPlus className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                openSubagentModal(
+                  activeConv?.parentConversationId || conversationId,
+                  message.id
+                )
+              }
+              title="从此处分叉隔离支线 / 子 Agent"
+              className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-teal-700 dark:hover:bg-white/[0.06] dark:hover:text-teal-300"
+            >
+              <GitBranch className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
               onClick={() => void deleteMessage(conversationId, message.id)}
               title="删除消息"
               className="rounded-md p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/15 dark:hover:text-red-400"
@@ -437,7 +506,11 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
         {/* Main Content */}
         {message.content ? (
-          <MarkdownRenderer content={message.content} streaming={isStreaming} />
+          <MarkdownRenderer
+            content={renderedContent}
+            streaming={isStreaming}
+            disableInlineHtml={showRawView}
+          />
         ) : isStreaming && !message.reasoning ? (
           <div className="flex items-center gap-1.5 py-2 text-xs text-zinc-400">
             <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 animate-bounce [animation-delay:-0.3s]" />
@@ -625,6 +698,71 @@ export const MessageItem: React.FC<MessageItemProps> = ({
               >
                 <Trash2 className="h-3.5 w-3.5" />
               </button>
+
+              <button
+                type="button"
+                onClick={() => void handleSaveToMemory()}
+                title="存入全局共享记忆"
+                className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-teal-700 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-teal-300"
+              >
+                {savedMemory ? (
+                  <Check className="h-3.5 w-3.5 text-emerald-500" />
+                ) : (
+                  <BookmarkPlus className="h-3.5 w-3.5" />
+                )}
+                <span className="text-[11px]">{savedMemory ? '已存记忆' : '存记忆'}</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() =>
+                  openSubagentModal(
+                    activeConv?.parentConversationId || conversationId,
+                    message.id
+                  )
+                }
+                title="从此处分叉隔离支线 / 子 Agent"
+                className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-teal-700 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-teal-300"
+              >
+                <GitBranch className="h-3.5 w-3.5" />
+                <span className="text-[11px]">分叉子Agent</span>
+              </button>
+
+              {activeConv?.parentConversationId && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    void handoffSubagentToParent({
+                      subagentId: conversationId,
+                      mode: 'raw',
+                      customContent: message.content,
+                      alsoSaveMemory: false
+                    })
+                  }
+                  title="将此条回答直接回传给主对话"
+                  className="flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-teal-700 hover:bg-teal-50 dark:text-teal-300 dark:hover:bg-teal-500/15"
+                >
+                  <CornerUpLeft className="h-3.5 w-3.5" />
+                  <span className="text-[11px]">回传主对话</span>
+                </button>
+              )}
+
+              {displayTransformed.matched && (
+                <button
+                  type="button"
+                  onClick={() => setShowRawView((v) => !v)}
+                  title={showRawView ? '切换为正则美化视图' : '查看模型原始输出文本'}
+                  className={cn(
+                    'flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] transition-colors',
+                    showRawView
+                      ? 'bg-teal-50 text-teal-700 dark:bg-teal-500/15 dark:text-teal-300'
+                      : 'text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+                  )}
+                >
+                  {showRawView ? <Eye className="h-3 w-3" /> : <Code2 className="h-3 w-3" />}
+                  <span>{showRawView ? '美化视图' : '原文'}</span>
+                </button>
+              )}
             </div>
 
             {/* Branch Variant Switcher */}

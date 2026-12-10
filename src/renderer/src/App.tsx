@@ -5,6 +5,7 @@ import { Sidebar } from '@/components/layout/Sidebar'
 import { ArtifactDrawer } from '@/components/layout/ArtifactDrawer'
 import { WorkPanel } from '@/components/layout/WorkPanel'
 import { PresetDrawer } from '@/components/layout/PresetDrawer'
+import { MemoryDrawer } from '@/components/layout/MemoryDrawer'
 import { ChatView } from '@/components/chat/ChatView'
 import { CompareView } from '@/components/compare/CompareView'
 import { PresetsView } from '@/components/presets/PresetsView'
@@ -13,6 +14,7 @@ import { MCPView } from '@/components/mcp/MCPView'
 import { SettingsView } from '@/components/settings/SettingsView'
 import { QuickSwitcher } from '@/components/modals/QuickSwitcher'
 import { ApprovalModal } from '@/components/modals/ApprovalModal'
+import { SubagentModal } from '@/components/modals/SubagentModal'
 import { cn } from '@/lib/utils'
 
 export default function App() {
@@ -20,6 +22,9 @@ export default function App() {
   const activeTab = useAppStore((s) => s.activeTab)
   const theme = useAppStore((s) => s.settings.theme)
   const fontSize = useAppStore((s) => s.settings.fontSize)
+  const globalCustomCss = useAppStore((s) => s.settings.customCss)
+  const activeConversationId = useAppStore((s) => s.activeConversationId)
+  const conversations = useAppStore((s) => s.conversations)
   const bootstrap = useAppStore((s) => s.bootstrap)
   const setQuickSwitcherOpen = useAppStore((s) => s.setQuickSwitcherOpen)
 
@@ -65,6 +70,29 @@ export default function App() {
   useEffect(() => {
     document.documentElement.dataset.fontSize = fontSize || 'md'
   }, [fontSize])
+
+  const activeConvCustomCss =
+    activeTab === 'chat'
+      ? conversations.find((c) => c.id === activeConversationId)?.settings.customCss
+      : undefined
+
+  useEffect(() => {
+    const id = 'chatpp-user-custom-css'
+    let styleEl = document.getElementById(id) as HTMLStyleElement | null
+    const combined = [globalCustomCss, activeConvCustomCss]
+      .filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
+      .join('\n\n')
+    if (!combined) {
+      if (styleEl) styleEl.textContent = ''
+      return
+    }
+    if (!styleEl) {
+      styleEl = document.createElement('style')
+      styleEl.id = id
+      document.head.appendChild(styleEl)
+    }
+    styleEl.textContent = combined
+  }, [globalCustomCss, activeConvCustomCss])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -123,6 +151,7 @@ export default function App() {
             <ChatView />
           </div>
           <PresetDrawer />
+          <MemoryDrawer />
           <WorkPanel />
           <ArtifactDrawer />
         </div>
@@ -159,6 +188,7 @@ export default function App() {
       </main>
       <QuickSwitcher />
       <ApprovalModal />
+      <SubagentModal />
     </div>
   )
 }

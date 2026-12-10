@@ -11,6 +11,7 @@ import {
   HardDriveDownload,
   HardDriveUpload,
   Loader2,
+  Palette,
   Plus,
   RefreshCw,
   Settings,
@@ -30,9 +31,10 @@ import type {
 } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
+import { CustomCssEditor, RegexRulesEditor } from '@/components/presets/BeautifyRulesEditor'
 import { cn, formatTime, uid } from '@/lib/utils'
 
-type SettingsTab = 'providers' | 'search' | 'general' | 'backup'
+type SettingsTab = 'providers' | 'search' | 'beautify' | 'general' | 'backup'
 
 const CAPABILITY_LABELS: Array<{ key: keyof ModelCapabilities; label: string }> = [
   { key: 'vision', label: '视觉' },
@@ -85,6 +87,7 @@ export function SettingsView() {
   const [proxyDraft, setProxyDraft] = useState(settings.proxyUrl || '')
   const [tavilyKeyDraft, setTavilyKeyDraft] = useState(settings.webSearch.tavilyApiKey || '')
   const [searxngUrlDraft, setSearxngUrlDraft] = useState(settings.webSearch.searxngUrl || '')
+  const [customCssDraft, setCustomCssDraft] = useState(settings.customCss || '')
 
   // Backup & Sync states
   const [includeSecrets, setIncludeSecrets] = useState(false)
@@ -100,6 +103,7 @@ export function SettingsView() {
 
   const providerSaveTimerRef = useRef<number | null>(null)
   const settingsSaveTimerRef = useRef<number | null>(null)
+  const cssSaveTimerRef = useRef<number | null>(null)
   const copyTimerRef = useRef<number | null>(null)
 
   const selectedProvider = useMemo(
@@ -122,11 +126,13 @@ export function SettingsView() {
     setProxyDraft(settings.proxyUrl || '')
     setTavilyKeyDraft(settings.webSearch.tavilyApiKey || '')
     setSearxngUrlDraft(settings.webSearch.searxngUrl || '')
+    setCustomCssDraft(settings.customCss || '')
   }, [
     settings.globalShortcut,
     settings.proxyUrl,
     settings.webSearch.tavilyApiKey,
-    settings.webSearch.searxngUrl
+    settings.webSearch.searxngUrl,
+    settings.customCss
   ])
 
   const webdavConfig: WebDAVConfig = settings.webdav ?? {
@@ -155,6 +161,7 @@ export function SettingsView() {
     return () => {
       if (providerSaveTimerRef.current) clearTimeout(providerSaveTimerRef.current)
       if (settingsSaveTimerRef.current) clearTimeout(settingsSaveTimerRef.current)
+      if (cssSaveTimerRef.current) clearTimeout(cssSaveTimerRef.current)
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     }
   }, [])
@@ -404,6 +411,7 @@ export function SettingsView() {
           {[
             { id: 'providers' as const, label: '模型服务商', icon: Cpu },
             { id: 'search' as const, label: '联网搜索', icon: Globe },
+            { id: 'beautify' as const, label: '美化与渲染', icon: Palette },
             { id: 'general' as const, label: '通用与快捷键', icon: Sliders },
             { id: 'backup' as const, label: '备份与同步', icon: Cloud }
           ].map((item) => {
@@ -918,6 +926,104 @@ export function SettingsView() {
                   />
                 </label>
               </div>
+            </div>
+          </div>
+        )}
+
+        {tab === 'beautify' && (
+          <div className="h-full overflow-y-auto p-6">
+            <div className="mx-auto max-w-3xl space-y-5">
+              <section className="chatpp-card rounded-2xl p-6 space-y-4">
+                <div>
+                  <h2 className="text-sm font-semibold">消息内联前端美化渲染</h2>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    直接在聊天气泡内部以隔离沙箱渲染 HTML / CSS 美化卡片与状态栏，无需跳出或报错。
+                  </p>
+                </div>
+
+                <div className="space-y-3 text-xs">
+                  <div>
+                    <label className="mb-1.5 block font-medium text-[var(--text-secondary)]">
+                      内联 HTML / CSS 渲染模式
+                    </label>
+                    <select
+                      value={settings.inlineHtmlMode ?? 'all-html'}
+                      onChange={(e) =>
+                        void updateSettings({
+                          inlineHtmlMode: e.target.value as 'off' | 'cards' | 'all-html'
+                        })
+                      }
+                      className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 outline-none focus:border-teal-600"
+                    >
+                      <option value="all-html">
+                        全部 HTML/CSS 块与美化卡片自动内联渲染（推荐，支持一键切换查看源码）
+                      </option>
+                      <option value="cards">
+                        仅渲染美化卡片（card/ui 代码块与正则替换结果；普通 ```html 保留代码高亮）
+                      </option>
+                      <option value="off">关闭内联渲染（仅保留标准 Markdown 与右侧预览抽屉）</option>
+                    </select>
+                  </div>
+
+                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[var(--border-subtle)] p-3">
+                    <div>
+                      <div className="font-medium">允许内联美化卡片运行交互脚本 (JS 沙箱)</div>
+                      <div className="mt-0.5 text-[11px] text-[var(--text-muted)]">
+                        默认关闭（纯 HTML/CSS 安全静态渲染）。开启后将在独立无权限沙箱（sandbox="allow-scripts"）中运行交互按钮与动画脚本，无法访问本地文件或密钥。
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(settings.allowInlineScripts)}
+                      onChange={(e) =>
+                        void updateSettings({ allowInlineScripts: e.target.checked })
+                      }
+                      className="h-4 w-4 rounded accent-teal-600"
+                    />
+                  </label>
+                </div>
+              </section>
+
+              <section className="chatpp-card rounded-2xl p-6 space-y-3">
+                <div>
+                  <h2 className="text-sm font-semibold">全局自定义 CSS 主题注入</h2>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    自由覆盖界面变量、字体、背景壁纸、气泡样式或毛玻璃效果（失焦后自动保存并立即生效）。
+                  </p>
+                </div>
+                <CustomCssEditor
+                  value={customCssDraft}
+                  onChange={(css) => {
+                    setCustomCssDraft(css)
+                    if (cssSaveTimerRef.current) clearTimeout(cssSaveTimerRef.current)
+                    cssSaveTimerRef.current = window.setTimeout(() => {
+                      void updateSettings({ customCss: css })
+                    }, 350)
+                  }}
+                  onBlur={() => {
+                    if (cssSaveTimerRef.current) {
+                      clearTimeout(cssSaveTimerRef.current)
+                      cssSaveTimerRef.current = null
+                    }
+                    if (customCssDraft !== (settings.customCss || '')) {
+                      void updateSettings({ customCss: customCssDraft })
+                    }
+                  }}
+                />
+              </section>
+
+              <section className="chatpp-card rounded-2xl p-6 space-y-3">
+                <div>
+                  <h2 className="text-sm font-semibold">全局展示层正则美化管线（省 Token）</h2>
+                  <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                    只在界面显示时把模型输出的简短标记自动替换为精美 HTML/CSS 卡片；发回给模型的历史上下文保持精简原文，省 Token 且不分散模型注意力。
+                  </p>
+                </div>
+                <RegexRulesEditor
+                  rules={settings.regexRules ?? []}
+                  onChange={(next) => void updateSettings({ regexRules: next })}
+                />
+              </section>
             </div>
           </div>
         )}

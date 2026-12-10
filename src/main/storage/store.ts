@@ -17,6 +17,7 @@ import type {
   Conversation,
   KnowledgeBase,
   MCPServerConfig,
+  MemoryEntry,
   ProviderConfig,
   SlashSnippet,
   WebDAVConfig
@@ -209,6 +210,11 @@ export class LocalStore {
       [],
       (v): v is Conversation[] => Array.isArray(v)
     )
+    const memories = this.readJson<MemoryEntry[]>(
+      'memories',
+      [],
+      (v): v is MemoryEntry[] => Array.isArray(v)
+    )
     const knowledgeBases = this.readJson<KnowledgeBase[]>(
       'knowledge-bases',
       [],
@@ -228,6 +234,7 @@ export class LocalStore {
       presets,
       snippets,
       conversations,
+      memories,
       knowledgeBases,
       mcpServers
     }
@@ -341,6 +348,16 @@ export class LocalStore {
     return structuredClone(conversations)
   }
 
+  getMemories(): MemoryEntry[] {
+    return structuredClone(this.state.memories ?? [])
+  }
+
+  saveMemories(memories: MemoryEntry[]): MemoryEntry[] {
+    this.writeAtomic('memories', memories)
+    this.state.memories = structuredClone(memories)
+    return structuredClone(memories)
+  }
+
   getKnowledgeBases(): KnowledgeBase[] {
     return structuredClone(this.state.knowledgeBases)
   }
@@ -404,6 +421,7 @@ export class LocalStore {
       Array.isArray(snap.presets) ||
       Array.isArray(snap.snippets) ||
       Array.isArray(snap.conversations) ||
+      Array.isArray(snap.memories) ||
       Array.isArray(snap.knowledgeBases) ||
       Array.isArray(snap.mcpServers)
 
@@ -425,6 +443,9 @@ export class LocalStore {
     const nextConvs = Array.isArray(snap.conversations)
       ? snap.conversations.filter((c): c is Conversation => isPlainObject(c) && typeof c.id === 'string')
       : null
+    const nextMemories = Array.isArray(snap.memories)
+      ? snap.memories.filter((m): m is MemoryEntry => isPlainObject(m) && typeof m.id === 'string')
+      : null
     const nextKBs = Array.isArray(snap.knowledgeBases)
       ? snap.knowledgeBases.filter((k): k is KnowledgeBase => isPlainObject(k) && typeof k.id === 'string')
       : null
@@ -437,6 +458,7 @@ export class LocalStore {
     if (nextPresets) this.savePresets(nextPresets)
     if (nextSnippets) this.saveSnippets(nextSnippets)
     if (nextConvs) this.saveConversations(nextConvs)
+    if (nextMemories) this.saveMemories(nextMemories)
     if (nextKBs) this.saveKnowledgeBases(nextKBs)
     if (nextMCPs) this.saveMCPServers(nextMCPs)
 

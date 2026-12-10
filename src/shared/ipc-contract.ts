@@ -12,6 +12,7 @@ import type {
   KnowledgeBase,
   MCPServerConfig,
   MCPServerStatus,
+  MemoryEntry,
   ModelInfo,
   ProviderConfig,
   SearchCitation,
@@ -27,6 +28,7 @@ export interface ChatPPBridge {
   savePresets(presets: AssistantPreset[]): Promise<AssistantPreset[]>
   saveSnippets(snippets: SlashSnippet[]): Promise<SlashSnippet[]>
   saveConversations(conversations: Conversation[]): Promise<Conversation[]>
+  saveMemories(memories: MemoryEntry[]): Promise<MemoryEntry[]>
   saveKnowledgeBases(kbs: KnowledgeBase[]): Promise<KnowledgeBase[]>
   saveMCPServers(servers: MCPServerConfig[]): Promise<MCPServerConfig[]>
 
@@ -85,6 +87,7 @@ export const IPC_CHANNELS = {
   SAVE_PRESETS: 'chatpp:save-presets',
   SAVE_SNIPPETS: 'chatpp:save-snippets',
   SAVE_CONVERSATIONS: 'chatpp:save-conversations',
+  SAVE_MEMORIES: 'chatpp:save-memories',
   SAVE_KBS: 'chatpp:save-kbs',
   SAVE_MCP_SERVERS: 'chatpp:save-mcp-servers',
 

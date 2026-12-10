@@ -313,6 +313,11 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   proxyUrl: '',
   fontSize: 'md',
   sendWithEnter: true,
+  customCss: '',
+  inlineHtmlMode: 'all-html',
+  allowInlineScripts: false,
+  regexRules: [],
+  enableGlobalMemory: true,
   defaultProviderId: 'deepseek',
   defaultModelId: 'deepseek-chat',
   webSearch: {

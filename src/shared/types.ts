@@ -124,12 +124,43 @@ export interface KeywordTrigger {
   scanDepth?: number
 }
 
+export interface RegexRule {
+  id: string
+  name: string
+  pattern: string
+  flags?: string
+  replacement: string
+  enabled: boolean
+}
+
+export type ConversationKind = 'chat' | 'subagent'
+
+export type SubagentContextMode = 'isolated' | 'summary' | 'fork'
+
+export type MemoryCategory = 'fact' | 'preference' | 'project' | 'character' | 'rule'
+
+export interface MemoryEntry {
+  id: string
+  title: string
+  content: string
+  category: MemoryCategory
+  tags?: string[]
+  enabled: boolean
+  pinned?: boolean
+  sourceConversationId?: string
+  createdAt: number
+  updatedAt: number
+}
+
 export interface ConversationSettings {
   systemPrompt?: string
   presetId?: string
   entries?: PromptEntry[]
   triggers?: KeywordTrigger[]
   quickReplies?: string[]
+  customCss?: string
+  regexRules?: RegexRule[]
+  disableGlobalMemory?: boolean
   temperature?: number
   topP?: number
   maxTokens?: number
@@ -145,6 +176,11 @@ export interface ConversationSettings {
 export interface Conversation {
   id: string
   title: string
+  kind?: ConversationKind
+  parentConversationId?: string
+  forkedFromMessageId?: string
+  subagentGoal?: string
+  handoffSummary?: string
   folder?: string
   pinned?: boolean
   providerId?: string
@@ -166,6 +202,8 @@ export interface AssistantPreset {
   entries?: PromptEntry[]
   triggers?: KeywordTrigger[]
   quickReplies?: string[]
+  customCss?: string
+  regexRules?: RegexRule[]
   pinned?: boolean
   defaultProviderId?: string
   defaultModelId?: string
@@ -283,6 +321,11 @@ export interface AppSettings {
   proxyUrl?: string
   fontSize: 'sm' | 'md' | 'lg'
   sendWithEnter: boolean
+  customCss?: string
+  inlineHtmlMode?: 'off' | 'cards' | 'all-html'
+  allowInlineScripts?: boolean
+  regexRules?: RegexRule[]
+  enableGlobalMemory?: boolean
   defaultProviderId?: string
   defaultModelId?: string
   webSearch: WebSearchConfig
@@ -316,6 +359,7 @@ export interface AppStateSnapshot {
   presets: AssistantPreset[]
   snippets: SlashSnippet[]
   conversations: Conversation[]
+  memories?: MemoryEntry[]
   knowledgeBases: KnowledgeBase[]
   mcpServers: MCPServerConfig[]
 }

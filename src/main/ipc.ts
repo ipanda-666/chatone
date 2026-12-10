@@ -10,6 +10,7 @@ import type {
   Conversation,
   KnowledgeBase,
   MCPServerConfig,
+  MemoryEntry,
   ProviderConfig,
   SlashSnippet,
   WebDAVConfig,
@@ -211,6 +212,9 @@ export function registerIpcHandlers(deps: {
   )
   ipcMain.handle(IPC_CHANNELS.SAVE_CONVERSATIONS, (_, conversations: Conversation[]) =>
     store.saveConversations(conversations)
+  )
+  ipcMain.handle(IPC_CHANNELS.SAVE_MEMORIES, (_, memories: MemoryEntry[]) =>
+    store.saveMemories(memories)
   )
   ipcMain.handle(IPC_CHANNELS.SAVE_KBS, (_, kbs: KnowledgeBase[]) => store.saveKnowledgeBases(kbs))
   ipcMain.handle(IPC_CHANNELS.SAVE_MCP_SERVERS, async (_, servers: MCPServerConfig[]) => {

@@ -10,6 +10,7 @@ const bridge: ChatPPBridge = {
   saveSnippets: (snippets) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_SNIPPETS, snippets),
   saveConversations: (conversations) =>
     ipcRenderer.invoke(IPC_CHANNELS.SAVE_CONVERSATIONS, conversations),
+  saveMemories: (memories) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_MEMORIES, memories),
   saveKnowledgeBases: (kbs) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_KBS, kbs),
   saveMCPServers: (servers) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_MCP_SERVERS, servers),
 
