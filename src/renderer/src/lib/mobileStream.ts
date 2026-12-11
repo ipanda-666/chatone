@@ -1,0 +1,892 @@
+import { applyPromptVariables } from '@shared/presets'
+import type {
+  ChatMessage,
+  ChatStreamEvent,
+  ChatStreamRequest,
+  KBCitation,
+  ModelInfo,
+  PromptPosition,
+  PromptRole,
+  ProviderConfig,
+  SearchCitation,
+  ToolCallRecord
+} from '@shared/types'
+import { executeWebSearchMobile, searchKBMobile, type MobileMCPManager } from './mobileExtras'
+import { corsSafeHttp, isNativeMobile, streamFetchWithCorsFallback } from './mobileHttp'
+import type { MobileStore } from './mobileStore'
+
+interface UnifiedToolDef {
+  apiName: string
+  displayName: string
+  description: string
+  parameters: Record<string, unknown>
+  serverId: string
+  serverName: string
+  originalName: string
+}
+
+interface ParsedToolCall {
+  id: string
+  apiName: string
+  args: Record<string, unknown>
+  thoughtSignature?: string
+}
+
+interface RoundResult {
+  text: string
+  reasoning: string
+  toolCalls: ParsedToolCall[]
+}
+
+type LoopMsg =
+  | { role: 'system'; content: string }
+  | { role: 'user'; msg: ChatMessage }
+  | { role: 'assistant'; content: string; reasoning?: string; toolCalls?: ParsedToolCall[] }
+  | { role: 'tool'; toolCallId: string; apiName: string; content: string }
+
+function parseToolArgs(raw: string, toolName: string): Record<string, unknown> {
+  const trimmed = raw.trim()
+  if (!trimmed) return {}
+  try {
+    const parsed = JSON.parse(trimmed) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      return parsed as Record<string, unknown>
+    }
+    throw new Error('工具参数必须是 JSON 对象')
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : String(err)
+    throw new Error(`工具 ${toolName || 'unknown'} 参数解析失败: ${reason}`)
+  }
+}
+
+interface ActiveInjection {
+  role: PromptRole
+  position: PromptPosition
+  depth: number
+  content: string
+}
+
+function uid(): string {
+  return typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+function cleanBaseUrl(url: string): string {
+  return url.trim().replace(/\/+$/, '')
+}
+
+function buildHeaders(provider: ProviderConfig, extra?: Record<string, string>): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    ...(provider.customHeaders ?? {}),
+    ...(extra ?? {})
+  }
+  if (provider.protocol === 'anthropic') {
+    if (provider.apiKey) headers['x-api-key'] = provider.apiKey
+    headers['anthropic-version'] = '2023-06-01'
+  } else if (provider.protocol === 'gemini') {
+    if (provider.apiKey) headers['x-goog-api-key'] = provider.apiKey
+  } else if (provider.apiKey) {
+    headers['Authorization'] = `Bearer ${provider.apiKey}`
+  }
+  return headers
+}
+
+function buildUserTextWithAttachments(msg: ChatMessage): string {
+  const parts: string[] = []
+  if (msg.content) parts.push(msg.content)
+  for (const att of msg.attachments ?? []) {
+    if (att.type === 'file' && att.extractedText) {
+      parts.push(`\n\n[附件文件: ${att.name}]\n\`\`\`\n${att.extractedText}\n\`\`\``)
+    }
+  }
+  return parts.join('\n')
+}
+
+function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
+  const m = dataUrl.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]+)$/)
+  if (!m) return null
+  return { mimeType: m[1].trim(), base64: m[2].replace(/\s+/g, '') }
+}
+
+function sanitizeToolName(raw: string): string {
+  return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 44)
+}
+
+function isOpenAIReasoningModel(modelId: string): boolean {
+  const lower = modelId.toLowerCase()
+  return /^o[1-9](?:$|[-_])/.test(lower) || lower.includes('/o1') || lower.includes('/o3') || lower.includes('/o4')
+}
+
+function matchesTriggerKeyword(keyword: string, haystack: string): boolean {
+  const kw = keyword.trim()
+  if (!kw) return false
+  const regexMatch = kw.match(/^\/(.+)\/([gimsuy]*)$/)
+  if (regexMatch) {
+    try {
+      return new RegExp(regexMatch[1], regexMatch[2].replace(/[gy]/g, '')).test(haystack)
+    } catch {
+      return false
+    }
+  }
+  return haystack.toLowerCase().includes(kw.toLowerCase())
+}
+
+function collectActiveInjections(
+  settings: ChatStreamRequest['settings'],
+  nonSystemMessages: ChatMessage[],
+  osName: string,
+  modelId: string
+): ActiveInjection[] {
+  const result: ActiveInjection[] = []
+  const varExtra = { model: modelId, user: '用户' }
+  for (const entry of settings.entries ?? []) {
+    if (!entry.enabled || !entry.content?.trim()) continue
+    const resolved = applyPromptVariables(entry.content.trim(), osName, varExtra)
+    if (resolved) {
+      result.push({
+        role: entry.role || 'system',
+        position: entry.position || 'top',
+        depth: Math.max(0, Math.round(entry.depth ?? 0)),
+        content: resolved
+      })
+    }
+  }
+  for (const trig of settings.triggers ?? []) {
+    if (!trig.enabled || !trig.content?.trim() || !trig.keywords?.length) continue
+    const scanDepth = Math.max(1, Math.round(trig.scanDepth ?? 4))
+    const recent = nonSystemMessages.slice(-scanDepth).map(buildUserTextWithAttachments).join('\n')
+    if (!recent || !trig.keywords.some((kw) => matchesTriggerKeyword(kw, recent))) continue
+    const resolved = applyPromptVariables(trig.content.trim(), osName, varExtra)
+    if (resolved) {
+      result.push({
+        role: trig.role || 'system',
+        position: trig.position || 'depth',
+        depth: Math.max(0, Math.round(trig.depth ?? 1)),
+        content: resolved
+      })
+    }
+  }
+  return result
+}
+
+function sanitizeGeminiSchema(schema: unknown): Record<string, unknown> | undefined {
+  if (!schema || typeof schema !== 'object' || Array.isArray(schema)) return undefined
+  const out: Record<string, unknown> = {}
+  const skip = new Set(['$schema', '$id', '$ref', '$defs', 'definitions', 'additionalProperties', 'default', 'examples', 'title'])
+  for (const [k, v] of Object.entries(schema as Record<string, unknown>)) {
+    if (skip.has(k)) continue
+    if (k === 'properties' && v && typeof v === 'object' && !Array.isArray(v)) {
+      const props: Record<string, unknown> = {}
+      for (const [pk, pv] of Object.entries(v as Record<string, unknown>)) {
+        const sub = sanitizeGeminiSchema(pv)
+        if (sub) props[pk] = sub
+      }
+      out.properties = props
+    } else if (k === 'items') {
+      const sub = sanitizeGeminiSchema(v)
+      if (sub) out.items = sub
+    } else {
+      out[k] = v
+    }
+  }
+  if (out.type === 'object' && out.properties && Object.keys(out.properties as object).length === 0) {
+    return undefined
+  }
+  return out
+}
+
+class ThinkTagSplitter {
+  private inThink = false
+  private buffer = ''
+  push(chunk: string, onText: (t: string) => void, onReasoning: (r: string) => void): void {
+    this.buffer += chunk
+    while (this.buffer.length > 0) {
+      if (!this.inThink) {
+        const openIdx = this.buffer.indexOf('<think>')
+        const closeIdx = this.buffer.indexOf('</think>')
+        if (closeIdx !== -1 && (openIdx === -1 || closeIdx < openIdx)) {
+          if (closeIdx > 0) onText(this.buffer.slice(0, closeIdx))
+          this.buffer = this.buffer.slice(closeIdx + 8)
+          continue
+        }
+        if (openIdx === -1) {
+          const safe = Math.max(0, this.buffer.length - 8)
+          if (safe > 0) {
+            onText(this.buffer.slice(0, safe))
+            this.buffer = this.buffer.slice(safe)
+          }
+          break
+        }
+        if (openIdx > 0) onText(this.buffer.slice(0, openIdx))
+        this.buffer = this.buffer.slice(openIdx + 7)
+        this.inThink = true
+      } else {
+        const closeIdx = this.buffer.indexOf('</think>')
+        if (closeIdx === -1) {
+          const safe = Math.max(0, this.buffer.length - 8)
+          if (safe > 0) {
+            onReasoning(this.buffer.slice(0, safe))
+            this.buffer = this.buffer.slice(safe)
+          }
+          break
+        }
+        if (closeIdx > 0) onReasoning(this.buffer.slice(0, closeIdx))
+        this.buffer = this.buffer.slice(closeIdx + 8)
+        this.inThink = false
+      }
+    }
+  }
+  flush(onText: (t: string) => void, onReasoning: (r: string) => void): void {
+    const cleaned = this.buffer.replace(/<\/?think>/g, '')
+    if (cleaned) {
+      if (this.inThink) onReasoning(cleaned)
+      else onText(cleaned)
+    }
+    this.buffer = ''
+  }
+}
+
+async function readSSEStream(response: Response, onEvent: (event: string, data: string) => void): Promise<void> {
+  if (!response.body) throw new Error('响应体为空')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder('utf-8')
+  let buf = ''
+  let currentEvent = 'message'
+  let dataLines: string[] = []
+  const flushEvent = () => {
+    if (dataLines.length > 0) {
+      onEvent(currentEvent, dataLines.join('\n'))
+      dataLines = []
+    }
+    currentEvent = 'message'
+  }
+  const processLine = (line: string) => {
+    if (line === '') flushEvent()
+    else if (line.startsWith('event:')) currentEvent = line.slice(6).trim()
+    else if (line.startsWith('data:')) dataLines.push(line.slice(5).trimStart())
+  }
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) {
+        buf += decoder.decode()
+        break
+      }
+      buf += decoder.decode(value, { stream: true })
+      const lines = buf.split(/\r?\n/)
+      buf = lines.pop() ?? ''
+      for (const l of lines) processLine(l)
+    }
+    if (buf) for (const l of buf.split(/\r?\n/)) processLine(l)
+    flushEvent()
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
+}
+
+export async function fetchProviderModelsMobile(provider: ProviderConfig): Promise<ModelInfo[]> {
+  const base = cleanBaseUrl(provider.baseUrl)
+  if (!base) throw new Error('服务商 Base URL 不能为空')
+
+  if (provider.protocol === 'ollama') {
+    const res = await corsSafeHttp(`${base}/api/tags`, { headers: buildHeaders(provider), timeoutMs: 10000 })
+    if (!res.ok) throw new Error(`Ollama 连接失败: HTTP ${res.status}`)
+    const data = JSON.parse(res.text) as { models?: Array<{ name: string; model?: string }> }
+    return (data.models ?? []).map((m) => ({
+      id: m.name || m.model || '',
+      name: m.name || m.model || '',
+      capabilities: { tools: true }
+    }))
+  }
+
+  if (provider.protocol === 'gemini') {
+    if (!provider.apiKey) throw new Error('Gemini 需要填写 API Key 才能拉取模型列表')
+    const res = await corsSafeHttp(`${base}/models`, { headers: buildHeaders(provider), timeoutMs: 12000 })
+    if (!res.ok) throw new Error(`Gemini 拉取模型失败: HTTP ${res.status}`)
+    const data = JSON.parse(res.text) as {
+      models?: Array<{ name: string; displayName?: string; supportedGenerationMethods?: string[] }>
+    }
+    return (data.models ?? [])
+      .filter((m) => (m.supportedGenerationMethods ?? []).includes('generateContent'))
+      .map((m) => {
+        const id = m.name.replace(/^models\//, '')
+        return {
+          id,
+          name: m.displayName || id,
+          capabilities: { vision: true, tools: true, reasoning: id.includes('2.5') || id.includes('thinking') }
+        }
+      })
+  }
+
+  const res = await corsSafeHttp(`${base}/models`, { headers: buildHeaders(provider), timeoutMs: 12000 })
+  if (!res.ok) throw new Error(`拉取模型失败: HTTP ${res.status}${res.text ? ` - ${res.text.slice(0, 160)}` : ''}`)
+  const data = JSON.parse(res.text) as { data?: Array<{ id: string; display_name?: string }> }
+  return (data.data ?? []).map((m) => {
+    const lower = m.id.toLowerCase()
+    return {
+      id: m.id,
+      name: m.display_name || m.id,
+      capabilities: {
+        vision: lower.includes('4o') || lower.includes('vision') || lower.includes('vl') || lower.includes('4.1') || lower.includes('gemini') || lower.includes('claude'),
+        reasoning: lower.includes('r1') || lower.includes('o1') || lower.includes('o3') || lower.includes('o4') || lower.includes('reason') || lower.includes('think'),
+        tools: !lower.includes('embedding') && !lower.includes('bge'),
+        embedding: lower.includes('embed') || lower.includes('bge')
+      }
+    }
+  })
+}
+
+export async function testProviderConnectionMobile(
+  provider: ProviderConfig
+): Promise<{ ok: boolean; latencyMs: number; message: string; models?: ModelInfo[] }> {
+  const t0 = Date.now()
+  try {
+    const models = await fetchProviderModelsMobile(provider)
+    const latencyMs = Date.now() - t0
+    return { ok: true, latencyMs, message: `连接成功！探测到 ${models.length} 个可用模型（耗时 ${latencyMs}ms）`, models }
+  } catch (err) {
+    return { ok: false, latencyMs: Date.now() - t0, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+export class MobileStreamEngine {
+  private controllers = new Map<string, AbortController>()
+
+  abortRequest(requestId: string): void {
+    const ctrl = this.controllers.get(requestId)
+    if (ctrl) {
+      ctrl.abort()
+      this.controllers.delete(requestId)
+    }
+  }
+
+  async startChatStream(
+    req: ChatStreamRequest,
+    emitEvent: (ev: ChatStreamEvent) => void,
+    deps: { store: MobileStore; mcpManager: MobileMCPManager }
+  ): Promise<void> {
+    const ctrl = new AbortController()
+    this.controllers.set(req.requestId, ctrl)
+    const startedAt = Date.now()
+    let reasoningStart: number | null = null
+    let reasoningEnd: number | null = null
+
+    const emitReasoning = (text: string) => {
+      if (!text) return
+      if (reasoningStart === null) reasoningStart = Date.now()
+      reasoningEnd = Date.now()
+      emitEvent({ requestId: req.requestId, type: 'reasoning', text })
+    }
+    const emitDelta = (text: string) => {
+      if (text) emitEvent({ requestId: req.requestId, type: 'delta', text })
+    }
+
+    try {
+      const osName = isNativeMobile() ? 'Android' : 'Mobile Web'
+      const nonSystemMessages = req.messages.filter((m) => m.role !== 'system')
+      const activeInjections = collectActiveInjections(req.settings, nonSystemMessages, osName, req.modelId)
+      const systemParts: string[] = []
+
+      if (req.globalSystemPrompt?.trim()) {
+        systemParts.push(applyPromptVariables(req.globalSystemPrompt.trim(), osName, { model: req.modelId, user: '用户' }))
+      }
+      if (req.settings.systemPrompt?.trim()) {
+        systemParts.push(applyPromptVariables(req.settings.systemPrompt.trim(), osName, { model: req.modelId, user: '用户' }))
+      }
+      for (const inj of activeInjections) {
+        if (inj.position === 'top' && inj.role === 'system') systemParts.push(inj.content)
+      }
+
+      const snap = await deps.store.ensureLoaded()
+      if (snap.settings.enableGlobalMemory !== false && !req.settings.disableGlobalMemory) {
+        const enabledMemories = (snap.memories ?? [])
+          .filter((m) => m.enabled && m.content.trim())
+          .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
+        if (enabledMemories.length > 0) {
+          const catMap: Record<string, string> = { project: '项目', preference: '偏好', fact: '事实', character: '设定', rule: '规则' }
+          const lines: string[] = []
+          let budget = 8000
+          for (const mem of enabledMemories.slice(0, 40)) {
+            const line = `- [${catMap[mem.category] ?? '记忆'}${mem.pinned ? '·置顶' : ''}] ${mem.title ? `${mem.title}：` : ''}${mem.content.trim()}`
+            if (lines.length > 0 && budget - line.length < 0) break
+            lines.push(line)
+            budget -= line.length
+          }
+          if (lines.length > 0) {
+            systemParts.push(`[全局共享记忆库（跨对话与子 Agent 自动共享）]\n以下是用户沉淀的持久化跨窗口上下文，请在回答时自然衔接：\n${lines.join('\n')}`)
+          }
+        }
+      }
+
+      const lastUserText = [...req.messages].reverse().find((m) => m.role === 'user')?.content?.trim() ?? ''
+      let searchCitations: SearchCitation[] | undefined
+      let kbCitations: KBCitation[] | undefined
+
+      if (req.settings.enableSearch && lastUserText && !ctrl.signal.aborted) {
+        const tc: ToolCallRecord = { id: uid(), name: 'web_search', source: 'search', args: { query: lastUserText }, status: 'running' }
+        emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: tc })
+        const t0 = Date.now()
+        try {
+          const res = await executeWebSearchMobile(lastUserText, req.webSearchConfig)
+          searchCitations = res.citations
+          emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: { ...tc, status: 'success', durationMs: Date.now() - t0, result: `检索到 ${res.citations.length} 条结果` } })
+          emitEvent({ requestId: req.requestId, type: 'citations', searchCitations })
+          if (res.contextText) systemParts.push(`[实时联网搜索参考资料]\n${res.contextText}`)
+        } catch (err) {
+          emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: { ...tc, status: 'error', durationMs: Date.now() - t0, result: err instanceof Error ? err.message : String(err) } })
+        }
+      }
+
+      if (req.settings.kbIds?.length && lastUserText && !ctrl.signal.aborted) {
+        const tc: ToolCallRecord = { id: uid(), name: 'knowledge_search', source: 'kb', args: { query: lastUserText }, status: 'running' }
+        emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: tc })
+        const t0 = Date.now()
+        try {
+          const hits = await searchKBMobile(deps.store, req.settings.kbIds, lastUserText, 6)
+          kbCitations = hits.map((h) => ({ kbId: h.kbId, kbName: h.kbName, docName: h.docName, content: h.content, score: h.score }))
+          emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: { ...tc, status: 'success', durationMs: Date.now() - t0, result: `命中 ${hits.length} 段本地知识切片` } })
+          emitEvent({ requestId: req.requestId, type: 'citations', kbCitations })
+          if (hits.length > 0) {
+            systemParts.push(`[本地知识库检索参考资料]\n${hits.map((h, i) => `[知识库 ${i + 1}] (${h.kbName}/${h.docName})\n${h.content}`).join('\n\n')}`)
+          }
+        } catch (err) {
+          emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: { ...tc, status: 'error', durationMs: Date.now() - t0, result: err instanceof Error ? err.message : String(err) } })
+        }
+      }
+
+      const unifiedTools: UnifiedToolDef[] = []
+      if (req.settings.mcpServerIds?.length) {
+        deps.mcpManager.getEnabledTools(req.settings.mcpServerIds).forEach((item, idx) => {
+          unifiedTools.push({
+            apiName: `mcp_${idx}_${sanitizeToolName(item.tool.name)}`,
+            displayName: item.tool.name,
+            description: `[MCP:${item.serverName}] ${item.tool.description ?? item.tool.name}`,
+            parameters: item.tool.inputSchema ?? { type: 'object', properties: {} },
+            serverId: item.serverId,
+            serverName: item.serverName,
+            originalName: item.tool.name
+          })
+        })
+      }
+
+      for (const m of req.messages) {
+        if (m.role === 'system' && m.content?.trim()) systemParts.push(m.content.trim())
+      }
+
+      const maxCtx = req.settings.contextMessages ?? 20
+      const trimmed = maxCtx > 0 && nonSystemMessages.length > maxCtx ? nonSystemMessages.slice(-maxCtx) : [...nonSystemMessages]
+      const filtered = trimmed.filter((m) => m.role === 'user' || (m.role === 'assistant' && Boolean(m.content?.trim())))
+
+      let assistantSeen = 0
+      const compactFlags = new Array<boolean>(filtered.length).fill(false)
+      for (let i = filtered.length - 1; i >= 0; i--) {
+        if (filtered[i].role === 'assistant' && ++assistantSeen > 2) compactFlags[i] = true
+      }
+      const compactOld = (raw: string) =>
+        /<(?:style|script)[\s>]/i.test(raw)
+          ? raw
+              .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (m, inner: string) =>
+                inner.length > 400 ? '<style>/* CSS样式已省略 */</style>' : m
+              )
+              .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (m, inner: string) =>
+                inner.length > 400 ? '<script>/* JS脚本已省略 */</script>' : m
+              )
+          : raw
+
+      const baseLoop: LoopMsg[] = filtered.map((m, i) =>
+        m.role === 'user'
+          ? { role: 'user', msg: m }
+          : { role: 'assistant', content: compactFlags[i] ? compactOld(m.content) : m.content }
+      )
+
+      const slots = new Map<number, LoopMsg[]>()
+      const addSlot = (idx: number, msg: LoopMsg) => {
+        const arr = slots.get(idx) ?? []
+        arr.push(msg)
+        slots.set(idx, arr)
+      }
+      for (const inj of activeInjections) {
+        if (inj.position === 'top' && inj.role === 'system') continue
+        const msg: LoopMsg =
+          inj.role === 'user'
+            ? { role: 'user', msg: { id: uid(), role: 'user', content: inj.content, createdAt: Date.now() } }
+            : inj.role === 'assistant'
+              ? { role: 'assistant', content: inj.content }
+              : { role: 'system', content: inj.content }
+        if (inj.position === 'top') addSlot(0, msg)
+        else if (inj.position === 'bottom') addSlot(baseLoop.length, msg)
+        else addSlot(Math.max(0, baseLoop.length - inj.depth), msg)
+      }
+
+      const loopMessages: LoopMsg[] = []
+      for (let i = 0; i <= baseLoop.length; i++) {
+        if (slots.has(i)) loopMessages.push(...slots.get(i)!)
+        if (i < baseLoop.length) loopMessages.push(baseLoop[i])
+      }
+
+      const combinedSystem = systemParts.join('\n\n')
+      const maxRounds = unifiedTools.length > 0 ? 8 : 1
+
+      for (let round = 0; round < maxRounds; round++) {
+        if (ctrl.signal.aborted) break
+        const roundTools = round === maxRounds - 1 ? [] : unifiedTools
+        const roundResult = await this.executeRound({
+          req,
+          systemPrompt: combinedSystem,
+          loopMessages,
+          tools: roundTools,
+          signal: ctrl.signal,
+          onDelta: emitDelta,
+          onReasoning: emitReasoning
+        })
+        if (ctrl.signal.aborted || roundResult.toolCalls.length === 0 || roundTools.length === 0) break
+
+        loopMessages.push({ role: 'assistant', content: roundResult.text, reasoning: roundResult.reasoning, toolCalls: roundResult.toolCalls })
+        for (const call of roundResult.toolCalls) {
+          const toolDef = unifiedTools.find((t) => t.apiName === call.apiName)
+          const tcRec: ToolCallRecord = {
+            id: call.id,
+            name: toolDef?.displayName ?? call.apiName,
+            source: 'mcp',
+            serverName: toolDef?.serverName,
+            args: call.args,
+            status: 'running'
+          }
+          emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: tcRec })
+          const t0 = Date.now()
+          let resultStr = ''
+          try {
+            if (!toolDef) throw new Error(`未找到工具: ${call.apiName}`)
+            resultStr = await deps.mcpManager.callTool(toolDef.serverId, toolDef.originalName, call.args)
+            emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: { ...tcRec, status: 'success', durationMs: Date.now() - t0, result: resultStr.slice(0, 4000) } })
+          } catch (err) {
+            resultStr = `错误: ${err instanceof Error ? err.message : String(err)}`
+            emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: { ...tcRec, status: 'error', durationMs: Date.now() - t0, result: resultStr } })
+          }
+          loopMessages.push({ role: 'tool', toolCallId: call.id, apiName: call.apiName, content: resultStr.slice(0, 32000) })
+        }
+      }
+
+      emitEvent({
+        requestId: req.requestId,
+        type: 'done',
+        durationMs: Date.now() - startedAt,
+        reasoningDurationMs: reasoningStart && reasoningEnd ? Math.max(100, reasoningEnd - reasoningStart) : undefined
+      })
+    } catch (err) {
+      if (ctrl.signal.aborted) {
+        emitEvent({ requestId: req.requestId, type: 'done', durationMs: Date.now() - startedAt })
+      } else {
+        emitEvent({ requestId: req.requestId, type: 'error', error: err instanceof Error ? err.message : String(err) })
+      }
+    } finally {
+      this.controllers.delete(req.requestId)
+    }
+  }
+
+  private async executeRound(params: {
+    req: ChatStreamRequest
+    systemPrompt: string
+    loopMessages: LoopMsg[]
+    tools: UnifiedToolDef[]
+    signal: AbortSignal
+    onDelta: (t: string) => void
+    onReasoning: (r: string) => void
+  }): Promise<RoundResult> {
+    const { req, systemPrompt, loopMessages, tools, signal, onDelta, onReasoning } = params
+    const { provider, modelId, settings } = req
+    const base = cleanBaseUrl(provider.baseUrl)
+
+    if (provider.protocol === 'anthropic') return this.streamAnthropic({ base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning })
+    if (provider.protocol === 'gemini') return this.streamGemini({ base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning })
+    if (provider.protocol === 'ollama') return this.streamOllama({ base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning })
+    if (provider.protocol === 'openai-responses') return this.streamOpenAIResponses({ base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning })
+    return this.streamOpenAIChat({ base, provider, modelId, systemPrompt, loopMessages, tools, settings, signal, onDelta, onReasoning })
+  }
+
+  private async streamOpenAIChat(p: {
+    base: string; provider: ProviderConfig; modelId: string; systemPrompt: string; loopMessages: LoopMsg[]; tools: UnifiedToolDef[]; settings: ChatStreamRequest['settings']; signal: AbortSignal; onDelta: (t: string) => void; onReasoning: (r: string) => void
+  }): Promise<RoundResult> {
+    const apiMessages: Array<Record<string, unknown>> = []
+    if (p.systemPrompt) apiMessages.push({ role: 'system', content: p.systemPrompt })
+    for (const item of p.loopMessages) {
+      if (item.role === 'system') apiMessages.push({ role: 'system', content: item.content })
+      else if (item.role === 'user') {
+        const text = buildUserTextWithAttachments(item.msg)
+        const images = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl)
+        apiMessages.push(images.length > 0 ? { role: 'user', content: [{ type: 'text', text: text || '请查看图片' }, ...images.map((i) => ({ type: 'image_url', image_url: { url: i.dataUrl! } }))] } : { role: 'user', content: text })
+      } else if (item.role === 'assistant') {
+        apiMessages.push(item.toolCalls?.length ? { role: 'assistant', content: item.content || null, tool_calls: item.toolCalls.map((tc) => ({ id: tc.id, type: 'function', function: { name: tc.apiName, arguments: JSON.stringify(tc.args) } })) } : { role: 'assistant', content: item.content })
+      } else apiMessages.push({ role: 'tool', tool_call_id: item.toolCallId, content: item.content })
+    }
+    const isR = isOpenAIReasoningModel(p.modelId)
+    const body: Record<string, unknown> = { model: p.modelId, messages: apiMessages, stream: true }
+    if (!isR) {
+      if (p.settings.temperature !== undefined) body.temperature = p.settings.temperature
+      if (p.settings.topP !== undefined) body.top_p = p.settings.topP
+    }
+    if (p.settings.maxTokens && p.settings.maxTokens > 0) {
+      body[isR ? 'max_completion_tokens' : 'max_tokens'] = p.settings.maxTokens
+    }
+    if (p.tools.length) body.tools = p.tools.map((t) => ({ type: 'function', function: { name: t.apiName, description: t.description, parameters: t.parameters } }))
+
+    const res = await streamFetchWithCorsFallback(`${p.base}/chat/completions`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
+    if (!res.ok) throw new Error(`OpenAI 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+
+    let fullText = '', fullReasoning = ''
+    const splitter = new ThinkTagSplitter()
+    const toolAcc = new Map<string, { order: number; id: string; name: string; argsText: string }>()
+    let nextSlot = 0
+    await readSSEStream(res, (_, data) => {
+      if (data === '[DONE]') return
+      let json: { error?: { message?: string } | string; choices?: Array<{ delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }> }
+      try { json = JSON.parse(data) } catch { return }
+      if (json.error) throw new Error(typeof json.error === 'string' ? json.error : json.error.message || '流式错误')
+      const delta = json.choices?.[0]?.delta
+      if (!delta) return
+      const r = delta.reasoning_content || delta.reasoning
+      if (r) { fullReasoning += r; p.onReasoning(r) }
+      if (delta.content) splitter.push(delta.content, (t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
+      for (const tc of delta.tool_calls ?? []) {
+        const key = tc.index !== undefined ? `i_${tc.index}` : tc.id ? `id_${tc.id}` : `a_${nextSlot++}`
+        const prev = toolAcc.get(key) ?? { order: tc.index ?? nextSlot, id: tc.id || uid(), name: '', argsText: '' }
+        if (tc.id) prev.id = tc.id
+        if (tc.function?.name) prev.name += tc.function.name
+        if (tc.function?.arguments) prev.argsText += tc.function.arguments
+        toolAcc.set(key, prev)
+      }
+    })
+    splitter.flush((t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
+    const toolCalls: ParsedToolCall[] = Array.from(toolAcc.values())
+      .sort((a, b) => a.order - b.order)
+      .map((t) => ({ id: t.id, apiName: t.name, args: parseToolArgs(t.argsText, t.name) }))
+    return { text: fullText, reasoning: fullReasoning, toolCalls }
+  }
+
+  private async streamOpenAIResponses(p: {
+    base: string; provider: ProviderConfig; modelId: string; systemPrompt: string; loopMessages: LoopMsg[]; tools: UnifiedToolDef[]; settings: ChatStreamRequest['settings']; signal: AbortSignal; onDelta: (t: string) => void; onReasoning: (r: string) => void
+  }): Promise<RoundResult> {
+    const input: Array<Record<string, unknown>> = []
+    for (const item of p.loopMessages) {
+      if (item.role === 'system') input.push({ role: 'system', content: item.content })
+      else if (item.role === 'user') {
+        const text = buildUserTextWithAttachments(item.msg)
+        const images = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl)
+        input.push(images.length ? { role: 'user', content: [{ type: 'input_text', text: text || '请查看图片' }, ...images.map((i) => ({ type: 'input_image', image_url: i.dataUrl! }))] } : { role: 'user', content: text })
+      } else if (item.role === 'assistant') {
+        if (item.content) input.push({ role: 'assistant', content: item.content })
+        for (const tc of item.toolCalls ?? []) input.push({ type: 'function_call', call_id: tc.id, name: tc.apiName, arguments: JSON.stringify(tc.args) })
+      } else input.push({ type: 'function_call_output', call_id: item.toolCallId, output: item.content })
+    }
+    const body: Record<string, unknown> = { model: p.modelId, input, stream: true, store: false }
+    if (p.systemPrompt) body.instructions = p.systemPrompt
+    if (!isOpenAIReasoningModel(p.modelId)) {
+      if (p.settings.temperature !== undefined) body.temperature = p.settings.temperature
+      if (p.settings.topP !== undefined) body.top_p = p.settings.topP
+    }
+    if (p.settings.maxTokens && p.settings.maxTokens > 0) body.max_output_tokens = p.settings.maxTokens
+    if (p.tools.length) body.tools = p.tools.map((t) => ({ type: 'function', name: t.apiName, description: t.description, parameters: t.parameters }))
+    const res = await streamFetchWithCorsFallback(`${p.base}/responses`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
+    if (!res.ok) throw new Error(`Responses 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+    let fullText = '', fullReasoning = ''
+    const toolCalls: ParsedToolCall[] = []
+    await readSSEStream(res, (ev, data) => {
+      if (data === '[DONE]') return
+      let json: Record<string, unknown>
+      try { json = JSON.parse(data) } catch { return }
+      const type = String(json.type || ev)
+      if (type === 'error' || type === 'response.failed' || json.error) throw new Error('Responses 请求失败')
+      if (type === 'response.output_text.delta' && typeof json.delta === 'string') { fullText += json.delta; p.onDelta(json.delta) }
+      else if (type === 'response.reasoning_summary_text.delta' && typeof json.delta === 'string') { fullReasoning += json.delta; p.onReasoning(json.delta) }
+      else if (type === 'response.output_item.done') {
+        const item = json.item as { type?: string; call_id?: string; name?: string; arguments?: string } | undefined
+        if (item?.type === 'function_call' && item.name) {
+          toolCalls.push({ id: item.call_id || uid(), apiName: item.name, args: parseToolArgs(item.arguments ?? '', item.name) })
+        }
+      }
+    })
+    return { text: fullText, reasoning: fullReasoning, toolCalls }
+  }
+
+  private async streamAnthropic(p: {
+    base: string; provider: ProviderConfig; modelId: string; systemPrompt: string; loopMessages: LoopMsg[]; tools: UnifiedToolDef[]; settings: ChatStreamRequest['settings']; signal: AbortSignal; onDelta: (t: string) => void; onReasoning: (r: string) => void
+  }): Promise<RoundResult> {
+    const messages: Array<{ role: 'user' | 'assistant'; content: unknown }> = []
+    const pushTurn = (role: 'user' | 'assistant', content: string | Array<Record<string, unknown>>) => {
+      const prev = messages[messages.length - 1]
+      if (prev && prev.role === role) {
+        const a = typeof prev.content === 'string' ? [{ type: 'text', text: prev.content }] : (prev.content as Array<Record<string, unknown>>)
+        const b = typeof content === 'string' ? [{ type: 'text', text: content }] : content
+        prev.content = [...a, ...b]
+      } else messages.push({ role, content })
+    }
+    for (let i = 0; i < p.loopMessages.length; i++) {
+      const item = p.loopMessages[i]
+      if (item.role === 'system') pushTurn('user', `[系统指令]\n${item.content}`)
+      else if (item.role === 'user') {
+        const text = buildUserTextWithAttachments(item.msg) || ' '
+        const imgs = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl).map((a) => parseDataUrl(a.dataUrl!)).filter((x): x is { mimeType: string; base64: string } => Boolean(x))
+        pushTurn('user', imgs.length ? [...imgs.map((x) => ({ type: 'image', source: { type: 'base64', media_type: x.mimeType, data: x.base64 } })), { type: 'text', text: text.trim() || '请查看图片' }] : text)
+      } else if (item.role === 'assistant') {
+        if (item.toolCalls?.length) {
+          const blocks: Array<Record<string, unknown>> = item.content ? [{ type: 'text', text: item.content }] : []
+          for (const tc of item.toolCalls) blocks.push({ type: 'tool_use', id: tc.id, name: tc.apiName, input: tc.args })
+          pushTurn('assistant', blocks)
+        } else if (item.content) pushTurn('assistant', item.content)
+      } else {
+        const blocks: Array<Record<string, unknown>> = []
+        while (i < p.loopMessages.length && p.loopMessages[i].role === 'tool') {
+          const ti = p.loopMessages[i] as Extract<LoopMsg, { role: 'tool' }>
+          blocks.push({ type: 'tool_result', tool_use_id: ti.toolCallId, content: ti.content || '(empty)' })
+          i++
+        }
+        i--
+        pushTurn('user', blocks)
+      }
+    }
+    if (messages[0]?.role !== 'user') messages.unshift({ role: 'user', content: ' ' })
+    const maxTokens = p.settings.maxTokens && p.settings.maxTokens > 0 ? p.settings.maxTokens : 8192
+    const body: Record<string, unknown> = { model: p.modelId, max_tokens: maxTokens, messages, stream: true }
+    if (p.systemPrompt) body.system = p.systemPrompt
+    if (p.settings.enableThinking && maxTokens > 1280) body.thinking = { type: 'enabled', budget_tokens: Math.max(1024, Math.min(maxTokens - 256, 4096)) }
+    else {
+      if (p.settings.temperature !== undefined) body.temperature = p.settings.temperature
+      if (p.settings.topP !== undefined) body.top_p = p.settings.topP
+    }
+    if (p.tools.length) body.tools = p.tools.map((t) => ({ name: t.apiName, description: t.description, input_schema: t.parameters }))
+    const res = await streamFetchWithCorsFallback(`${p.base}/messages`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
+    if (!res.ok) throw new Error(`Claude 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+    let fullText = '', fullReasoning = ''
+    const toolAcc = new Map<number, { id: string; name: string; inputJson: string }>()
+    await readSSEStream(res, (_, data) => {
+      let json: { type?: string; error?: { message?: string }; index?: number; content_block?: { type?: string; id?: string; name?: string }; delta?: { type?: string; text?: string; thinking?: string; partial_json?: string } }
+      try { json = JSON.parse(data) } catch { return }
+      if (json.type === 'error' || json.error) throw new Error(json.error?.message || 'Claude 流式报错')
+      if (json.type === 'content_block_start' && json.content_block?.type === 'tool_use') toolAcc.set(json.index ?? 0, { id: json.content_block.id || uid(), name: json.content_block.name || '', inputJson: '' })
+      else if (json.type === 'content_block_delta' && json.delta) {
+        if (json.delta.type === 'text_delta' && json.delta.text) { fullText += json.delta.text; p.onDelta(json.delta.text) }
+        else if (json.delta.type === 'thinking_delta' && json.delta.thinking) { fullReasoning += json.delta.thinking; p.onReasoning(json.delta.thinking) }
+        else if (json.delta.type === 'input_json_delta' && json.delta.partial_json) { const acc = toolAcc.get(json.index ?? 0); if (acc) acc.inputJson += json.delta.partial_json }
+      }
+    })
+    const toolCalls = Array.from(toolAcc.entries())
+      .sort(([a], [b]) => a - b)
+      .map(([, t]) => ({ id: t.id, apiName: t.name, args: parseToolArgs(t.inputJson, t.name) }))
+    return { text: fullText, reasoning: fullReasoning, toolCalls }
+  }
+
+  private async streamGemini(p: {
+    base: string; provider: ProviderConfig; modelId: string; systemPrompt: string; loopMessages: LoopMsg[]; tools: UnifiedToolDef[]; settings: ChatStreamRequest['settings']; signal: AbortSignal; onDelta: (t: string) => void; onReasoning: (r: string) => void
+  }): Promise<RoundResult> {
+    const contents: Array<{ role: 'user' | 'model'; parts: Array<Record<string, unknown>> }> = []
+    const pushTurn = (role: 'user' | 'model', parts: Array<Record<string, unknown>>) => {
+      if (!parts.length) return
+      const prev = contents[contents.length - 1]
+      if (prev && prev.role === role) prev.parts.push(...parts)
+      else contents.push({ role, parts })
+    }
+    for (let i = 0; i < p.loopMessages.length; i++) {
+      const item = p.loopMessages[i]
+      if (item.role === 'system') pushTurn('user', [{ text: `[系统指令]\n${item.content}` }])
+      else if (item.role === 'user') {
+        const parts: Array<Record<string, unknown>> = [{ text: buildUserTextWithAttachments(item.msg) || '请查看图片' }]
+        for (const att of item.msg.attachments ?? []) {
+          if (att.type === 'image' && att.dataUrl) { const x = parseDataUrl(att.dataUrl); if (x) parts.push({ inlineData: { mimeType: x.mimeType, data: x.base64 } }) }
+        }
+        pushTurn('user', parts)
+      } else if (item.role === 'assistant') {
+        const parts: Array<Record<string, unknown>> = []
+        if (item.content) parts.push({ text: item.content })
+        for (const tc of item.toolCalls ?? []) parts.push({ functionCall: { name: tc.apiName, args: tc.args }, ...(tc.thoughtSignature ? { thoughtSignature: tc.thoughtSignature } : {}) })
+        pushTurn('model', parts)
+      } else {
+        const fnParts: Array<Record<string, unknown>> = []
+        while (i < p.loopMessages.length && p.loopMessages[i].role === 'tool') {
+          const ti = p.loopMessages[i] as Extract<LoopMsg, { role: 'tool' }>
+          fnParts.push({ functionResponse: { name: ti.apiName, response: { result: ti.content } } })
+          i++
+        }
+        i--
+        pushTurn('user', fnParts)
+      }
+    }
+    if (contents[0]?.role !== 'user') contents.unshift({ role: 'user', parts: [{ text: ' ' }] })
+    const body: Record<string, unknown> = { contents }
+    if (p.systemPrompt) body.systemInstruction = { parts: [{ text: p.systemPrompt }] }
+    const genCfg: Record<string, unknown> = {}
+    if (p.settings.temperature !== undefined) genCfg.temperature = p.settings.temperature
+    if (p.settings.topP !== undefined) genCfg.topP = p.settings.topP
+    if (p.settings.maxTokens && p.settings.maxTokens > 0) genCfg.maxOutputTokens = p.settings.maxTokens
+    if (Object.keys(genCfg).length) body.generationConfig = genCfg
+    if (p.tools.length) body.tools = [{ functionDeclarations: p.tools.map((t) => ({ name: t.apiName, description: t.description, ...(sanitizeGeminiSchema(t.parameters) ? { parameters: sanitizeGeminiSchema(t.parameters) } : {}) })) }]
+
+    const res = await streamFetchWithCorsFallback(`${p.base}/models/${encodeURIComponent(p.modelId)}:streamGenerateContent?alt=sse`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
+    if (!res.ok) throw new Error(`Gemini 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+    let fullText = '', fullReasoning = ''
+    const toolCalls: ParsedToolCall[] = []
+    await readSSEStream(res, (_, data) => {
+      let json: { error?: { message?: string }; candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean; thoughtSignature?: string; functionCall?: { name: string; args?: Record<string, unknown> } }> } }> }
+      try { json = JSON.parse(data) } catch { return }
+      if (json.error) throw new Error(json.error.message || 'Gemini 流式报错')
+      for (const part of json.candidates?.[0]?.content?.parts ?? []) {
+        if (part.text) { if (part.thought) { fullReasoning += part.text; p.onReasoning(part.text) } else { fullText += part.text; p.onDelta(part.text) } }
+        if (part.functionCall?.name) toolCalls.push({ id: uid(), apiName: part.functionCall.name, args: part.functionCall.args ?? {}, ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}) })
+      }
+    })
+    return { text: fullText, reasoning: fullReasoning, toolCalls }
+  }
+
+  private async streamOllama(p: {
+    base: string; provider: ProviderConfig; modelId: string; systemPrompt: string; loopMessages: LoopMsg[]; tools: UnifiedToolDef[]; settings: ChatStreamRequest['settings']; signal: AbortSignal; onDelta: (t: string) => void; onReasoning: (r: string) => void
+  }): Promise<RoundResult> {
+    const messages: Array<Record<string, unknown>> = []
+    if (p.systemPrompt) messages.push({ role: 'system', content: p.systemPrompt })
+    for (const item of p.loopMessages) {
+      if (item.role === 'system') messages.push({ role: 'system', content: item.content })
+      else if (item.role === 'user') {
+        const imgs = (item.msg.attachments ?? []).filter((a) => a.type === 'image' && a.dataUrl).map((a) => parseDataUrl(a.dataUrl!)?.base64).filter((b): b is string => Boolean(b))
+        messages.push({ role: 'user', content: buildUserTextWithAttachments(item.msg), ...(imgs.length ? { images: imgs } : {}) })
+      } else if (item.role === 'assistant') {
+        messages.push(item.toolCalls?.length ? { role: 'assistant', content: item.content || '', tool_calls: item.toolCalls.map((tc) => ({ function: { name: tc.apiName, arguments: tc.args } })) } : { role: 'assistant', content: item.content })
+      } else messages.push({ role: 'tool', tool_name: item.apiName, content: item.content })
+    }
+    const body: Record<string, unknown> = { model: p.modelId, messages, stream: true, options: { ...(p.settings.temperature !== undefined ? { temperature: p.settings.temperature } : {}), ...(p.settings.topP !== undefined ? { top_p: p.settings.topP } : {}) } }
+    if (p.tools.length) body.tools = p.tools.map((t) => ({ type: 'function', function: { name: t.apiName, description: t.description, parameters: t.parameters } }))
+    const res = await streamFetchWithCorsFallback(`${p.base}/api/chat`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
+    if (!res.ok || !res.body) throw new Error(`Ollama 接口错误 HTTP ${res.status}`)
+    let fullText = '', fullReasoning = ''
+    const toolCalls: ParsedToolCall[] = []
+    const splitter = new ThinkTagSplitter()
+    const reader = res.body.getReader()
+    const decoder = new TextDecoder('utf-8')
+    let buf = ''
+    const handleLine = (line: string) => {
+      if (!line.trim()) return
+      let json: { error?: string; message?: { content?: string; thinking?: string; tool_calls?: Array<{ function?: { name: string; arguments?: Record<string, unknown> } }> } }
+      try { json = JSON.parse(line) } catch { return }
+      if (json.error) throw new Error(json.error)
+      if (json.message?.thinking) { fullReasoning += json.message.thinking; p.onReasoning(json.message.thinking) }
+      if (json.message?.content) splitter.push(json.message.content, (t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
+      for (const tc of json.message?.tool_calls ?? []) if (tc.function?.name) toolCalls.push({ id: uid(), apiName: tc.function.name, args: tc.function.arguments ?? {} })
+    }
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) { buf += decoder.decode(); break }
+        buf += decoder.decode(value, { stream: true })
+        const lines = buf.split(/\r?\n/)
+        buf = lines.pop() ?? ''
+        for (const l of lines) handleLine(l)
+      }
+      if (buf) handleLine(buf)
+    } finally {
+      await reader.cancel().catch(() => {})
+      reader.releaseLock()
+    }
+    splitter.flush((t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
+    return { text: fullText, reasoning: fullReasoning, toolCalls }
+  }
+}

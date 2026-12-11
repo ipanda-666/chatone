@@ -1,4 +1,5 @@
 import type { ChatPPBridge } from '@shared/ipc-contract'
+import { getMobileBridge } from './mobileBridge'
 
 declare global {
   interface Window {
@@ -6,9 +7,17 @@ declare global {
   }
 }
 
+export function isDesktopRuntime(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.chatppBridge)
+}
+
+export function isMobileRuntime(): boolean {
+  return !isDesktopRuntime()
+}
+
 export function getBridge(): ChatPPBridge {
-  if (!window.chatppBridge) {
-    throw new Error('ChatPPBridge 未初始化：当前不在 Electron 环境中。')
+  if (typeof window !== 'undefined' && window.chatppBridge) {
+    return window.chatppBridge
   }
-  return window.chatppBridge
+  return getMobileBridge()
 }

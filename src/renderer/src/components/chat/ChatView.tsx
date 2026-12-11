@@ -19,6 +19,7 @@ import {
   Minimize2,
   MessageSquarePlus,
   Palette,
+  PanelLeftOpen,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -60,6 +61,7 @@ export const ChatView: React.FC = () => {
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
   const setPresetDrawerOpen = useAppStore((s) => s.setPresetDrawerOpen)
   const setMemoryDrawerOpen = useAppStore((s) => s.setMemoryDrawerOpen)
+  const toggleSidebar = useAppStore((s) => s.toggleSidebar)
   const openSubagentModal = useAppStore((s) => s.openSubagentModal)
   const handoffSubagentToParent = useAppStore((s) => s.handoffSubagentToParent)
   const compactConversationHistory = useAppStore((s) => s.compactConversationHistory)
@@ -458,6 +460,15 @@ export const ChatView: React.FC = () => {
         )}
       >
         <div className="flex items-center gap-1.5 @md:gap-2 min-w-0 flex-1">
+          <button
+            type="button"
+            onClick={toggleSidebar}
+            title="打开会话列表"
+            className="md:hidden flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+
           {/* Searchable Provider/Model Selector */}
           <div className="relative min-w-0 shrink" ref={modelRef}>
             <button

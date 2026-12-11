@@ -218,7 +218,12 @@ export const Sidebar: React.FC = () => {
       <div key={conv.id} className="space-y-0.5">
         <div
           onClick={() => {
-            if (!isEditing) selectConversation(conv.id)
+            if (!isEditing) {
+              selectConversation(conv.id)
+              if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                toggleSidebar()
+              }
+            }
           }}
           className={cn(
             'group relative flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition-all cursor-pointer select-none',
@@ -377,8 +382,8 @@ export const Sidebar: React.FC = () => {
 
   return (
     <aside className="relative flex h-full flex-shrink-0 select-none">
-      {/* Left Icon Rail */}
-      <nav className="chatpp-rail flex w-[64px] shrink-0 flex-col items-center justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
+      {/* Left Icon Rail (desktop/tablet >=768px; mobile uses bottom nav bar) */}
+      <nav className="chatpp-rail max-md:hidden flex w-[64px] shrink-0 flex-col items-center justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
         <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <div
             className="chatpp-brand-badge relative mb-2 flex h-10 w-10 items-center justify-center rounded-2xl font-bold text-sm"
@@ -459,9 +464,17 @@ export const Sidebar: React.FC = () => {
         </div>
       </nav>
 
+      {/* Mobile Backdrop for Conversation Drawer */}
+      {!sidebarCollapsed && (
+        <div
+          onClick={toggleSidebar}
+          className="md:hidden fixed inset-0 z-[44] bg-black/35 backdrop-blur-[1px]"
+        />
+      )}
+
       {/* Collapsible Conversation Sidebar */}
       {!sidebarCollapsed && (
-        <div className="chatpp-sidebar max-lg:absolute max-lg:left-[64px] max-lg:top-0 max-lg:bottom-0 max-lg:z-[45] max-lg:shadow-2xl flex h-full w-60 xl:w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+        <div className="chatpp-sidebar max-lg:absolute max-lg:left-[64px] max-md:left-0 max-md:w-[min(18rem,84vw)] max-lg:top-0 max-lg:bottom-0 max-lg:z-[45] max-lg:shadow-2xl flex h-full w-60 xl:w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
           {/* Top Action Bar */}
           <div className="p-3 space-y-2.5 border-b border-[var(--border-subtle)]">
             <div className="flex items-center gap-1.5">

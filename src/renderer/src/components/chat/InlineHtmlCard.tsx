@@ -351,13 +351,13 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
 
   return (
     <div className="group/card relative my-2.5 overflow-hidden rounded-xl border border-[var(--border-subtle)]/80 bg-transparent">
-      {/* Top-right floating minimal action pill */}
+      {/* Top-right floating minimal action pill (always visible on touch devices without hover) */}
       <div
         className={cn(
           'absolute right-2 top-2 z-10 flex items-center gap-1 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-1.5 py-0.5 text-[11px] text-[var(--text-muted)] shadow-sm backdrop-blur-md transition-opacity',
           showSource || actionToast || (hasScripts && !allowInlineScripts)
             ? 'opacity-100'
-            : 'opacity-0 group-hover/card:opacity-100 focus-within:opacity-100'
+            : 'opacity-0 [@media(hover:none)]:opacity-90 group-hover/card:opacity-100 focus-within:opacity-100'
         )}
       >
         {actionToast && (

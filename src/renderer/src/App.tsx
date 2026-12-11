@@ -1,5 +1,8 @@
 import { useEffect, useState } from 'react'
-import { Loader2, RefreshCw, Search, Sparkles } from 'lucide-react'
+import { Capacitor } from '@capacitor/core'
+import { App as CapApp } from '@capacitor/app'
+import { StatusBar, Style } from '@capacitor/status-bar'
+import { BookOpen, Loader2, MessageSquare, Plug, RefreshCw, Search, Settings, Sparkles } from 'lucide-react'
 import { useAppStore, type NavTab } from '@/store/useAppStore'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { ArtifactDrawer } from '@/components/layout/ArtifactDrawer'
@@ -15,7 +18,16 @@ import { QuickSwitcher } from '@/components/modals/QuickSwitcher'
 import { ApprovalModal } from '@/components/modals/ApprovalModal'
 import { SubagentModal } from '@/components/modals/SubagentModal'
 import { THEME_PACKS } from '@/lib/beautifyPacks'
+import { isDesktopRuntime } from '@/lib/bridge'
 import { cn } from '@/lib/utils'
+
+const MOBILE_TABS: Array<{ id: NavTab; label: string; icon: typeof MessageSquare }> = [
+  { id: 'chat', label: '对话', icon: MessageSquare },
+  { id: 'presets', label: '预设', icon: Sparkles },
+  { id: 'knowledge', label: '知识库', icon: BookOpen },
+  { id: 'mcp', label: 'MCP', icon: Plug },
+  { id: 'settings', label: '设置', icon: Settings }
+]
 
 export default function App() {
   const initialized = useAppStore((s) => s.initialized)
@@ -27,6 +39,7 @@ export default function App() {
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const conversations = useAppStore((s) => s.conversations)
   const bootstrap = useAppStore((s) => s.bootstrap)
+  const setActiveTab = useAppStore((s) => s.setActiveTab)
   const setQuickSwitcherOpen = useAppStore((s) => s.setQuickSwitcherOpen)
 
   const [bootError, setBootError] = useState<string | null>(null)
@@ -69,6 +82,10 @@ export default function App() {
       root.classList.toggle('dark', isDark)
       root.dataset.theme = isDark ? 'dark' : 'light'
       root.style.colorScheme = isDark ? 'dark' : 'light'
+      if (Capacitor.isNativePlatform()) {
+        void StatusBar.setStyle({ style: isDark ? Style.Dark : Style.Light }).catch(() => {})
+        void StatusBar.setBackgroundColor({ color: isDark ? '#0b0d11' : '#f6f4ef' }).catch(() => {})
+      }
     }
 
     applyTheme()
@@ -137,6 +154,41 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [setQuickSwitcherOpen])
 
+  useEffect(() => {
+    if (!Capacitor.isNativePlatform()) return
+    const handle = CapApp.addListener('backButton', ({ canGoBack }) => {
+      const store = useAppStore.getState()
+      if (store.quickSwitcherOpen) {
+        store.setQuickSwitcherOpen(false)
+        return
+      }
+      if (store.presetDrawerOpen) {
+        store.setPresetDrawerOpen(false)
+        return
+      }
+      if (store.memoryDrawerOpen) {
+        store.setMemoryDrawerOpen(false)
+        return
+      }
+      if (store.artifact.open) {
+        store.closeArtifact()
+        return
+      }
+      if (store.activeTab !== 'chat') {
+        store.setActiveTab('chat')
+        return
+      }
+      if (canGoBack) {
+        window.history.back()
+      } else {
+        void CapApp.minimizeApp()
+      }
+    })
+    return () => {
+      void handle.then((l) => l.remove())
+    }
+  }, [])
+
   // Auto-collapse conversation sidebar when transitioning down to narrow non-fullscreen windows
   useEffect(() => {
     let wasNarrow = window.innerWidth < 1100
@@ -196,7 +248,8 @@ export default function App() {
   const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
   const isWin = /Windows/i.test(ua)
   const isMac = /Macintosh|Mac OS/i.test(ua)
-  const showCustomTitleBar = isWin || isMac
+  const desktop = isDesktopRuntime()
+  const showCustomTitleBar = desktop && (isWin || isMac)
   const activeConvTitle =
     activeTab === 'chat'
       ? conversations.find((c) => c.id === activeConversationId)?.title || '对话工作台'
@@ -209,7 +262,12 @@ export default function App() {
             : '应用设置'
 
   return (
-    <div className="chatpp-shell flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+    <div
+      className={cn(
+        'chatpp-shell flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]',
+        !desktop && 'chatpp-safe-top'
+      )}
+    >
       {showCustomTitleBar && (
         <div
           className={cn(
@@ -289,6 +347,27 @@ export default function App() {
           )}
         </main>
       </div>
+      {/* Mobile Bottom Navigation Bar (<768px) */}
+      <nav className="chatpp-safe-bottom md:hidden flex shrink-0 items-center justify-around border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/95 px-2 py-1 backdrop-blur-md z-30">
+        {MOBILE_TABS.map((item) => {
+          const Icon = item.icon
+          const active = activeTab === item.id
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => setActiveTab(item.id)}
+              className={cn(
+                'flex flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition-colors',
+                active ? 'chatpp-nav-active' : 'text-[var(--text-muted)]'
+              )}
+            >
+              <Icon className="h-4 w-4" />
+              <span>{item.label}</span>
+            </button>
+          )
+        })}
+      </nav>
       <QuickSwitcher />
       <ApprovalModal />
       <SubagentModal />

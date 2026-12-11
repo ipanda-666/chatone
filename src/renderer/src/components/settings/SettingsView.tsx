@@ -1092,7 +1092,7 @@ export function SettingsView() {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     <HardDriveUpload className="h-3.5 w-3.5" />
-                    从 ZIP 恢复
+                    导入 ZIP 备份 / 配对 JSON
                   </button>
                 </div>
               </section>
@@ -1182,18 +1182,27 @@ export function SettingsView() {
               <section className="chatpp-card rounded-2xl p-5">
                 <div className="flex items-center gap-2">
                   <Smartphone className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-                  <h2 className="text-sm font-semibold">移动端配对配置导出 (Mobile Pairing JSON)</h2>
+                  <h2 className="text-sm font-semibold">桌面 / 移动端配对同步 (Mobile Pairing)</h2>
                 </div>
                 <p className="mt-1 text-xs text-zinc-500">
-                  生成包含服务商接口与预设配置的 JSON 文件，方便快速同步到移动端客户端。
+                  桌面端可导出包含服务商接口与预设配置的 JSON 文件；移动端可直接一键导入该配对 JSON 或完整 ZIP 备份。
                 </p>
 
                 <div className="mt-4 flex flex-wrap gap-2.5">
                   <button
                     type="button"
                     disabled={backupBusy}
+                    onClick={() => void handleImportZip()}
+                    className="chatpp-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
+                  >
+                    <HardDriveUpload className="h-3.5 w-3.5" />
+                    导入桌面端配对 JSON / ZIP 备份
+                  </button>
+                  <button
+                    type="button"
+                    disabled={backupBusy}
                     onClick={() => void handleGeneratePairing()}
-                    className="inline-flex items-center gap-1.5 rounded-xl bg-zinc-900 px-4 py-2 text-xs font-medium text-white hover:bg-zinc-800 dark:bg-zinc-100 dark:text-zinc-900 dark:hover:bg-zinc-200"
+                    className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     生成配对 JSON
                   </button>

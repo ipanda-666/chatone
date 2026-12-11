@@ -83,6 +83,14 @@ html[data-font-size='lg'] {
   -webkit-app-region: no-drag;
 }
 
+.chatpp-safe-top {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.chatpp-safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
 /* Tactile Editorial Studio surfaces & atmospheric helpers */
 .chatpp-hero-glow {
   background:
