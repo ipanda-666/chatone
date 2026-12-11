@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { Loader2, RefreshCw } from 'lucide-react'
+import { Loader2, RefreshCw, Search, Sparkles } from 'lucide-react'
 import { useAppStore, type NavTab } from '@/store/useAppStore'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { ArtifactDrawer } from '@/components/layout/ArtifactDrawer'
@@ -52,12 +52,20 @@ export default function App() {
     })
   }, [activeTab])
 
+  const activePack = THEME_PACKS.find((p) => p.id === themePackId)
+
   useEffect(() => {
     const root = document.documentElement
     const media = window.matchMedia('(prefers-color-scheme: dark)')
 
     const applyTheme = () => {
-      const isDark = theme === 'dark' || (theme === 'system' && media.matches)
+      const packScheme = activePack?.colorScheme ?? 'auto'
+      const isDark =
+        packScheme === 'dark'
+          ? true
+          : packScheme === 'light'
+            ? false
+            : theme === 'dark' || (theme === 'system' && media.matches)
       root.classList.toggle('dark', isDark)
       root.dataset.theme = isDark ? 'dark' : 'light'
       root.style.colorScheme = isDark ? 'dark' : 'light'
@@ -66,7 +74,7 @@ export default function App() {
     applyTheme()
     media.addEventListener('change', applyTheme)
     return () => media.removeEventListener('change', applyTheme)
-  }, [theme])
+  }, [theme, activePack?.colorScheme])
 
   useEffect(() => {
     document.documentElement.dataset.fontSize = fontSize || 'md'
@@ -179,56 +187,108 @@ export default function App() {
   if (!initialized) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[var(--bg-app)] text-[var(--text-secondary)]">
-        <Loader2 className="h-6 w-6 animate-spin text-teal-600 dark:text-teal-400" />
+        <Loader2 className="h-6 w-6 animate-spin" style={{ color: 'var(--accent)' }} />
         <span className="text-xs font-medium tracking-wide">正在加载 ChatPP 工作区...</span>
       </div>
     )
   }
 
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : ''
+  const isWin = /Windows/i.test(ua)
+  const isMac = /Macintosh|Mac OS/i.test(ua)
+  const showCustomTitleBar = isWin || isMac
+  const activeConvTitle =
+    activeTab === 'chat'
+      ? conversations.find((c) => c.id === activeConversationId)?.title || '对话工作台'
+      : activeTab === 'presets'
+        ? '提示词与助手预设中心'
+        : activeTab === 'knowledge'
+          ? '本地知识库 (RAG)'
+          : activeTab === 'mcp'
+            ? 'MCP 工具服务器'
+            : '应用设置'
+
   return (
-    <div className="chatpp-shell flex h-screen w-screen overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
-      <Sidebar />
-      <main className="chatpp-main relative flex min-w-0 flex-1 overflow-hidden">
+    <div className="chatpp-shell flex h-screen w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+      {showCustomTitleBar && (
         <div
           className={cn(
-            'relative flex min-w-0 flex-1 overflow-hidden',
-            activeTab !== 'chat' && 'hidden'
+            'chatpp-titlebar drag-region flex h-8 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/90 px-3 text-[11px] select-none backdrop-blur-md',
+            isMac && 'pl-20',
+            isWin && 'pr-[140px]'
           )}
         >
-          <div className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden">
-            <ChatView />
+          <div className="flex items-center gap-2 min-w-0">
+            <span className="chatpp-brand-badge inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md">
+              <Sparkles className="h-2.5 w-2.5" />
+            </span>
+            <span className="font-semibold tracking-tight text-[var(--text-primary)]">ChatPP</span>
+            <span className="text-[var(--text-muted)]">/</span>
+            <span className="truncate text-[var(--text-secondary)]">{activeConvTitle}</span>
+            {activePack && activePack.id !== 'default' && (
+              <span className="chatpp-accent-pill hidden sm:inline-flex items-center rounded-full border px-1.5 py-0.2 text-[10px]">
+                {activePack.name}
+              </span>
+            )}
           </div>
-          <PresetDrawer />
-          <MemoryDrawer />
-          <WorkPanel />
-          <ArtifactDrawer />
-        </div>
 
-        {visitedTabs.has('presets') && (
-          <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'presets' && 'hidden')}>
-            <PresetsView />
-          </div>
-        )}
-        {visitedTabs.has('knowledge') && (
-          <div
-            className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'knowledge' && 'hidden')}
+          <button
+            type="button"
+            onClick={() => setQuickSwitcherOpen(true)}
+            title="快速切换对话、页面或预设 (Ctrl+K)"
+            className="no-drag flex items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-2.5 py-0.5 text-[11px] text-[var(--text-muted)] hover:border-[var(--accent)]/40 hover:text-[var(--text-primary)] transition-colors"
           >
-            <KnowledgeView />
-          </div>
-        )}
-        {visitedTabs.has('mcp') && (
-          <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'mcp' && 'hidden')}>
-            <MCPView />
-          </div>
-        )}
-        {visitedTabs.has('settings') && (
+            <Search className="h-3 w-3" />
+            <span className="hidden sm:inline">快速跳转</span>
+            <kbd className="rounded bg-[var(--bg-muted)] px-1 text-[10px] font-mono">Ctrl+K</kbd>
+          </button>
+        </div>
+      )}
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        <Sidebar />
+        <main className="chatpp-main relative flex min-w-0 flex-1 overflow-hidden">
           <div
-            className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'settings' && 'hidden')}
+            className={cn(
+              'relative flex min-w-0 flex-1 overflow-hidden',
+              activeTab !== 'chat' && 'hidden'
+            )}
           >
-            <SettingsView />
+            <div className="@container flex h-full min-w-0 flex-1 flex-col overflow-hidden">
+              <ChatView />
+            </div>
+            <PresetDrawer />
+            <MemoryDrawer />
+            <WorkPanel />
+            <ArtifactDrawer />
           </div>
-        )}
-      </main>
+
+          {visitedTabs.has('presets') && (
+            <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'presets' && 'hidden')}>
+              <PresetsView />
+            </div>
+          )}
+          {visitedTabs.has('knowledge') && (
+            <div
+              className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'knowledge' && 'hidden')}
+            >
+              <KnowledgeView />
+            </div>
+          )}
+          {visitedTabs.has('mcp') && (
+            <div className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'mcp' && 'hidden')}>
+              <MCPView />
+            </div>
+          )}
+          {visitedTabs.has('settings') && (
+            <div
+              className={cn('@container min-w-0 flex-1 overflow-hidden', activeTab !== 'settings' && 'hidden')}
+            >
+              <SettingsView />
+            </div>
+          )}
+        </main>
+      </div>
       <QuickSwitcher />
       <ApprovalModal />
       <SubagentModal />

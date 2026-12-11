@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import {
   Check,
   Copy,
+  Download,
   Image as ImageIcon,
   Loader2,
   Palette,
@@ -12,7 +13,13 @@ import {
   Wand2
 } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore'
-import { CHATPP_STYLE_CONTRACT_PROMPT, THEME_PACKS } from '@/lib/beautifyPacks'
+import {
+  CHATPP_H5_CARD_CONTRACT,
+  CHATPP_STYLE_CONTRACT_PROMPT,
+  parseThemePackage,
+  serializeThemePackage,
+  THEME_PACKS
+} from '@/lib/beautifyPacks'
 import { CustomCssEditor, RegexRulesEditor } from '@/components/presets/BeautifyRulesEditor'
 import { cn } from '@/lib/utils'
 
@@ -86,10 +93,13 @@ export function BeautifyStudio() {
   const [aiStatus, setAiStatus] = useState<{ ok: boolean; text: string } | null>(null)
   const [previousCss, setPreviousCss] = useState<string | null>(null)
   const [copiedContract, setCopiedContract] = useState(false)
+  const [copiedH5Contract, setCopiedH5Contract] = useState(false)
+  const [themeNotice, setThemeNotice] = useState<string | null>(null)
   const [advancedCssOpen, setAdvancedCssOpen] = useState(() => Boolean(settings.customCss?.trim()))
 
   const cssSaveTimerRef = useRef<number | null>(null)
   const wallpaperInputRef = useRef<HTMLInputElement>(null)
+  const themeImportRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
     setCustomCssDraft(settings.customCss || '')
@@ -163,6 +173,63 @@ export function BeautifyStudio() {
     window.setTimeout(() => setCopiedContract(false), 1800)
   }
 
+  const handleCopyH5Contract = () => {
+    void navigator.clipboard.writeText(CHATPP_H5_CARD_CONTRACT)
+    setCopiedH5Contract(true)
+    window.setTimeout(() => setCopiedH5Contract(false), 1800)
+  }
+
+  const handleExportThemePackage = () => {
+    const activePack = THEME_PACKS.find((p) => p.id === activePackId)
+    const json = serializeThemePackage({
+      name: `${activePack?.name || '自定义'} 皮肤包`,
+      themePackId: activePackId,
+      wallpaperUrl: settings.wallpaperUrl || '',
+      wallpaperOpacity: settings.wallpaperOpacity,
+      wallpaperBlur: settings.wallpaperBlur,
+      wallpaperScrim: settings.wallpaperScrim,
+      wallpaperFit: settings.wallpaperFit,
+      customCss: settings.customCss || '',
+      regexRules: settings.regexRules ?? []
+    })
+    const blob = new Blob([json], { type: 'application/json;charset=utf-8' })
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = `chatpp-theme-${activePackId || 'custom'}.chatpp-theme.json`
+    a.click()
+    URL.revokeObjectURL(url)
+    setThemeNotice('已导出完整皮肤包（含皮肤、壁纸、CSS 与正则卡片）')
+    window.setTimeout(() => setThemeNotice(null), 2600)
+  }
+
+  const handleImportThemePackage = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    try {
+      const text = await file.text()
+      const pkg = parseThemePackage(text)
+      await updateSettings({
+        themePackId: pkg.themePackId ?? 'default',
+        wallpaperUrl: pkg.wallpaperUrl ?? '',
+        ...(pkg.wallpaperOpacity !== undefined ? { wallpaperOpacity: pkg.wallpaperOpacity } : {}),
+        ...(pkg.wallpaperBlur !== undefined ? { wallpaperBlur: pkg.wallpaperBlur } : {}),
+        ...(pkg.wallpaperScrim !== undefined ? { wallpaperScrim: pkg.wallpaperScrim } : {}),
+        ...(pkg.wallpaperFit !== undefined ? { wallpaperFit: pkg.wallpaperFit } : {}),
+        customCss: pkg.customCss ?? '',
+        ...(pkg.regexRules ? { regexRules: pkg.regexRules } : {})
+      })
+      setCustomCssDraft(pkg.customCss ?? '')
+      setWallpaperDraft(pkg.wallpaperUrl ?? '')
+      setThemeNotice(`已导入并应用皮肤包「${pkg.name || '导入皮肤'}」`)
+      window.setTimeout(() => setThemeNotice(null), 2600)
+    } catch (err) {
+      setThemeNotice(err instanceof Error ? err.message : '导入皮肤包失败')
+      window.setTimeout(() => setThemeNotice(null), 3000)
+    }
+  }
+
   return (
     <div className="h-full overflow-y-auto p-4 @lg:p-6">
       <div className="mx-auto max-w-3xl space-y-5">
@@ -171,24 +238,55 @@ export function BeautifyStudio() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-                <Palette className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                <Palette className="h-4 w-4" style={{ color: 'var(--accent)' }} />
                 <span>一键切换氛围皮肤</span>
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                不用写一行代码，点击即可更换整套古风、科幻、西幻、毛玻璃或深夜沉浸皮肤，随时可还原默认。
+                不用写一行代码，点击即可更换整套古风、科幻、西幻、毛玻璃或深夜沉浸皮肤，支持一键导出/导入整套皮肤包。
               </p>
             </div>
-            {activePackId !== 'default' && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <input
+                ref={themeImportRef}
+                type="file"
+                accept=".json"
+                onChange={(e) => void handleImportThemePackage(e)}
+                className="hidden"
+              />
               <button
                 type="button"
-                onClick={() => handleSelectThemePack('default')}
+                onClick={() => themeImportRef.current?.click()}
                 className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
               >
-                <RotateCcw className="h-3 w-3" />
-                恢复默认皮肤
+                <Upload className="h-3 w-3" />
+                导入皮肤包
               </button>
-            )}
+              <button
+                type="button"
+                onClick={handleExportThemePackage}
+                className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+              >
+                <Download className="h-3 w-3" />
+                导出皮肤包
+              </button>
+              {activePackId !== 'default' && (
+                <button
+                  type="button"
+                  onClick={() => handleSelectThemePack('default')}
+                  className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  恢复默认
+                </button>
+              )}
+            </div>
           </div>
+
+          {themeNotice && (
+            <div className="chatpp-accent-pill rounded-xl border px-3 py-2 text-xs">
+              {themeNotice}
+            </div>
+          )}
 
           <div className="grid grid-cols-1 gap-2.5 @sm:grid-cols-2 @xl:grid-cols-3">
             {THEME_PACKS.map((pack) => {
@@ -201,8 +299,8 @@ export function BeautifyStudio() {
                   className={cn(
                     'flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition-all',
                     selected
-                      ? 'border-teal-600 bg-teal-600/[0.07] ring-1 ring-teal-600/30 dark:border-teal-400 dark:bg-teal-400/10'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 hover:border-teal-600/40'
+                      ? 'chatpp-accent-pill shadow-xs'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 hover:border-[var(--accent)]/50'
                   )}
                 >
                   <div className="flex w-full items-center justify-between gap-2">
@@ -219,7 +317,7 @@ export function BeautifyStudio() {
                       className={cn(
                         'shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium',
                         selected
-                          ? 'bg-teal-600 text-white dark:bg-teal-500'
+                          ? 'chatpp-btn-primary'
                           : 'bg-[var(--bg-surface)] text-[var(--text-muted)]'
                       )}
                     >
@@ -243,7 +341,7 @@ export function BeautifyStudio() {
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold">
-                <ImageIcon className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                <ImageIcon className="h-4 w-4" style={{ color: 'var(--accent)' }} />
                 <span>聊天区背景壁纸与磨砂调节</span>
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
@@ -339,13 +437,14 @@ export function BeautifyStudio() {
               <input
                 type="range"
                 min={0.05}
-                max={0.9}
+                max={0.95}
                 step={0.05}
                 value={settings.wallpaperOpacity ?? 0.3}
                 onChange={(e) =>
                   void updateSettings({ wallpaperOpacity: parseFloat(e.target.value) })
                 }
-                className="w-full accent-teal-600 dark:accent-teal-400"
+                className="w-full"
+                style={{ accentColor: 'var(--accent)' }}
               />
             </div>
 
@@ -363,8 +462,46 @@ export function BeautifyStudio() {
                 onChange={(e) =>
                   void updateSettings({ wallpaperBlur: parseInt(e.target.value, 10) })
                 }
-                className="w-full accent-teal-600 dark:accent-teal-400"
+                className="w-full"
+                style={{ accentColor: 'var(--accent)' }}
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-[var(--text-secondary)]">
+                <span>护眼可读性遮罩 (Scrim)</span>
+                <span className="font-mono font-medium">
+                  {Math.round((settings.wallpaperScrim ?? 0.12) * 100)}%
+                </span>
+              </div>
+              <input
+                type="range"
+                min={0}
+                max={0.85}
+                step={0.05}
+                value={settings.wallpaperScrim ?? 0.12}
+                onChange={(e) =>
+                  void updateSettings({ wallpaperScrim: parseFloat(e.target.value) })
+                }
+                className="w-full"
+                style={{ accentColor: 'var(--accent)' }}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex justify-between text-[var(--text-secondary)]">
+                <span>画面填充模式</span>
+              </div>
+              <select
+                value={settings.wallpaperFit ?? 'cover'}
+                onChange={(e) =>
+                  void updateSettings({ wallpaperFit: e.target.value as 'cover' | 'contain' })
+                }
+                className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2.5 text-xs outline-none"
+              >
+                <option value="cover">铺满画布 (Cover)</option>
+                <option value="contain">完整显示 (Contain)</option>
+              </select>
             </div>
           </div>
         </section>
@@ -497,11 +634,25 @@ export function BeautifyStudio() {
 
         {/* 4. Inline Sandboxed H5 Card Settings */}
         <section className="chatpp-card rounded-2xl p-4 @lg:p-6 space-y-4">
-          <div>
-            <h2 className="text-sm font-semibold">消息内联 H5 美化卡片沙箱</h2>
-            <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-              直接在聊天气泡内部以隔离 iframe 沙箱渲染 HTML / CSS 美化卡片与状态栏，内部样式绝对不污染软件外部界面。
-            </p>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">消息内联 H5 美化卡片与互动沙箱</h2>
+              <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
+                自动识别角色卡/模型返回的 H5 代码（含整页 HTML、div+script 卡片及正则转换结果），支持主题色继承与点击按钮回传对话指令。
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={handleCopyH5Contract}
+              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+            >
+              {copiedH5Contract ? (
+                <Check className="h-3.5 w-3.5 text-emerald-500" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              <span>{copiedH5Contract ? '已复制 H5 规范' : '复制 H5 互动卡片规范'}</span>
+            </button>
           </div>
 
           <div className="space-y-3 text-xs">

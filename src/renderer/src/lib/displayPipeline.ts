@@ -45,11 +45,13 @@ export function applyDisplayRegexRules(
   return { output: current, matched }
 }
 
-const CARD_FENCE_LANGS = new Set(['card', 'ui', 'html-preview', 'chatpp-card'])
-const HTML_FENCE_LANGS = new Set(['html', 'htm'])
+const CARD_FENCE_LANGS = new Set(['card', 'ui', 'widget', 'html-preview', 'chatpp-card'])
+const HTML_FENCE_LANGS = new Set(['html', 'htm', 'xhtml'])
 
 const RAW_BLOCK_TAGS = new Set([
+  'html',
   'style',
+  'script',
   'div',
   'section',
   'article',
@@ -57,10 +59,22 @@ const RAW_BLOCK_TAGS = new Set([
   'aside',
   'header',
   'footer',
+  'nav',
+  'form',
+  'fieldset',
+  'dialog',
   'table',
   'details',
-  'card'
+  'card',
+  'svg'
 ])
+
+const ABSORBABLE_FOLLOW_TAGS = new Set([...RAW_BLOCK_TAGS, 'style', 'script'])
+
+export function hasInteractiveHtmlFeatures(html: string): boolean {
+  if (!html) return false
+  return /<script[\s>]/i.test(html) || /\son[a-z]+\s*=/i.test(html)
+}
 
 /**
  * Finds the end index (after closing `</tag>`) of a balanced HTML tag starting at `startIdx`.
@@ -134,8 +148,13 @@ function splitRawHtmlFromText(
         continue
       }
 
-      // Only treat as block card when `<tag` starts at beginning of line (ignoring whitespace)
+      // Only treat as block card when `<tag` or `<!DOCTYPE` starts at beginning of line (ignoring whitespace)
       if (/^\s*$/.test(beforeOnLine)) {
+        if (/^<!doctype\s+html/i.test(chunk.slice(ltIdx))) {
+          foundIdx = ltIdx
+          foundTag = 'doctype'
+          break
+        }
         const tagMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s>/])/.exec(chunk.slice(ltIdx))
         if (tagMatch && RAW_BLOCK_TAGS.has(tagMatch[1].toLowerCase())) {
           foundIdx = ltIdx
@@ -153,7 +172,21 @@ function splitRawHtmlFromText(
       break
     }
 
-    let endIdx = findBalancedTagEnd(chunk, foundIdx, foundTag)
+    let endIdx = -1
+    if (foundTag === 'doctype') {
+      const htmlClose = /<\/html\s*>/i.exec(chunk.slice(foundIdx))
+      endIdx = htmlClose ? foundIdx + htmlClose.index + htmlClose[0].length : -1
+    } else if (foundTag === 'script') {
+      const openEnd = chunk.indexOf('>', foundIdx)
+      if (openEnd !== -1) {
+        const closeRe = /<\/script\s*>/i
+        const m = closeRe.exec(chunk.slice(openEnd + 1))
+        endIdx = m ? openEnd + 1 + m.index + m[0].length : -1
+      }
+    } else {
+      endIdx = findBalancedTagEnd(chunk, foundIdx, foundTag)
+    }
+
     if (endIdx === -1) {
       // Unclosed tag (e.g. during streaming): leave as markdown
       const tail = chunk.slice(cursor)
@@ -161,41 +194,51 @@ function splitRawHtmlFromText(
       break
     }
 
-    // If it started with `<style>...</style>`, absorb consecutive styled block siblings too
-    if (foundTag === 'style') {
-      let probe = endIdx
-      while (probe < len) {
-        const ws = /^\s*/.exec(chunk.slice(probe))?.[0].length ?? 0
-        const nextPos = probe + ws
-        const nextTagMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s>/])/.exec(chunk.slice(nextPos))
-        if (!nextTagMatch) break
-        const nextTag = nextTagMatch[1].toLowerCase()
-        if (!RAW_BLOCK_TAGS.has(nextTag)) break
-        const nextEnd = findBalancedTagEnd(chunk, nextPos, nextTag)
-        if (nextEnd === -1) break
-        endIdx = nextEnd
-        probe = nextEnd
+    // Absorb consecutive HTML comments, <style>, <script>, and sibling card/block tags
+    let probe = endIdx
+    while (probe < len) {
+      const ws = /^\s*/.exec(chunk.slice(probe))?.[0].length ?? 0
+      const nextPos = probe + ws
+      if (chunk.slice(nextPos, nextPos + 4) === '<!--') {
+        const commentEnd = chunk.indexOf('-->', nextPos + 4)
+        if (commentEnd === -1) break
+        endIdx = commentEnd + 3
+        probe = endIdx
+        continue
       }
-    } else {
-      // Absorb immediately following `<style>...</style>` or sibling blocks inside same card if any
-      while (endIdx < len) {
-        const ws = /^\s*/.exec(chunk.slice(endIdx))?.[0].length ?? 0
-        const nextPos = endIdx + ws
-        const nextTagMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s>/])/.exec(chunk.slice(nextPos))
-        if (!nextTagMatch || nextTagMatch[1].toLowerCase() !== 'style') break
-        const nextEnd = findBalancedTagEnd(chunk, nextPos, 'style')
-        if (nextEnd === -1) break
-        endIdx = nextEnd
+      const nextTagMatch = /^<([a-zA-Z][a-zA-Z0-9-]*)(?=[\s>/])/.exec(chunk.slice(nextPos))
+      if (!nextTagMatch) break
+      const nextTag = nextTagMatch[1].toLowerCase()
+      const shouldAbsorb =
+        foundTag === 'style' || foundTag === 'script'
+          ? ABSORBABLE_FOLLOW_TAGS.has(nextTag)
+          : nextTag === 'style' || nextTag === 'script'
+      if (!shouldAbsorb) break
+
+      let nextEnd = -1
+      if (nextTag === 'script') {
+        const openEnd = chunk.indexOf('>', nextPos)
+        if (openEnd !== -1) {
+          const m = /<\/script\s*>/i.exec(chunk.slice(openEnd + 1))
+          nextEnd = m ? openEnd + 1 + m.index + m[0].length : -1
+        }
+      } else {
+        nextEnd = findBalancedTagEnd(chunk, nextPos, nextTag)
       }
+      if (nextEnd === -1) break
+      endIdx = nextEnd
+      probe = nextEnd
     }
 
     const htmlBlock = chunk.slice(foundIdx, endIdx).trim()
     // Only promote to inline card if it actually looks like styled/structured HTML (has style/class/tags)
     const looksStyled =
-      /<style[\s>]/i.test(htmlBlock) ||
-      /\bstyle\s*=/i.test(htmlBlock) ||
-      /\bclass\s*=/i.test(htmlBlock) ||
+      foundTag === 'doctype' ||
+      foundTag === 'html' ||
+      foundTag === 'svg' ||
       foundTag === 'card' ||
+      /<(?:style|script)[\s>]/i.test(htmlBlock) ||
+      /\b(?:style|class|data-chatpp-send|data-chatpp-fill)\s*=/i.test(htmlBlock) ||
       htmlBlock.includes('\n')
 
     if (!looksStyled) {
@@ -218,11 +261,12 @@ function splitRawHtmlFromText(
  * Splits markdown content into standard Markdown segments and inline sandboxed HTML/CSS cards.
  */
 export function splitContentSegments(
-  content: string,
+  rawContent: string,
   inlineHtmlMode: 'off' | 'cards' | 'all-html' = 'all-html',
   streaming = false
 ): ContentSegment[] {
-  if (!content) return []
+  if (!rawContent) return []
+  const content = rawContent.replace(/\r\n?/g, '\n')
   if (inlineHtmlMode === 'off') {
     return [{ type: 'markdown', content }]
   }

@@ -124,13 +124,106 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
 
   for (const item of arr) {
     if (!item || typeof item !== 'object') continue
-    const rec = item as Record<string, unknown>
+    const rawItem = item as Record<string, unknown>
+    const rec =
+      rawItem.data && typeof rawItem.data === 'object' && !Array.isArray(rawItem.data)
+        ? ({ ...rawItem, ...(rawItem.data as Record<string, unknown>) } as Record<string, unknown>)
+        : rawItem
     if (typeof rec.name !== 'string' || !rec.name.trim()) continue
-    const entries = sanitizeEntries(rec.entries)
-    const regexRules = sanitizeRegexRules(rec.regexRules)
-    const customCss = typeof rec.customCss === 'string' && rec.customCss.trim() ? rec.customCss : undefined
-    const systemPrompt = typeof rec.systemPrompt === 'string' ? rec.systemPrompt : ''
-    if (!systemPrompt && !entries?.length && typeof rec.firstMessage !== 'string') continue
+
+    let entries = sanitizeEntries(rec.entries)
+    let triggers = sanitizeTriggers(rec.triggers)
+    const lorebookRaw =
+      (rec.character_book as Record<string, unknown> | undefined)?.entries ??
+      (rec.lorebook as Record<string, unknown> | undefined)?.entries ??
+      rec.lorebook
+    if (!entries && !triggers && Array.isArray(lorebookRaw)) {
+      const extraEntries: PromptEntry[] = []
+      const extraTriggers: KeywordTrigger[] = []
+      for (const lb of lorebookRaw) {
+        if (!lb || typeof lb !== 'object') continue
+        const lbr = lb as Record<string, unknown>
+        const content = typeof lbr.content === 'string' ? lbr.content : ''
+        if (!content.trim()) continue
+        const keysRaw = Array.isArray(lbr.keys)
+          ? lbr.keys.map((k) => String(k).trim()).filter(Boolean)
+          : Array.isArray(lbr.keywords)
+            ? lbr.keywords.map((k) => String(k).trim()).filter(Boolean)
+            : []
+        const isConstant = Boolean(lbr.constant) || keysRaw.length === 0
+        if (isConstant) {
+          extraEntries.push({
+            id: uid(),
+            name:
+              typeof lbr.name === 'string' && lbr.name.trim()
+                ? lbr.name.trim()
+                : typeof lbr.comment === 'string' && lbr.comment.trim()
+                  ? lbr.comment.trim()
+                  : '常驻设定条目',
+            content,
+            enabled: lbr.enabled !== false,
+            role: normalizeRole(lbr.role),
+            position: normalizePosition(lbr.position),
+            depth: typeof lbr.depth === 'number' ? Math.max(0, Math.round(lbr.depth)) : 1
+          })
+        } else {
+          extraTriggers.push({
+            id: uid(),
+            name:
+              typeof lbr.name === 'string' && lbr.name.trim()
+                ? lbr.name.trim()
+                : typeof lbr.comment === 'string' && lbr.comment.trim()
+                  ? lbr.comment.trim()
+                  : keysRaw[0] || '关键词设定',
+            keywords: keysRaw,
+            content,
+            enabled: lbr.enabled !== false,
+            role: normalizeRole(lbr.role),
+            position: normalizePosition(lbr.position),
+            depth: typeof lbr.depth === 'number' ? Math.max(0, Math.round(lbr.depth)) : 1,
+            scanDepth:
+              typeof lbr.scanDepth === 'number' ? Math.max(1, Math.round(lbr.scanDepth)) : 4
+          })
+        }
+      }
+      if (extraEntries.length > 0) entries = extraEntries
+      if (extraTriggers.length > 0) triggers = extraTriggers
+    }
+
+    const regexRules = sanitizeRegexRules(rec.regexRules ?? rec.regex_scripts)
+    const customCss =
+      typeof rec.customCss === 'string' && rec.customCss.trim() ? rec.customCss : undefined
+
+    const firstMessage =
+      typeof rec.firstMessage === 'string'
+        ? rec.firstMessage
+        : typeof rec.first_mes === 'string'
+          ? rec.first_mes
+          : typeof rec.greeting === 'string'
+            ? rec.greeting
+            : undefined
+
+    const promptSegments: string[] = []
+    if (typeof rec.systemPrompt === 'string' && rec.systemPrompt.trim()) {
+      promptSegments.push(rec.systemPrompt.trim())
+    } else if (typeof rec.system_prompt === 'string' && rec.system_prompt.trim()) {
+      promptSegments.push(rec.system_prompt.trim())
+    } else {
+      if (typeof rec.description === 'string' && rec.description.trim()) {
+        promptSegments.push(`[角色/场景设定]\n${rec.description.trim()}`)
+      }
+      if (typeof rec.personality === 'string' && rec.personality.trim()) {
+        promptSegments.push(`[性格特征]\n${rec.personality.trim()}`)
+      }
+      if (typeof rec.scenario === 'string' && rec.scenario.trim()) {
+        promptSegments.push(`[当前情境]\n${rec.scenario.trim()}`)
+      }
+      if (typeof rec.mes_example === 'string' && rec.mes_example.trim()) {
+        promptSegments.push(`[对话风格示例]\n${rec.mes_example.trim()}`)
+      }
+    }
+    const systemPrompt = promptSegments.join('\n\n')
+    if (!systemPrompt && !entries?.length && typeof firstMessage !== 'string') continue
 
     const quickReplies = Array.isArray(rec.quickReplies)
       ? rec.quickReplies.map((q) => String(q).trim()).filter(Boolean)
@@ -143,9 +236,9 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
       category: typeof rec.category === 'string' && rec.category.trim() ? rec.category.trim() : '导入',
       description: typeof rec.description === 'string' ? rec.description : '',
       systemPrompt,
-      firstMessage: typeof rec.firstMessage === 'string' ? rec.firstMessage : undefined,
+      firstMessage,
       entries,
-      triggers: sanitizeTriggers(rec.triggers),
+      triggers,
       quickReplies: quickReplies?.length ? quickReplies : undefined,
       customCss,
       regexRules,

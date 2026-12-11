@@ -184,13 +184,13 @@ export function KnowledgeView() {
       <aside className="flex max-h-[220px] shrink-0 flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] @2xl:max-h-none @2xl:w-64 @2xl:border-r @2xl:border-b-0 @4xl:w-72">
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
           <div className="flex min-w-0 items-center gap-2">
-            <Database className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+            <Database className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
             <h1 className="truncate text-sm font-semibold">本地知识库 (RAG)</h1>
           </div>
           <button
             type="button"
             onClick={() => setCreateOpen(true)}
-            className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg bg-emerald-600 px-2.5 py-1 text-xs font-medium text-white transition hover:bg-emerald-500"
+            className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-xs font-medium"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
             新建
@@ -199,7 +199,7 @@ export function KnowledgeView() {
 
         <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-3">
           {knowledgeBases.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-zinc-200 p-6 text-center text-xs text-zinc-500 dark:border-zinc-800">
+            <div className="rounded-xl border border-dashed border-[var(--border-subtle)] p-6 text-center text-xs text-[var(--text-muted)]">
               暂无知识库，点击右上角「新建」开始导入文档。
             </div>
           ) : (
@@ -218,8 +218,8 @@ export function KnowledgeView() {
                   className={cn(
                     'flex w-full flex-col rounded-xl border p-3 text-left transition',
                     active
-                      ? 'border-emerald-500/60 bg-emerald-50/70 dark:border-emerald-500/40 dark:bg-emerald-500/10'
-                      : 'border-zinc-200 bg-white hover:bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900 dark:hover:bg-zinc-800/70'
+                      ? 'chatpp-accent-pill'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:bg-[var(--bg-muted)]'
                   )}
                 >
                   <div className="flex items-center justify-between gap-2">
@@ -249,18 +249,18 @@ export function KnowledgeView() {
       <main className="min-h-0 flex-1 overflow-y-auto p-4 @lg:p-6">
         {!selectedKb ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
-            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-500/10 text-emerald-600 dark:text-emerald-400">
+            <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-2xl chatpp-accent-pill border">
               <Database className="h-6 w-6" />
             </div>
             <h2 className="text-base font-semibold">构建你的本地 RAG 知识库</h2>
-            <p className="mt-1 max-w-md text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="mt-1 max-w-md text-xs text-[var(--text-muted)]">
               支持导入本地文件 (PDF/Word/Excel/Markdown/代码)、网页 URL 与纯文本笔记，结合 BM25
               关键词与向量混合检索。
             </p>
             <button
               type="button"
               onClick={() => setCreateOpen(true)}
-              className="mt-4 inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 px-4 py-2 text-xs font-medium text-white hover:bg-emerald-500"
+              className="chatpp-btn-primary mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium"
             >
               <Plus className="h-4 w-4" />
               创建第一个知识库
@@ -269,7 +269,7 @@ export function KnowledgeView() {
         ) : (
           <div className="mx-auto max-w-5xl space-y-6">
             {/* KB Header Card */}
-            <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="chatpp-card rounded-2xl p-5">
               <div className="flex flex-wrap items-start justify-between gap-4">
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-2.5">
@@ -298,12 +298,12 @@ export function KnowledgeView() {
               </div>
 
               {/* Ingestion Buttons */}
-              <div className="mt-4 flex flex-wrap items-center gap-2.5 border-t border-zinc-100 pt-4 dark:border-zinc-800">
+              <div className="mt-4 flex flex-wrap items-center gap-2.5 border-t border-[var(--border-subtle)] pt-4">
                 <button
                   type="button"
                   disabled={ingesting}
                   onClick={() => void handleAddFile()}
-                  className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-600 px-3.5 py-2 text-xs font-medium text-white transition hover:bg-emerald-500 disabled:opacity-50"
+                  className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-xl px-3.5 py-2 text-xs font-medium disabled:opacity-50"
                 >
                   {ingesting ? (
                     <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -342,7 +342,7 @@ export function KnowledgeView() {
             </section>
 
             {/* Documents List */}
-            <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+            <section className="chatpp-card rounded-2xl p-5">
               <h3 className="mb-3 text-sm font-semibold">
                 已索引文档 ({selectedKb.documents.length})
               </h3>

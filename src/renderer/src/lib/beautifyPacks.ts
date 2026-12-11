@@ -5,6 +5,7 @@ export interface ThemePack {
   name: string
   subtitle: string
   badge: string
+  colorScheme: 'light' | 'dark' | 'auto'
   swatches: [string, string, string]
   css: string
 }
@@ -15,6 +16,7 @@ export const THEME_PACKS: ThemePack[] = [
     name: '默认雅致',
     subtitle: 'Editorial Studio 原生配色',
     badge: '默认',
+    colorScheme: 'auto',
     swatches: ['#f6f4ef', '#0f766e', '#d97706'],
     css: ''
   },
@@ -23,6 +25,7 @@ export const THEME_PACKS: ThemePack[] = [
     name: '水墨古风',
     subtitle: '宣纸暖调 · 朱砂点墨 · 书卷边框',
     badge: '古风',
+    colorScheme: 'light',
     swatches: ['#f5efe2', '#8c2d19', '#3d5a45'],
     css: `/* ChatPP 内置主题：水墨古风 */
 html, html.dark {
@@ -71,6 +74,7 @@ html, html.dark {
     name: '赛博霓虹',
     subtitle: '深空矩阵 · 霓虹光晕 · 未来终端',
     badge: '科幻',
+    colorScheme: 'dark',
     swatches: ['#070b14', '#06b6d4', '#ec4899'],
     css: `/* ChatPP 内置主题：赛博霓虹 */
 html, html.dark {
@@ -120,6 +124,7 @@ html, html.dark {
     name: '西幻羊皮卷',
     subtitle: '古铜鎏金 · 翡翠秘典 · 史诗卷轴',
     badge: '西幻',
+    colorScheme: 'dark',
     swatches: ['#1d1814', '#d4a048', '#2d6a4f'],
     css: `/* ChatPP 内置主题：西幻羊皮卷 */
 html, html.dark {
@@ -167,6 +172,7 @@ html, html.dark {
     name: '现代毛玻璃',
     subtitle: '通透磨砂 · 柔光悬浮 · 适配壁纸',
     badge: '通透',
+    colorScheme: 'auto',
     swatches: ['#e8f0f2', '#0d9488', '#6366f1'],
     css: `/* ChatPP 内置主题：现代毛玻璃（搭配自定义壁纸效果尤佳） */
 .chatpp-chat-header,
@@ -204,6 +210,7 @@ html, html.dark {
     name: '深夜剧场',
     subtitle: '极简黑曜 · 暖琥珀聚光 · 护眼沉浸',
     badge: '沉浸',
+    colorScheme: 'dark',
     swatches: ['#09090b', '#f59e0b', '#27272a'],
     css: `/* ChatPP 内置主题：深夜剧场 */
 html, html.dark {
@@ -300,8 +307,86 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
       replacement:
         '<style>.sp-box{padding:12px 14px;border-radius:12px;border:1px solid var(--chatpp-border);background:var(--chatpp-surface);box-shadow:0 4px 14px rgba(0,0,0,0.06);font-size:13px;white-space:pre-wrap;}</style><div class="sp-box">$1</div>'
     }
+  },
+  {
+    label: '互动选择面板 [选项|...|...]',
+    desc: '把 [选项|选项A|选项B] 渲染为可点击发送的 H5 互动按钮栏',
+    rule: {
+      name: '互动选项按钮栏',
+      pattern: '\\[选项\\|([^\\]|]+)\\|([^\\]]+)\\]',
+      flags: 'gs',
+      enabled: true,
+      replacement:
+        '<style>.ch-bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px;border-radius:12px;border:1px solid var(--chatpp-border);background:var(--chatpp-surface);}.ch-btn{cursor:pointer;border:1px solid var(--chatpp-accent);background:var(--chatpp-accent-soft);color:var(--chatpp-accent);border-radius:999px;padding:6px 14px;font-size:12px;font-weight:600;transition:all .15s;}.ch-btn:hover{background:var(--chatpp-accent);color:#fff;}</style><div class="ch-bar"><button class="ch-btn" data-chatpp-send="$1">▸ $1</button><button class="ch-btn" data-chatpp-send="$2">▸ $2</button></div>'
+    }
   }
 ]
+
+export const CHATPP_H5_CARD_CONTRACT = `【ChatPP 内联 H5 互动卡片开发规范】
+当你的角色卡或助手预设需要输出 H5 状态栏、背包面板、折叠书信或可交互选择卡时，ChatPP 支持直接渲染以下格式（也可通过 \`\`\`card / \`\`\`html 或裸 HTML 块输出）：
+1. 自动继承宿主主题 CSS 变量：
+   - \`var(--chatpp-accent)\` / \`var(--chatpp-accent-soft)\`：当前皮肤强调色
+   - \`var(--chatpp-surface)\` / \`var(--chatpp-muted)\`：表面背景与次级底色
+   - \`var(--chatpp-text)\` / \`var(--chatpp-muted-text)\`：主文字与次级文字
+   - \`var(--chatpp-border)\`：细边框颜色
+2. 零 JS 安全点击回传（任何模式下均有效）：
+   - \`<button data-chatpp-send="查看背包">查看背包</button>\`：点击后直接把指令作为用户消息发给 AI 继续剧情
+   - \`<button data-chatpp-fill="我想问关于...">填入草稿</button>\`：点击后把内容填入底部输入框供编辑
+3. JS 沙箱交互 API（开启“允许内联交互脚本”后可用）：
+   - \`window.chatpp.send(text)\` / \`window.chatpp.fill(text)\` / \`window.chatpp.copy(text)\`
+4. 排版提示：避免使用 \`height: 100vh\`，卡片容器高度会自动贴合内容自适应。`
+
+export interface ChatPPThemePackage {
+  format: 'chatpp-theme-v1'
+  name: string
+  themePackId?: string
+  wallpaperUrl?: string
+  wallpaperOpacity?: number
+  wallpaperBlur?: number
+  wallpaperScrim?: number
+  wallpaperFit?: 'cover' | 'contain'
+  customCss?: string
+  regexRules?: RegexRule[]
+}
+
+export function serializeThemePackage(input: Omit<ChatPPThemePackage, 'format'>): string {
+  const pkg: ChatPPThemePackage = {
+    format: 'chatpp-theme-v1',
+    ...input
+  }
+  return JSON.stringify(pkg, null, 2)
+}
+
+export function parseThemePackage(raw: string): Partial<ChatPPThemePackage> {
+  const parsed = JSON.parse(raw) as Record<string, unknown>
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('主题包 JSON 格式无效')
+  }
+  const rules = Array.isArray(parsed.regexRules)
+    ? parsed.regexRules.filter(
+        (r): r is RegexRule =>
+          Boolean(r) &&
+          typeof r === 'object' &&
+          typeof (r as RegexRule).pattern === 'string' &&
+          typeof (r as RegexRule).replacement === 'string'
+      )
+    : undefined
+  return {
+    name: typeof parsed.name === 'string' ? parsed.name : '导入皮肤',
+    themePackId: typeof parsed.themePackId === 'string' ? parsed.themePackId : 'default',
+    wallpaperUrl: typeof parsed.wallpaperUrl === 'string' ? parsed.wallpaperUrl : '',
+    wallpaperOpacity:
+      typeof parsed.wallpaperOpacity === 'number' ? parsed.wallpaperOpacity : undefined,
+    wallpaperBlur: typeof parsed.wallpaperBlur === 'number' ? parsed.wallpaperBlur : undefined,
+    wallpaperScrim: typeof parsed.wallpaperScrim === 'number' ? parsed.wallpaperScrim : undefined,
+    wallpaperFit:
+      parsed.wallpaperFit === 'contain' || parsed.wallpaperFit === 'cover'
+        ? parsed.wallpaperFit
+        : undefined,
+    customCss: typeof parsed.customCss === 'string' ? parsed.customCss : '',
+    regexRules: rules
+  }
+}
 
 export const CHATPP_STYLE_CONTRACT_PROMPT = `请帮我为桌面端 AI 客户端「ChatPP」编写一套自定义 CSS 主题美化代码。
 
@@ -337,9 +422,10 @@ export const CHATPP_STYLE_CONTRACT_PROMPT = `请帮我为桌面端 AI 客户端�
 3. 如果我开启了自定义壁纸，可适当给 .chatpp-msg-assistant 和 .chatpp-composer-dock 加半透明背景与 backdrop-filter: blur(...) 磨砂效果。`
 
 export const CARD_OUTPUT_SYSTEM_HINT = `[展示卡片输出规范（省 Token 版）]
-请勿直接输出冗长的 HTML/CSS 代码。需要展示状态、信件、短信或心理活动时，请直接使用以下极简短标记（前端会自动渲染为精美卡片）：
+请勿直接输出冗长的 HTML/CSS 代码。需要展示状态、信件、短信、心理活动或互动选项时，请直接使用以下极简短标记（前端会自动渲染为精美可交互 H5 卡片）：
 - 状态栏：[状态|标题或时间|具体属性与心情]
 - 内心独白：<think_box>简短内心想法</think_box>
 - 手机短信：[短信|发件人|短信内容]
 - 书信：<letter>信件正文</letter>
-- 系统公告：<status>任务或系统提示</status>`
+- 系统公告：<status>任务或系统提示</status>
+- 互动选项：[选项|选项A|选项B]`

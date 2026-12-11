@@ -1,6 +1,7 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
-import { app, BrowserWindow, globalShortcut, Menu, nativeImage, nativeTheme, session, shell, Tray } from 'electron'
+import { app, BrowserWindow, globalShortcut, Menu, nativeImage, nativeTheme, screen, session, shell, Tray } from 'electron'
 import { electronApp, is, optimizer } from '@electron-toolkit/utils'
 import { EnvHttpProxyAgent, ProxyAgent, setGlobalDispatcher } from 'undici'
 import type { AppSettings } from '@shared/types'
@@ -131,21 +132,133 @@ function isAllowedRendererNavigation(targetUrl: string): boolean {
   return targetUrl.startsWith('file://') && targetUrl.includes('index.html')
 }
 
+const DARK_THEME_PACKS = new Set(['cyber', 'fantasy', 'noir'])
+const LIGHT_THEME_PACKS = new Set(['gufeng'])
+
+interface WindowBoundsState {
+  width: number
+  height: number
+  x?: number
+  y?: number
+  maximized?: boolean
+}
+
+function getEffectiveDark(settings?: AppSettings | null): boolean {
+  const packId = settings?.themePackId
+  if (packId && DARK_THEME_PACKS.has(packId)) return true
+  if (packId && LIGHT_THEME_PACKS.has(packId)) return false
+  const userTheme = settings?.theme ?? 'system'
+  return userTheme === 'dark' || (userTheme === 'system' && nativeTheme.shouldUseDarkColors)
+}
+
+function getThemeBgColor(settings?: AppSettings | null): string {
+  const packId = settings?.themePackId
+  if (packId === 'gufeng') return '#f4ede0'
+  if (packId === 'cyber') return '#070b14'
+  if (packId === 'fantasy') return '#191410'
+  if (packId === 'noir') return '#09090b'
+  return getEffectiveDark(settings) ? '#0b0d11' : '#f6f4ef'
+}
+
+function loadWindowBounds(): WindowBoundsState {
+  const defaults: WindowBoundsState = { width: 1360, height: 880 }
+  try {
+    const file = join(app.getPath('userData'), 'window-state.json')
+    if (!existsSync(file)) return defaults
+    const parsed = JSON.parse(readFileSync(file, 'utf8')) as Partial<WindowBoundsState>
+    const width =
+      typeof parsed.width === 'number' && parsed.width >= 960 && parsed.width <= 4000
+        ? Math.round(parsed.width)
+        : defaults.width
+    const height =
+      typeof parsed.height === 'number' && parsed.height >= 640 && parsed.height <= 3000
+        ? Math.round(parsed.height)
+        : defaults.height
+    let x: number | undefined = typeof parsed.x === 'number' ? Math.round(parsed.x) : undefined
+    let y: number | undefined = typeof parsed.y === 'number' ? Math.round(parsed.y) : undefined
+    if (x !== undefined && y !== undefined) {
+      const visible = screen.getAllDisplays().some((d) => {
+        const b = d.workArea
+        return x! + 120 > b.x && x! < b.x + b.width && y! + 60 > b.y && y! < b.y + b.height
+      })
+      if (!visible) {
+        x = undefined
+        y = undefined
+      }
+    }
+    return {
+      width,
+      height,
+      x,
+      y,
+      maximized: Boolean(parsed.maximized)
+    }
+  } catch {
+    return defaults
+  }
+}
+
+let boundsSaveTimer: NodeJS.Timeout | null = null
+function saveWindowBounds(win: BrowserWindow | null): void {
+  if (!win || win.isDestroyed()) return
+  try {
+    const maximized = win.isMaximized()
+    const bounds = maximized ? win.getNormalBounds() : win.getBounds()
+    const file = join(app.getPath('userData'), 'window-state.json')
+    writeFileSync(
+      file,
+      JSON.stringify({
+        width: bounds.width,
+        height: bounds.height,
+        x: bounds.x,
+        y: bounds.y,
+        maximized
+      }),
+      'utf8'
+    )
+  } catch {
+    // ignore window state write errors
+  }
+}
+
+function scheduleSaveWindowBounds(win: BrowserWindow | null): void {
+  if (boundsSaveTimer) clearTimeout(boundsSaveTimer)
+  boundsSaveTimer = setTimeout(() => saveWindowBounds(win), 250)
+}
+
 function createWindow(): void {
-  const userTheme = store?.getSettings().theme ?? 'system'
-  const isDark =
-    userTheme === 'dark' || (userTheme === 'system' && nativeTheme.shouldUseDarkColors)
+  const settings = store?.getSettings()
+  const isDark = getEffectiveDark(settings)
+  const bgColor = getThemeBgColor(settings)
+  const savedBounds = loadWindowBounds()
 
   mainWindow = new BrowserWindow({
-    width: 1360,
-    height: 880,
+    width: savedBounds.width,
+    height: savedBounds.height,
+    ...(savedBounds.x !== undefined && savedBounds.y !== undefined
+      ? { x: savedBounds.x, y: savedBounds.y }
+      : {}),
     minWidth: 960,
     minHeight: 640,
     show: false,
     autoHideMenuBar: true,
-    backgroundColor: isDark ? '#0b0d11' : '#f6f4ef',
+    backgroundColor: bgColor,
     icon: brandIcon.isEmpty() ? undefined : brandIcon,
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    titleBarStyle:
+      process.platform === 'darwin'
+        ? 'hiddenInset'
+        : process.platform === 'win32'
+          ? 'hidden'
+          : 'default',
+    ...(process.platform === 'win32'
+      ? {
+          titleBarOverlay: {
+            color: '#00000000',
+            symbolColor: isDark ? '#e4e4e7' : '#27272a',
+            height: 32
+          }
+        }
+      : {}),
     title: 'ChatPP',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -157,11 +270,20 @@ function createWindow(): void {
 
   mainWindow.on('ready-to-show', () => {
     if (mainWindow && !mainWindow.isDestroyed()) {
+      if (savedBounds.maximized) {
+        mainWindow.maximize()
+      }
       mainWindow.show()
     }
   })
 
+  mainWindow.on('resize', () => scheduleSaveWindowBounds(mainWindow))
+  mainWindow.on('move', () => scheduleSaveWindowBounds(mainWindow))
+  mainWindow.on('maximize', () => scheduleSaveWindowBounds(mainWindow))
+  mainWindow.on('unmaximize', () => scheduleSaveWindowBounds(mainWindow))
+
   mainWindow.on('close', (e) => {
+    saveWindowBounds(mainWindow)
     const minimizeToTray = Boolean(store?.getSettings().minimizeToTray)
     if (!isQuitting && minimizeToTray && tray !== null) {
       e.preventDefault()
@@ -224,6 +346,24 @@ function setupTray(): void {
 }
 
 function applyRuntimeSettings(settings: AppSettings): void {
+  // 0. Sync window background & Windows titleBarOverlay symbol colors with effective theme
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    const isDark = getEffectiveDark(settings)
+    const bgColor = getThemeBgColor(settings)
+    try {
+      mainWindow.setBackgroundColor(bgColor)
+      if (process.platform === 'win32' && typeof mainWindow.setTitleBarOverlay === 'function') {
+        mainWindow.setTitleBarOverlay({
+          color: '#00000000',
+          symbolColor: isDark ? '#e4e4e7' : '#27272a',
+          height: 32
+        })
+      }
+    } catch {
+      // ignore overlay errors on unsupported environments
+    }
+  }
+
   // 1. Apply proxy settings to Electron session & Node undici fetch
   const rawProxy = settings.proxyUrl?.trim() || ''
   if (rawProxy) {

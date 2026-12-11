@@ -264,6 +264,37 @@ export async function listWorkspaceTree(
   return walk(rootResolved, 0)
 }
 
+export async function readWorkspaceFileSnippet(
+  workDir: string,
+  relPath: string,
+  maxChars = 60000
+): Promise<{ name: string; path: string; content: string; size: number; truncated: boolean }> {
+  const target = resolveInsideWorkspace(workDir, relPath)
+  if (!existsSync(target) || statSync(target).isDirectory()) {
+    throw new Error(`文件不存在: ${relPath}`)
+  }
+  const st = statSync(target)
+  if (st.size > MAX_READ_FILE_BYTES) {
+    throw new Error(`文件过大 (${(st.size / 1024 / 1024).toFixed(2)} MB)，无法直接引用`)
+  }
+  const buf = readFileSync(target)
+  if (buf.subarray(0, 4096).includes(0)) {
+    throw new Error(`文件 "${relPath}" 为二进制文件，无法作为文本引用`)
+  }
+  const raw = buf.toString('utf8')
+  const truncated = raw.length > maxChars
+  const content = truncated ? `${raw.slice(0, maxChars)}\n\n...[已截断，总长度 ${raw.length} 字符]` : raw
+  const normalizedRel = relative(resolve(workDir), target).replace(/\\/g, '/')
+  const parts = normalizedRel.split('/')
+  return {
+    name: parts[parts.length - 1] || relPath,
+    path: normalizedRel,
+    content,
+    size: st.size,
+    truncated
+  }
+}
+
 function handleListDir(workDir: string, rawPath?: string): string {
   const target = resolveInsideWorkspace(workDir, rawPath ?? '.')
   if (!existsSync(target) || !statSync(target).isDirectory()) {

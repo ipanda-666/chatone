@@ -16,10 +16,10 @@ import {
   Square,
   X
 } from 'lucide-react'
-import type { AssistantPreset, Attachment, Conversation, SlashSnippet } from '@shared/types'
+import type { AssistantPreset, Attachment, Conversation, FileTreeEntry, SlashSnippet } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
-import { cn, formatBytes } from '@/lib/utils'
+import { cn, formatBytes, uid } from '@/lib/utils'
 
 interface ComposerProps {
   conversation: Conversation
@@ -48,9 +48,11 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const streamingByConv = useAppStore((s) => s.streamingByConv)
   const workPanelOpen = useAppStore((s) => s.workPanelOpen)
   const quotedText = useAppStore((s) => s.quotedText)
+  const composerInsertRequest = useAppStore((s) => s.composerInsertRequest)
 
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
   const setQuotedText = useAppStore((s) => s.setQuotedText)
+  const clearComposerInsert = useAppStore((s) => s.clearComposerInsert)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
   const sendMessage = useAppStore((s) => s.sendMessage)
@@ -58,6 +60,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
   const [text, setText] = useState('')
   const [attachments, setAttachments] = useState<Attachment[]>([])
+  const [workFiles, setWorkFiles] = useState<Array<{ name: string; path: string; size?: number }>>([])
   const [isDragging, setIsDragging] = useState(false)
   const [kbPopoverOpen, setKbPopoverOpen] = useState(false)
   const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false)
@@ -92,6 +95,44 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   useEffect(() => {
     draftsRef.current.set(conversation.id, text)
   }, [conversation.id, text])
+
+  useEffect(() => {
+    if (!composerInsertRequest) return
+    const insertVal = composerInsertRequest.text
+    setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${insertVal}` : insertVal))
+    clearComposerInsert()
+    requestAnimationFrame(() => textareaRef.current?.focus())
+  }, [composerInsertRequest, clearComposerInsert])
+
+  useEffect(() => {
+    const dir = convSettings.workDir?.trim()
+    if (!dir) {
+      setWorkFiles([])
+      return
+    }
+    let cancelled = false
+    const flattenFiles = (entries: FileTreeEntry[], out: Array<{ name: string; path: string; size?: number }>) => {
+      for (const e of entries) {
+        if (out.length >= 200) break
+        if (e.isDirectory && e.children) flattenFiles(e.children, out)
+        else if (!e.isDirectory) out.push({ name: e.name, path: e.path, size: e.size })
+      }
+    }
+    void getBridge()
+      .listWorkspaceTree(dir)
+      .then((tree) => {
+        if (cancelled) return
+        const flat: Array<{ name: string; path: string; size?: number }> = []
+        flattenFiles(tree, flat)
+        setWorkFiles(flat)
+      })
+      .catch(() => {
+        if (!cancelled) setWorkFiles([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [convSettings.workDir])
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -153,8 +194,27 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       )
   }, [presets, atMatch])
 
+  const filteredWorkFiles = useMemo(() => {
+    if (atMatch === null || workFiles.length === 0) return []
+    return workFiles
+      .filter((f) => !atMatch || f.path.toLowerCase().includes(atMatch) || f.name.toLowerCase().includes(atMatch))
+      .slice(0, 8)
+  }, [workFiles, atMatch])
+
+  type AtOption =
+    | { kind: 'file'; file: { name: string; path: string; size?: number } }
+    | { kind: 'preset'; preset: AssistantPreset }
+
+  const atOptions = useMemo<AtOption[]>(() => {
+    const list: AtOption[] = filteredWorkFiles.map((file) => ({ kind: 'file', file }))
+    for (const preset of filteredPresets) {
+      list.push({ kind: 'preset', preset })
+    }
+    return list
+  }, [filteredWorkFiles, filteredPresets])
+
   const showSlashMenu = slashQuery !== null && filteredSnippets.length > 0
-  const showAtMenu = !showSlashMenu && atMatch !== null && filteredPresets.length > 0
+  const showAtMenu = !showSlashMenu && atMatch !== null && atOptions.length > 0
 
   useEffect(() => {
     setActiveMenuIndex(0)
@@ -173,6 +233,33 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       )
       await applyPresetToConversation(conversation.id, preset, 'all')
       setPresetNotice(`已应用预设：${preset.icon} ${preset.name}`)
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+      noticeTimerRef.current = window.setTimeout(() => setPresetNotice(null), 2200)
+      textareaRef.current?.focus()
+    } catch (err) {
+      setComposerError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const applyWorkFile = async (relPath: string) => {
+    const dir = convSettings.workDir?.trim()
+    if (!dir) return
+    setComposerError(null)
+    setText((prev) =>
+      prev.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : '')).trimStart()
+    )
+    try {
+      const res = await getBridge().readWorkspaceFile(dir, relPath)
+      const att: Attachment = {
+        id: uid(),
+        name: res.path,
+        type: 'file',
+        mimeType: 'text/plain',
+        size: res.size,
+        extractedText: res.content
+      }
+      setAttachments((prev) => [...prev, att])
+      setPresetNotice(`已引用工作区文件：${res.path}`)
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
       noticeTimerRef.current = window.setTimeout(() => setPresetNotice(null), 2200)
       textareaRef.current?.focus()
@@ -307,18 +394,19 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     if (showAtMenu) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
-        setActiveMenuIndex((i) => (i + 1) % filteredPresets.length)
+        setActiveMenuIndex((i) => (i + 1) % atOptions.length)
         return
       }
       if (e.key === 'ArrowUp') {
         e.preventDefault()
-        setActiveMenuIndex((i) => (i - 1 + filteredPresets.length) % filteredPresets.length)
+        setActiveMenuIndex((i) => (i - 1 + atOptions.length) % atOptions.length)
         return
       }
       if (e.key === 'Enter' || e.key === 'Tab') {
         e.preventDefault()
-        const target = filteredPresets[activeMenuIndex]
-        if (target) void applyPreset(target)
+        const target = atOptions[activeMenuIndex]
+        if (target?.kind === 'file') void applyWorkFile(target.file.path)
+        else if (target?.kind === 'preset') void applyPreset(target.preset)
         return
       }
       if (e.key === 'Escape') {
@@ -398,34 +486,60 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
         </div>
       )}
 
-      {/* @ Preset Quick Picker */}
+      {/* @ Preset & Work File Quick Picker */}
       {showAtMenu && (
-        <div className="absolute bottom-full left-4 right-4 mb-2 max-w-md max-h-[min(18rem,45vh)] overflow-y-auto rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5 z-40">
-          <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-zinc-400">
+        <div className="absolute bottom-full left-4 right-4 mb-2 max-w-md max-h-[min(18rem,45vh)] overflow-y-auto rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-1.5 z-40">
+          <div className="flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-medium text-[var(--text-muted)]">
             <AtSign className="h-3 w-3" />
-            <span>快速切换助手预设</span>
+            <span>
+              {filteredWorkFiles.length > 0 ? '引用工作区文件或切换预设' : '快速切换助手预设'}
+            </span>
           </div>
-          {filteredPresets.map((preset, idx) => (
-            <button
-              key={preset.id}
-              type="button"
-              onClick={() => void applyPreset(preset)}
-              className={cn(
-                'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
-                idx === activeMenuIndex
-                  ? 'bg-teal-500/12 text-teal-900 dark:bg-teal-500/20 dark:text-teal-100'
-                  : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
-              )}
-            >
-              <span className="text-base leading-none mt-0.5">{preset.icon}</span>
-              <div className="min-w-0 flex-1">
-                <div className="font-medium truncate">{preset.name}</div>
-                <div className="text-[11px] text-zinc-500 dark:text-zinc-400 truncate">
-                  {preset.description}
+          {atOptions.map((opt, idx) =>
+            opt.kind === 'file' ? (
+              <button
+                key={`file-${opt.file.path}`}
+                type="button"
+                onClick={() => void applyWorkFile(opt.file.path)}
+                className={cn(
+                  'flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
+                  idx === activeMenuIndex
+                    ? 'chatpp-accent-pill border'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
+                )}
+              >
+                <div className="flex items-center gap-2 min-w-0">
+                  <FileText className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+                  <span className="truncate font-mono text-[11px]">{opt.file.path}</span>
                 </div>
-              </div>
-            </button>
-          ))}
+                {typeof opt.file.size === 'number' && (
+                  <span className="shrink-0 text-[10px] text-[var(--text-muted)]">
+                    {formatBytes(opt.file.size)}
+                  </span>
+                )}
+              </button>
+            ) : (
+              <button
+                key={opt.preset.id}
+                type="button"
+                onClick={() => void applyPreset(opt.preset)}
+                className={cn(
+                  'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
+                  idx === activeMenuIndex
+                    ? 'chatpp-accent-pill border'
+                    : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
+                )}
+              >
+                <span className="text-base leading-none mt-0.5">{opt.preset.icon}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium truncate">{opt.preset.name}</div>
+                  <div className="text-[11px] text-[var(--text-muted)] truncate">
+                    {opt.preset.description}
+                  </div>
+                </div>
+              </button>
+            )
+          )}
         </div>
       )}
 
@@ -465,7 +579,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 textareaRef.current?.focus()
               }}
               title="点击填入输入框"
-              className="whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-teal-600/40 hover:bg-teal-600/8 hover:text-teal-800 dark:hover:border-teal-400/40 dark:hover:bg-teal-400/15 dark:hover:text-teal-200"
+              className="whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
             >
               {reply}
             </button>

@@ -38,6 +38,7 @@ interface MessageItemProps {
   conversationId: string
   message: ChatMessage
   isStreaming?: boolean
+  searchMatch?: 'active' | 'match' | null
 }
 
 const ToolCallPill: React.FC<{ tool: ToolCallRecord }> = ({ tool }) => {
@@ -113,7 +114,8 @@ const ToolCallPill: React.FC<{ tool: ToolCallRecord }> = ({ tool }) => {
 export const MessageItem: React.FC<MessageItemProps> = ({
   conversationId,
   message,
-  isStreaming = false
+  isStreaming = false,
+  searchMatch = null
 }) => {
   const providers = useAppStore((s) => s.providers)
   const globalRegexRules = useAppStore((s) => s.settings.regexRules)
@@ -249,7 +251,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
   if (isUser) {
     return (
-      <div className="chatpp-msg-in group flex flex-col items-end gap-1.5">
+      <div
+        data-msg-id={message.id}
+        className={cn(
+          'chatpp-msg-in group flex flex-col items-end gap-1.5 rounded-2xl transition-shadow',
+          searchMatch === 'active' && 'ring-2 ring-amber-400/90 ring-offset-2 ring-offset-[var(--bg-app)] p-1',
+          searchMatch === 'match' && 'ring-1 ring-amber-400/45 p-1'
+        )}
+      >
         <div className="flex max-w-[85%] items-start gap-2.5 flex-row-reverse">
           <div className="mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-full bg-[var(--bg-muted)] border border-[var(--border-subtle)] text-[var(--text-secondary)]">
             <User className="h-3.5 w-3.5" />
@@ -440,7 +449,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   }
 
   return (
-    <div className="chatpp-msg-in group flex items-start gap-3">
+    <div
+      data-msg-id={message.id}
+      className={cn(
+        'chatpp-msg-in group flex items-start gap-3 rounded-2xl transition-shadow',
+        searchMatch === 'active' && 'ring-2 ring-amber-400/90 ring-offset-2 ring-offset-[var(--bg-app)] p-1.5',
+        searchMatch === 'match' && 'ring-1 ring-amber-400/45 p-1.5'
+      )}
+    >
       <div className="chatpp-accent-pill mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-xl border">
         <Bot className="h-4 w-4" />
       </div>
@@ -510,12 +526,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             content={renderedContent}
             streaming={isStreaming}
             disableInlineHtml={showRawView}
+            conversationId={conversationId}
           />
         ) : isStreaming && !message.reasoning ? (
           <div className="flex items-center gap-1.5 py-2 text-xs text-zinc-400">
-            <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 animate-bounce [animation-delay:-0.3s]" />
-            <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 animate-bounce [animation-delay:-0.15s]" />
-            <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 animate-bounce" />
+            <span className="h-1.5 w-1.5 rounded-full animate-bounce [animation-delay:-0.3s]" style={{ backgroundColor: 'var(--accent)' }} />
+            <span className="h-1.5 w-1.5 rounded-full animate-bounce [animation-delay:-0.15s]" style={{ backgroundColor: 'var(--accent)' }} />
+            <span className="h-1.5 w-1.5 rounded-full animate-bounce" style={{ backgroundColor: 'var(--accent)' }} />
           </div>
         ) : null}
 

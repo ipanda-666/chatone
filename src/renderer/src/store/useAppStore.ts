@@ -111,6 +111,7 @@ export interface AppStore {
   quickSwitcherOpen: boolean
   artifact: ArtifactState
   quotedText: string | null
+  composerInsertRequest: { id: string; text: string } | null
 
   settings: AppSettings
   providers: ProviderConfig[]
@@ -139,6 +140,8 @@ export interface AppStore {
   openArtifact: (title: string, language: string, code: string) => void
   closeArtifact: () => void
   setQuotedText: (text: string | null) => void
+  requestComposerInsert: (text: string) => void
+  clearComposerInsert: () => void
 
   updateSettings: (patch: Partial<AppSettings>) => Promise<void>
   upsertProvider: (provider: ProviderConfig) => Promise<void>
@@ -207,6 +210,9 @@ export interface AppStore {
   }) => Promise<{ ok: boolean; summary: string }>
 
   sendMessage: (conversationId: string, text: string, attachments?: Attachment[]) => Promise<void>
+  compactConversationHistory: (
+    conversationId: string
+  ) => Promise<{ compactedCount: number; summary: string }>
   stopStreaming: (conversationId: string) => Promise<void>
   regenerateMessage: (
     conversationId: string,
@@ -260,6 +266,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
   quickSwitcherOpen: false,
   artifact: { open: false, title: '', language: 'html', code: '' },
   quotedText: null,
+  composerInsertRequest: null,
 
   settings: DEFAULT_APP_SETTINGS,
   providers: [],
@@ -487,6 +494,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }),
   closeArtifact: () => set((s) => ({ artifact: { ...s.artifact, open: false } })),
   setQuotedText: (quotedText) => set({ quotedText }),
+  requestComposerInsert: (text) =>
+    set({ composerInsertRequest: { id: uid(), text } }),
+  clearComposerInsert: () => set({ composerInsertRequest: null }),
 
   updateSettings: async (patch) => {
     const next = { ...get().settings, ...patch }
@@ -1267,6 +1277,118 @@ ${prompt}
     }
 
     return { ok: true, summary: summary.trim() }
+  },
+
+  compactConversationHistory: async (conversationId) => {
+    const state = get()
+    if (state.streamingByConv[conversationId]) {
+      throw new Error('请先等待或停止当前流式生成，再压缩历史上下文。')
+    }
+    const conv = state.conversations.find((c) => c.id === conversationId)
+    if (!conv) throw new Error('对话不存在')
+    const keepTail = 4
+    if (conv.messages.length <= keepTail + 2) {
+      throw new Error('当前对话消息较少（不足 7 条），暂无需压缩。')
+    }
+
+    const olderMessages = conv.messages.slice(0, conv.messages.length - keepTail)
+    const recentMessages = conv.messages.slice(conv.messages.length - keepTail)
+    const { provider, modelId } = getActiveModel(state.providers, state.settings, conv)
+
+    const transcript = olderMessages
+      .map((m) => {
+        const clean = m.content
+          .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+          .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+          .replace(/<[^>]+>/g, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+        return `${m.role === 'user' ? '用户' : '助手'}: ${clean.slice(0, 700)}`
+      })
+      .join('\n')
+      .slice(0, 14000)
+
+    let summary = ''
+    if (provider && modelId) {
+      try {
+        summary = await new Promise<string>((resolve, reject) => {
+          const requestId = uid()
+          const timer = window.setTimeout(() => {
+            if (streamTargets.has(requestId)) {
+              streamTargets.delete(requestId)
+              void getBridge().abortChatStream(requestId).catch(() => {})
+              reject(new Error('timeout'))
+            }
+          }, 35000)
+
+          streamTargets.set(requestId, {
+            kind: 'oneshot',
+            buffer: '',
+            resolve: (text) => {
+              clearTimeout(timer)
+              resolve(text)
+            },
+            reject: (err) => {
+              clearTimeout(timer)
+              reject(err)
+            }
+          })
+
+          getBridge()
+            .startChatStream({
+              requestId,
+              conversationId: conv.id,
+              provider,
+              modelId,
+              messages: [
+                {
+                  id: uid(),
+                  role: 'user',
+                  content: `请将以下历史对话浓缩为一份结构化前情提要（保留关键事实、当前状态数值、角色关系、待办事项或技术决策，去掉寒暄，控制在 300 字以内）：\n\n${transcript}`,
+                  createdAt: Date.now()
+                }
+              ],
+              settings: {
+                systemPrompt: '只输出精炼中文前情提要要点，不要解释。',
+                disableGlobalMemory: true,
+                temperature: 0.2,
+                enableThinking: false,
+                enableSearch: false
+              },
+              webSearchConfig: state.settings.webSearch
+            })
+            .catch((err) => {
+              clearTimeout(timer)
+              streamTargets.delete(requestId)
+              reject(err)
+            })
+        })
+      } catch {
+        summary = ''
+      }
+    }
+
+    if (!summary.trim()) {
+      summary = olderMessages
+        .slice(-6)
+        .map((m) => `- ${m.role === 'user' ? '用户' : '助手'}: ${m.content.replace(/\s+/g, ' ').slice(0, 140)}`)
+        .join('\n')
+    }
+
+    const summaryMsg: ChatMessage = {
+      id: uid(),
+      role: 'assistant',
+      content: `**【前情提要压缩 · 已合并早期 ${olderMessages.length} 条记录】**\n\n${summary.trim()}`,
+      createdAt: Date.now()
+    }
+
+    const nextMessages = [summaryMsg, ...recentMessages]
+    const nextConvs = get().conversations.map((c) =>
+      c.id === conversationId ? { ...c, messages: nextMessages, updatedAt: Date.now() } : c
+    )
+    set({ conversations: nextConvs })
+    await enqueueSaveConversations(nextConvs)
+    return { compactedCount: olderMessages.length, summary: summary.trim() }
   },
 
   sendMessage: async (conversationId, text, attachments = []) => {

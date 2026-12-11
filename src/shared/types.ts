@@ -325,6 +325,8 @@ export interface AppSettings {
   wallpaperUrl?: string
   wallpaperOpacity?: number
   wallpaperBlur?: number
+  wallpaperScrim?: number
+  wallpaperFit?: 'cover' | 'contain'
   customCss?: string
   inlineHtmlMode?: 'off' | 'cards' | 'all-html'
   allowInlineScripts?: boolean

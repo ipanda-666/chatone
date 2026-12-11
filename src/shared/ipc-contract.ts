@@ -46,6 +46,10 @@ export interface ChatPPBridge {
   getPathForFile(file: File): string
   pickDirectory(): Promise<string | null>
   listWorkspaceTree(dirPath: string): Promise<FileTreeEntry[]>
+  readWorkspaceFile(
+    dirPath: string,
+    relPath: string
+  ): Promise<{ name: string; path: string; content: string; size: number; truncated: boolean }>
 
   addFileToKB(kbId: string): Promise<KnowledgeBase | null>
   addUrlToKB(kbId: string, url: string): Promise<KnowledgeBase>
@@ -102,6 +106,7 @@ export const IPC_CHANNELS = {
   PARSE_PASTED_FILE: 'chatpp:parse-pasted-file',
   PICK_DIRECTORY: 'chatpp:pick-directory',
   LIST_WORKSPACE_TREE: 'chatpp:list-workspace-tree',
+  READ_WORKSPACE_FILE: 'chatpp:read-workspace-file',
 
   KB_ADD_FILE: 'chatpp:kb-add-file',
   KB_ADD_URL: 'chatpp:kb-add-url',

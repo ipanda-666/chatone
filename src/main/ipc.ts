@@ -16,7 +16,7 @@ import type {
   WebDAVConfig,
   WebSearchConfig
 } from '@shared/types'
-import { listWorkspaceTree } from './agent/workTools'
+import { listWorkspaceTree, readWorkspaceFileSnippet } from './agent/workTools'
 import { fetchProviderModels, StreamEngine, testProviderConnection } from './llm/streamEngine'
 import type { MCPManager } from './mcp/mcpManager'
 import { parseBufferAttachment, parseFileAttachment } from './parsers/documentParser'
@@ -314,6 +314,10 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle(IPC_CHANNELS.LIST_WORKSPACE_TREE, (_, dirPath: string) =>
     listWorkspaceTree(dirPath)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.READ_WORKSPACE_FILE, (_, dirPath: string, relPath: string) =>
+    readWorkspaceFileSnippet(dirPath, relPath)
   )
 
   ipcMain.handle(IPC_CHANNELS.KB_ADD_FILE, async (_, kbId: string) => {

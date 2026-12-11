@@ -710,17 +710,45 @@ export class StreamEngine {
           ? nonSystemMessages.slice(-maxContext)
           : [...nonSystemMessages]
 
-      const baseLoopMessages: LoopMsg[] = trimmedMessages
-        .filter(
-          (m) =>
-            m.role === 'user' ||
-            (m.role === 'assistant' && Boolean(m.content?.trim()))
-        )
-        .map((m) =>
-          m.role === 'user'
-            ? { role: 'user', msg: m }
-            : { role: 'assistant', content: m.content }
-        )
+      const filteredMessages = trimmedMessages.filter(
+        (m) =>
+          m.role === 'user' ||
+          (m.role === 'assistant' && Boolean(m.content?.trim()))
+      )
+
+      // Keep the latest 2 assistant messages verbatim so active H5 cards/templates stay intact;
+      // in older assistant messages, trim bulky <style>/<script> boilerplate (>400 chars) to save tokens
+      // while preserving all HTML data, structure, stats, and narrative.
+      const compactOldHtmlBoilerplate = (raw: string): string => {
+        if (!/<(?:style|script)[\s>]/i.test(raw)) return raw
+        return raw
+          .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (m, inner: string) =>
+            inner.length > 400 ? '<style>/* CSS样式已省略 */</style>' : m
+          )
+          .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (m, inner: string) =>
+            inner.length > 400 ? '<script>/* JS脚本已省略 */</script>' : m
+          )
+      }
+
+      let assistantSeenFromEnd = 0
+      const compactedFlags = new Array<boolean>(filteredMessages.length).fill(false)
+      for (let i = filteredMessages.length - 1; i >= 0; i--) {
+        if (filteredMessages[i].role === 'assistant') {
+          assistantSeenFromEnd += 1
+          if (assistantSeenFromEnd > 2) {
+            compactedFlags[i] = true
+          }
+        }
+      }
+
+      const baseLoopMessages: LoopMsg[] = filteredMessages.map((m, i) =>
+        m.role === 'user'
+          ? { role: 'user', msg: m }
+          : {
+              role: 'assistant',
+              content: compactedFlags[i] ? compactOldHtmlBoilerplate(m.content) : m.content
+            }
+      )
 
       const slotBuckets = new Map<number, LoopMsg[]>()
       const addAtSlot = (slotIdx: number, msg: LoopMsg) => {

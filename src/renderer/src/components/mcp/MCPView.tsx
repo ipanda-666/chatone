@@ -319,12 +319,12 @@ export function MCPView() {
       {/* Header */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-3 backdrop-blur-md @lg:px-6 @lg:py-4">
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-violet-500/10 text-violet-600 dark:text-violet-400">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl chatpp-accent-pill border">
             <Wrench className="h-4.5 w-4.5" />
           </div>
           <div className="min-w-0">
             <h1 className="truncate text-base font-semibold">MCP 工具服务器管理</h1>
-            <p className="truncate text-xs text-zinc-500 dark:text-zinc-400">
+            <p className="truncate text-xs text-[var(--text-muted)]">
               管理 stdio / SSE / Streamable HTTP 协议的 Model Context Protocol 工具扩展
             </p>
           </div>
@@ -334,7 +334,7 @@ export function MCPView() {
           <button
             type="button"
             onClick={() => void refreshMCPStatuses()}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-zinc-200 bg-white px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-300 dark:hover:bg-zinc-800"
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
           >
             <RefreshCw className="h-3.5 w-3.5 shrink-0" />
             刷新状态
@@ -342,7 +342,7 @@ export function MCPView() {
           <button
             type="button"
             onClick={() => openNewFromTemplate()}
-            className="inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-violet-600 px-3 text-xs font-medium text-white hover:bg-violet-500"
+            className="chatpp-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
             添加 MCP 服务器
@@ -360,8 +360,8 @@ export function MCPView() {
           )}
 
           {/* Quick Templates */}
-          <section className="rounded-2xl border border-zinc-200 bg-white p-4 dark:border-zinc-800 dark:bg-zinc-900">
-            <div className="mb-2.5 text-xs font-semibold text-zinc-600 dark:text-zinc-300">
+          <section className="chatpp-card rounded-2xl p-4">
+            <div className="mb-2.5 text-xs font-semibold text-[var(--text-secondary)]">
               快速添加常用模板
             </div>
             <div className="flex flex-wrap gap-2">
@@ -370,7 +370,7 @@ export function MCPView() {
                   key={tpl.label}
                   type="button"
                   onClick={() => openNewFromTemplate(tpl)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-1.5 text-xs font-medium text-zinc-700 transition hover:border-violet-400 hover:bg-violet-50 hover:text-violet-700 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-300 dark:hover:border-violet-500 dark:hover:bg-violet-500/15"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
                 >
                   <Plus className="h-3.5 w-3.5" />
                   {tpl.label}
@@ -381,10 +381,10 @@ export function MCPView() {
 
           {/* Server List */}
           {mcpServers.length === 0 ? (
-            <div className="rounded-2xl border border-dashed border-zinc-200 bg-white py-14 text-center dark:border-zinc-800 dark:bg-zinc-900">
-              <Server className="mx-auto mb-2 h-8 w-8 text-zinc-400" />
+            <div className="chatpp-card rounded-2xl border-dashed py-14 text-center">
+              <Server className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)]" />
               <p className="text-sm font-medium">尚未配置 MCP 服务器</p>
-              <p className="mt-1 text-xs text-zinc-500">
+              <p className="mt-1 text-xs text-[var(--text-muted)]">
                 点击上方快速模板或「添加 MCP 服务器」开始接入外部工具能力。
               </p>
             </div>
@@ -400,7 +400,7 @@ export function MCPView() {
                 return (
                   <div
                     key={server.id}
-                    className="overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-xs dark:border-zinc-800 dark:bg-zinc-900"
+                    className="chatpp-card overflow-hidden rounded-2xl"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3 p-4">
                       <div className="min-w-0 flex-1">
@@ -458,7 +458,7 @@ export function MCPView() {
                             type="button"
                             disabled={loading}
                             onClick={() => void handleConnect(server)}
-                            className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg bg-violet-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-violet-500 disabled:opacity-50"
+                            className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                           >
                             {loading ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />

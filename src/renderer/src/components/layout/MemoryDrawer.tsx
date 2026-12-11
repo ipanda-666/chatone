@@ -235,7 +235,7 @@ export const MemoryDrawer: React.FC = () => {
             type="button"
             disabled={!activeConv || activeConv.messages.length === 0 || extracting}
             onClick={() => void handleExtract()}
-            className="inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border border-teal-600/35 bg-teal-600/10 px-3 py-2 text-xs font-medium text-teal-800 hover:bg-teal-600/15 disabled:opacity-45 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-200"
+            className="chatpp-accent-pill inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-medium hover:opacity-90 disabled:opacity-45"
             title="调用当前模型自动从当前对话中提取核心结论、偏好与背景"
           >
             {extracting ? (
@@ -248,7 +248,7 @@ export const MemoryDrawer: React.FC = () => {
         </div>
 
         {notice && (
-          <div className="flex items-center gap-1.5 rounded-xl bg-teal-600/10 px-3 py-2 text-[11px] font-medium text-teal-800 dark:bg-teal-400/15 dark:text-teal-200">
+          <div className="chatpp-accent-pill flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-medium">
             <Check className="h-3.5 w-3.5 shrink-0" />
             <span>{notice}</span>
           </div>

@@ -317,6 +317,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   wallpaperUrl: '',
   wallpaperOpacity: 0.3,
   wallpaperBlur: 0,
+  wallpaperScrim: 0.12,
+  wallpaperFit: 'cover',
   customCss: '',
   inlineHtmlMode: 'all-html',
   allowInlineScripts: false,

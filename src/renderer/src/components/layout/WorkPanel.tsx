@@ -175,7 +175,7 @@ export const WorkPanel: React.FC = () => {
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
-          <FolderOpen className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+          <FolderOpen className="h-4 w-4 shrink-0" style={{ color: 'var(--accent)' }} />
           <h3 className="truncate text-sm font-semibold text-[var(--text-primary)]">
             Work / Agent 工作区
           </h3>
@@ -225,7 +225,7 @@ export const WorkPanel: React.FC = () => {
         </div>
 
         {workDir && (
-          <div className="rounded-lg border border-zinc-200/80 dark:border-white/[0.08] bg-white dark:bg-zinc-900/60 px-2.5 py-1.5 text-[11px] font-mono text-zinc-600 dark:text-zinc-300 break-all">
+          <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2.5 py-1.5 text-[11px] font-mono text-[var(--text-secondary)] break-all">
             {workDir}
           </div>
         )}

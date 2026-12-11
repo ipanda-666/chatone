@@ -37,6 +37,8 @@ const bridge: ChatPPBridge = {
   },
   pickDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.PICK_DIRECTORY),
   listWorkspaceTree: (dirPath) => ipcRenderer.invoke(IPC_CHANNELS.LIST_WORKSPACE_TREE, dirPath),
+  readWorkspaceFile: (dirPath, relPath) =>
+    ipcRenderer.invoke(IPC_CHANNELS.READ_WORKSPACE_FILE, dirPath, relPath),
 
   addFileToKB: (kbId) => ipcRenderer.invoke(IPC_CHANNELS.KB_ADD_FILE, kbId),
   addUrlToKB: (kbId, url) => ipcRenderer.invoke(IPC_CHANNELS.KB_ADD_URL, kbId, url),

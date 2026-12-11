@@ -395,7 +395,7 @@ export function SettingsView() {
       {/* Header & Tabs */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-3 backdrop-blur-md @lg:px-6 @lg:py-3.5">
         <div className="flex shrink-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-teal-600/10 text-teal-700 dark:text-teal-400">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg chatpp-accent-pill border">
             <Settings className="h-4 w-4" />
           </div>
           <h1 className="whitespace-nowrap text-base font-semibold">应用设置</h1>
@@ -466,8 +466,8 @@ export function SettingsView() {
                       className={cn(
                         'flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition',
                         active
-                          ? 'bg-teal-600/12 font-semibold text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
-                          : 'text-[var(--text-primary)] hover:bg-stone-900/[0.04] dark:hover:bg-white/[0.05]'
+                          ? 'chatpp-accent-pill border font-semibold'
+                          : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
                       )}
                     >
                       <div className="min-w-0">
@@ -488,8 +488,8 @@ export function SettingsView() {
               </div>
 
               {/* Global Default Model Picker */}
-              <div className="shrink-0 space-y-2 border-t border-zinc-200 p-2.5 @2xl:p-3 dark:border-zinc-800">
-                <div className="text-[11px] font-semibold text-zinc-500">全局默认模型</div>
+              <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] p-2.5 @2xl:p-3">
+                <div className="text-[11px] font-semibold text-[var(--text-muted)]">全局默认模型</div>
                 <div className="grid grid-cols-2 gap-2 @2xl:grid-cols-1">
                   <select
                     value={settings.defaultProviderId || ''}
@@ -501,7 +501,7 @@ export function SettingsView() {
                         defaultModelId: p?.models[0]?.id ?? ''
                       })
                     }}
-                    className="h-8 w-full min-w-0 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                    className="h-8 w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-2 text-xs outline-none"
                   >
                     {providers
                       .filter((p) => p.enabled)
@@ -514,7 +514,7 @@ export function SettingsView() {
                   <select
                     value={settings.defaultModelId || ''}
                     onChange={(e) => void updateSettings({ defaultModelId: e.target.value })}
-                    className="h-8 w-full min-w-0 rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                    className="h-8 w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-2 text-xs outline-none"
                   >
                     {(defaultProvider?.models ?? []).map((m) => (
                       <option key={m.id} value={m.id}>
@@ -530,8 +530,8 @@ export function SettingsView() {
             <div className="min-h-0 flex-1 overflow-y-auto p-4 @lg:p-6">
               {currentProvider && (
                 <div className="mx-auto max-w-3xl space-y-6">
-                  <section className="rounded-2xl border border-zinc-200 bg-white p-4 @lg:p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
-                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-100 pb-4 dark:border-zinc-800">
+                  <section className="chatpp-card rounded-2xl p-4 @lg:p-5">
+                    <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <input
                           type="text"
@@ -687,13 +687,13 @@ export function SettingsView() {
                   </section>
 
                   {/* Models Management */}
-                  <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+                  <section className="chatpp-card rounded-2xl p-5">
                     <h3 className="mb-3 text-sm font-semibold">
                       模型列表 ({currentProvider.models.length})
                     </h3>
 
                     {/* Add Model Form */}
-                    <div className="mb-4 rounded-xl border border-zinc-200 bg-zinc-50/70 p-3.5 dark:border-zinc-800 dark:bg-zinc-950/50">
+                    <div className="mb-4 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/55 p-3.5">
                       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                         <input
                           type="text"
@@ -811,7 +811,7 @@ export function SettingsView() {
 
         {tab === 'search' && (
           <div className="h-full overflow-y-auto p-4 @lg:p-6">
-            <div className="mx-auto max-w-2xl rounded-2xl border border-zinc-200 bg-white p-4 @lg:p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+            <div className="chatpp-card mx-auto max-w-2xl rounded-2xl p-4 @lg:p-6">
               <h2 className="text-sm font-semibold">联网搜索引擎配置</h2>
               <p className="mt-1 text-xs text-zinc-500">
                 在对话中开启联网检索时，使用以下搜索引擎获取实时网页摘要与正文引用。
@@ -931,7 +931,7 @@ export function SettingsView() {
         {tab === 'general' && (
           <div className="h-full overflow-y-auto p-4 @lg:p-6">
             <div className="mx-auto max-w-2xl space-y-5">
-              <section className="rounded-2xl border border-zinc-200 bg-white p-4 @lg:p-6 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+              <section className="chatpp-card rounded-2xl p-4 @lg:p-6">
                 <h2 className="text-sm font-semibold">外观与交互偏好</h2>
                 <div className="mt-4 space-y-4 text-xs">
                   <div className="grid grid-cols-1 gap-4 @sm:grid-cols-2">
@@ -1041,7 +1041,7 @@ export function SettingsView() {
               </section>
 
               {platformInfo && (
-                <div className="rounded-xl border border-zinc-200 bg-white px-4 py-3 text-xs text-zinc-500 dark:border-zinc-800 dark:bg-zinc-900">
+                <div className="chatpp-card rounded-xl px-4 py-3 text-xs text-[var(--text-muted)]">
                   运行环境：{platformInfo.platform} ({platformInfo.arch}) · Electron/App v
                   {platformInfo.version}
                 </div>
@@ -1098,7 +1098,7 @@ export function SettingsView() {
               </section>
 
               {/* WebDAV / 坚果云 */}
-              <section className="rounded-2xl border border-zinc-200 bg-white p-5 shadow-xs dark:border-zinc-800 dark:bg-zinc-900">
+              <section className="chatpp-card rounded-2xl p-5">
                 <div className="flex items-center justify-between">
                   <div>
                     <h2 className="text-sm font-semibold">WebDAV 云同步 (支持坚果云)</h2>

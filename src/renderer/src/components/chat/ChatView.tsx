@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowLeft,
+  ArrowUp,
   Bot,
   Brain,
   BrainCircuit,
@@ -15,12 +16,14 @@ import {
   GitBranch,
   KeyRound,
   Loader2,
+  Minimize2,
   MessageSquarePlus,
   Palette,
   Search,
   SlidersHorizontal,
   Sparkles,
-  Wrench
+  Wrench,
+  X
 } from 'lucide-react'
 import type { AssistantPreset } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
@@ -59,6 +62,7 @@ export const ChatView: React.FC = () => {
   const setMemoryDrawerOpen = useAppStore((s) => s.setMemoryDrawerOpen)
   const openSubagentModal = useAppStore((s) => s.openSubagentModal)
   const handoffSubagentToParent = useAppStore((s) => s.handoffSubagentToParent)
+  const compactConversationHistory = useAppStore((s) => s.compactConversationHistory)
 
   const activeConv = useMemo(
     () => conversations.find((c) => c.id === activeConversationId) ?? null,
@@ -68,16 +72,23 @@ export const ChatView: React.FC = () => {
   const [modelDropdownOpen, setModelDropdownOpen] = useState(false)
   const [modelSearch, setModelSearch] = useState('')
   const [paramsOpen, setParamsOpen] = useState(false)
+  const [tokenPopoverOpen, setTokenPopoverOpen] = useState(false)
+  const [compactBusy, setCompactBusy] = useState(false)
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
   const [exportStatus, setExportStatus] = useState<string | null>(null)
   const [handoffBusy, setHandoffBusy] = useState(false)
   const [showScrollBottom, setShowScrollBottom] = useState(false)
+  const [findOpen, setFindOpen] = useState(false)
+  const [findQuery, setFindQuery] = useState('')
+  const [findIndex, setFindIndex] = useState(0)
 
   const modelRef = useRef<HTMLDivElement>(null)
   const paramsRef = useRef<HTMLDivElement>(null)
+  const tokenRef = useRef<HTMLDivElement>(null)
   const themeMenuRef = useRef<HTMLDivElement>(null)
   const exportRef = useRef<HTMLDivElement>(null)
+  const findInputRef = useRef<HTMLInputElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const autoScrollRef = useRef(true)
   const exportTimerRef = useRef<number | null>(null)
@@ -89,6 +100,9 @@ export const ChatView: React.FC = () => {
       }
       if (paramsRef.current && !paramsRef.current.contains(e.target as Node)) {
         setParamsOpen(false)
+      }
+      if (tokenRef.current && !tokenRef.current.contains(e.target as Node)) {
+        setTokenPopoverOpen(false)
       }
       if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
         setThemeMenuOpen(false)
@@ -105,9 +119,26 @@ export const ChatView: React.FC = () => {
   }, [])
 
   useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') {
+        if (useAppStore.getState().activeTab !== 'chat') return
+        e.preventDefault()
+        setFindOpen(true)
+        requestAnimationFrame(() => {
+          findInputRef.current?.focus()
+          findInputRef.current?.select()
+        })
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  useEffect(() => {
     if (activeConv) {
       autoScrollRef.current = true
       setShowScrollBottom(false)
+      setFindIndex(0)
     }
   }, [activeConv?.id])
 
@@ -169,6 +200,76 @@ export const ChatView: React.FC = () => {
     () => memories.filter((m) => m.enabled).length,
     [memories]
   )
+
+  const tokenStats = useMemo(() => {
+    const estimateTokens = (text: string): number => {
+      if (!text) return 0
+      const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff]/g) ?? []).length
+      const rest = Math.max(0, text.length - cjk)
+      return Math.ceil(cjk / 1.45 + rest / 3.8)
+    }
+    const sysText = [
+      settings.useGlobalSystemPrompt ? settings.globalSystemPrompt : '',
+      activeConv?.settings.systemPrompt ?? '',
+      ...(activeConv?.settings.entries ?? []).filter((e) => e.enabled).map((e) => e.content)
+    ].join('\n')
+    const sysTokens = estimateTokens(sysText)
+    const memTokens =
+      settings.enableGlobalMemory !== false && !activeConv?.settings.disableGlobalMemory
+        ? estimateTokens(
+            memories
+              .filter((m) => m.enabled)
+              .map((m) => `${m.title} ${m.content}`)
+              .join('\n')
+          )
+        : 0
+    const maxCtx = activeConv?.settings.contextMessages ?? 16
+    const recentSlice = activeConv
+      ? maxCtx > 0
+        ? activeConv.messages.slice(-maxCtx)
+        : activeConv.messages
+      : []
+    const histTokens = recentSlice.reduce(
+      (sum, m) => sum + estimateTokens(m.content) + 12,
+      0
+    )
+    const total = sysTokens + memTokens + histTokens
+    const limit = currentModelInfo?.contextLength || 64000
+    const pct = Math.min(100, Math.round((total / limit) * 100))
+    return { sysTokens, memTokens, histTokens, total, limit, pct }
+  }, [
+    settings.useGlobalSystemPrompt,
+    settings.globalSystemPrompt,
+    settings.enableGlobalMemory,
+    activeConv,
+    memories,
+    currentModelInfo?.contextLength
+  ])
+
+  const findMatches = useMemo(() => {
+    const q = findQuery.trim().toLowerCase()
+    if (!q || !activeConv) return [] as string[]
+    return activeConv.messages
+      .filter(
+        (m) =>
+          m.content.toLowerCase().includes(q) ||
+          (m.reasoning && m.reasoning.toLowerCase().includes(q))
+      )
+      .map((m) => m.id)
+  }, [findQuery, activeConv?.messages])
+
+  const activeMatchMsgId =
+    findMatches.length > 0 ? findMatches[((findIndex % findMatches.length) + findMatches.length) % findMatches.length] : null
+
+  useEffect(() => {
+    if (!findOpen || !activeMatchMsgId) return
+    const container = scrollContainerRef.current
+    if (!container) return
+    const target = container.querySelector(`[data-msg-id="${CSS.escape(activeMatchMsgId)}"]`)
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' })
+    }
+  }, [findOpen, activeMatchMsgId, findIndex])
   const parentConv = useMemo(
     () =>
       activeConv?.parentConversationId
@@ -286,7 +387,25 @@ export const ChatView: React.FC = () => {
   const wallpaperUrl = settings.wallpaperUrl?.trim() || ''
   const wallpaperOpacity = settings.wallpaperOpacity ?? 0.3
   const wallpaperBlur = settings.wallpaperBlur ?? 0
+  const wallpaperScrim = settings.wallpaperScrim ?? 0.12
+  const wallpaperFit = settings.wallpaperFit ?? 'cover'
   const isCssWallpaper = /^(linear-gradient|radial-gradient|conic-gradient|url\()/i.test(wallpaperUrl)
+
+  const formatTokenCount = (n: number) => (n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n))
+
+  const handleCompactHistory = async () => {
+    if (!activeConv || compactBusy) return
+    setCompactBusy(true)
+    try {
+      const res = await compactConversationHistory(activeConv.id)
+      setTokenPopoverOpen(false)
+      showExportNotice(`已压缩 ${res.compactedCount} 条早期记录`)
+    } catch (err) {
+      showExportNotice(err instanceof Error ? err.message : '压缩失败')
+    } finally {
+      setCompactBusy(false)
+    }
+  }
 
   return (
     <div
@@ -314,12 +433,18 @@ export const ChatView: React.FC = () => {
             <img
               src={wallpaperUrl}
               alt=""
-              className="h-full w-full object-cover"
+              className={cn('h-full w-full', wallpaperFit === 'contain' ? 'object-contain' : 'object-cover')}
               style={{
                 opacity: wallpaperOpacity,
                 filter: wallpaperBlur > 0 ? `blur(${wallpaperBlur}px)` : undefined,
                 transform: wallpaperBlur > 0 ? 'scale(1.06)' : undefined
               }}
+            />
+          )}
+          {wallpaperScrim > 0 && (
+            <div
+              className="absolute inset-0"
+              style={{ backgroundColor: 'var(--bg-app)', opacity: wallpaperScrim }}
             />
           )}
         </div>
@@ -480,6 +605,104 @@ export const ChatView: React.FC = () => {
               {exportStatus}
             </span>
           )}
+
+          {/* Live Context Token Pill */}
+          {activeConv.messages.length > 0 && (
+            <div className="relative hidden @xl:block" ref={tokenRef}>
+              <button
+                type="button"
+                onClick={() => setTokenPopoverOpen((v) => !v)}
+                title="查看当前上下文 Token 估算与前情压缩"
+                className={cn(
+                  'flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-mono transition-colors',
+                  tokenStats.pct >= 80
+                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                <span
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    tokenStats.pct >= 80 ? 'bg-amber-500' : 'bg-emerald-500'
+                  )}
+                />
+                <span>~{formatTokenCount(tokenStats.total)}</span>
+              </button>
+
+              {tokenPopoverOpen && (
+                <div className="absolute right-0 top-9 z-30 w-64 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-xl space-y-2.5">
+                  <div className="flex items-center justify-between font-semibold text-[var(--text-primary)]">
+                    <span>上下文用量估算</span>
+                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                      {formatTokenCount(tokenStats.total)} / {formatTokenCount(tokenStats.limit)}
+                    </span>
+                  </div>
+                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
+                    <div
+                      className={cn(
+                        'h-full rounded-full transition-all',
+                        tokenStats.pct >= 80 ? 'bg-amber-500' : ''
+                      )}
+                      style={{
+                        width: `${Math.max(4, tokenStats.pct)}%`,
+                        ...(tokenStats.pct < 80 ? { backgroundColor: 'var(--accent)' } : {})
+                      }}
+                    />
+                  </div>
+                  <div className="space-y-1 text-[11px] text-[var(--text-secondary)]">
+                    <div className="flex justify-between">
+                      <span>系统提示 / 预设条目</span>
+                      <span className="font-mono">{formatTokenCount(tokenStats.sysTokens)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>全局共享记忆</span>
+                      <span className="font-mono">{formatTokenCount(tokenStats.memTokens)}</span>
+                    </div>
+                    <div className="flex justify-between">
+                      <span>近期历史消息</span>
+                      <span className="font-mono">{formatTokenCount(tokenStats.histTokens)}</span>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={compactBusy || activeConv.messages.length <= 6}
+                    onClick={() => void handleCompactHistory()}
+                    className="chatpp-btn-primary flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-medium disabled:opacity-45"
+                  >
+                    {compactBusy ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Minimize2 className="h-3 w-3" />
+                    )}
+                    <span>{compactBusy ? '压缩前情中...' : '一键压缩早期前情'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* In-Conversation Find (Ctrl+F) */}
+          <button
+            type="button"
+            onClick={() => {
+              setFindOpen((v) => {
+                const next = !v
+                if (next) {
+                  requestAnimationFrame(() => findInputRef.current?.focus())
+                }
+                return next
+              })
+            }}
+            title="在当前对话中搜索消息 (Ctrl+F)"
+            className={cn(
+              'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 py-1.5 text-xs transition-colors',
+              findOpen
+                ? 'chatpp-accent-pill border'
+                : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
+            )}
+          >
+            <Search className="h-3.5 w-3.5 shrink-0" />
+          </button>
 
           {/* Parameters Popover */}
           <div className="relative" ref={paramsRef}>
@@ -730,6 +953,8 @@ export const ChatView: React.FC = () => {
             )}
           </div>
 
+          <span className="mx-0.5 hidden @lg:block h-4 w-px bg-[var(--border-subtle)]" />
+
           {/* Sub-Agent Branch Launcher */}
           <button
             type="button"
@@ -795,6 +1020,69 @@ export const ChatView: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {/* Floating In-Conversation Search Bar (Ctrl+F) */}
+      {findOpen && (
+        <div className="relative z-10 flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/92 px-4 py-2 text-xs backdrop-blur-md">
+          <div className="flex flex-1 items-center gap-2 max-w-md">
+            <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-muted)]" />
+            <input
+              ref={findInputRef}
+              type="text"
+              value={findQuery}
+              onChange={(e) => {
+                setFindQuery(e.target.value)
+                setFindIndex(0)
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Escape') {
+                  setFindOpen(false)
+                } else if (e.key === 'Enter' && findMatches.length > 0) {
+                  e.preventDefault()
+                  setFindIndex((i) => (e.shiftKey ? i - 1 : i + 1))
+                }
+              }}
+              placeholder="搜索当前对话中的消息或思考内容..."
+              className="w-full bg-transparent text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+            />
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span className="font-mono text-[11px] text-[var(--text-muted)]">
+              {findQuery.trim()
+                ? findMatches.length > 0
+                  ? `${(((findIndex % findMatches.length) + findMatches.length) % findMatches.length) + 1} / ${findMatches.length}`
+                  : '0 匹配'
+                : ''}
+            </span>
+            <button
+              type="button"
+              disabled={findMatches.length === 0}
+              onClick={() => setFindIndex((i) => i - 1)}
+              className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] disabled:opacity-35"
+              title="上一条 (Shift+Enter)"
+            >
+              <ArrowUp className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              disabled={findMatches.length === 0}
+              onClick={() => setFindIndex((i) => i + 1)}
+              className="rounded-md p-1 text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] disabled:opacity-35"
+              title="下一条 (Enter)"
+            >
+              <ArrowDown className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setFindOpen(false)}
+              className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+              title="关闭搜索 (Esc)"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Sub-Agent Context Banner (when inside a sub-agent or parent with active branches) */}
       {parentConv && (
@@ -1024,14 +1312,23 @@ export const ChatView: React.FC = () => {
             </div>
           ) : (
             <div className="mx-auto max-w-4xl space-y-6 pb-4">
-              {activeConv.messages.map((msg) => (
-                <MessageItem
-                  key={msg.id}
-                  conversationId={activeConv.id}
-                  message={msg}
-                  isStreaming={activeStreaming?.messageId === msg.id}
-                />
-              ))}
+              {activeConv.messages.map((msg) => {
+                const isMatch = findOpen && findQuery.trim() && findMatches.includes(msg.id)
+                const searchMatch = isMatch
+                  ? activeMatchMsgId === msg.id
+                    ? 'active'
+                    : 'match'
+                  : null
+                return (
+                  <MessageItem
+                    key={msg.id}
+                    conversationId={activeConv.id}
+                    message={msg}
+                    isStreaming={activeStreaming?.messageId === msg.id}
+                    searchMatch={searchMatch}
+                  />
+                )
+              })}
             </div>
           )}
         </div>
