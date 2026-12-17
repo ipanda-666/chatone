@@ -103,7 +103,7 @@ export default function App() {
       : undefined
 
   useEffect(() => {
-    const packId = 'chatpp-theme-pack-css'
+    const packId = 'chatone-theme-pack-css'
     let packEl = document.getElementById(packId) as HTMLStyleElement | null
     const packCss = THEME_PACKS.find((p) => p.id === themePackId)?.css ?? ''
     if (!packCss) {
@@ -112,7 +112,7 @@ export default function App() {
       if (!packEl) {
         packEl = document.createElement('style')
         packEl.id = packId
-        const userEl = document.getElementById('chatpp-user-custom-css')
+        const userEl = document.getElementById('chatone-user-custom-css')
         if (userEl && userEl.parentNode) {
           userEl.parentNode.insertBefore(packEl, userEl)
         } else {
@@ -124,7 +124,7 @@ export default function App() {
   }, [themePackId])
 
   useEffect(() => {
-    const id = 'chatpp-user-custom-css'
+    const id = 'chatone-user-custom-css'
     let styleEl = document.getElementById(id) as HTMLStyleElement | null
     const combined = [globalCustomCss, activeConvCustomCss]
       .filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
@@ -218,15 +218,15 @@ export default function App() {
   if (bootError) {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center bg-[var(--bg-app)] p-6 text-center text-[var(--text-primary)]">
-        <div className="chatpp-card max-w-md rounded-2xl border-rose-300/60 p-6 dark:border-rose-900/60">
+        <div className="chatone-card max-w-md rounded-2xl border-rose-300/60 p-6 dark:border-rose-900/60">
           <h1 className="text-base font-semibold text-rose-600 dark:text-rose-400">
-            ChatPP 初始化失败
+            ChatOne 初始化失败
           </h1>
           <p className="mt-2 text-xs text-stone-500 dark:text-zinc-400">{bootError}</p>
           <button
             type="button"
             onClick={runBootstrap}
-            className="chatpp-btn-primary mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-medium"
+            className="chatone-btn-primary mt-4 inline-flex items-center gap-1.5 rounded-xl px-4 py-1.5 text-xs font-medium"
           >
             <RefreshCw className="h-3.5 w-3.5" />
             <span>重试加载</span>
@@ -240,7 +240,7 @@ export default function App() {
     return (
       <div className="flex h-screen w-screen flex-col items-center justify-center gap-3 bg-[var(--bg-app)] text-[var(--text-secondary)]">
         <Loader2 className="h-6 w-6 animate-spin" style={{ color: 'var(--accent)' }} />
-        <span className="text-xs font-medium tracking-wide">正在加载 ChatPP 工作区...</span>
+        <span className="text-xs font-medium tracking-wide">正在加载 ChatOne 工作区...</span>
       </div>
     )
   }
@@ -264,27 +264,27 @@ export default function App() {
   return (
     <div
       className={cn(
-        'chatpp-shell flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]',
-        !desktop && 'chatpp-safe-top'
+        'chatone-shell flex h-[100dvh] w-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]',
+        !desktop && 'chatone-safe-top'
       )}
     >
       {showCustomTitleBar && (
         <div
           className={cn(
-            'chatpp-titlebar drag-region flex h-8 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/90 px-3 text-[11px] select-none backdrop-blur-md',
+            'chatone-titlebar drag-region flex h-8 shrink-0 items-center justify-between border-b border-[var(--border-subtle)] bg-[var(--bg-rail)]/90 px-3 text-[11px] select-none backdrop-blur-md',
             isMac && 'pl-20',
             isWin && 'pr-[140px]'
           )}
         >
           <div className="flex items-center gap-2 min-w-0">
-            <span className="chatpp-brand-badge inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md">
+            <span className="chatone-brand-badge inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md">
               <Sparkles className="h-2.5 w-2.5" />
             </span>
-            <span className="font-semibold tracking-tight text-[var(--text-primary)]">ChatPP</span>
+            <span className="font-semibold tracking-tight text-[var(--text-primary)]">ChatOne</span>
             <span className="text-[var(--text-muted)]">/</span>
             <span className="truncate text-[var(--text-secondary)]">{activeConvTitle}</span>
             {activePack && activePack.id !== 'default' && (
-              <span className="chatpp-accent-pill hidden sm:inline-flex items-center rounded-full border px-1.5 py-0.2 text-[10px]">
+              <span className="chatone-accent-pill hidden sm:inline-flex items-center rounded-full border px-1.5 py-0.2 text-[10px]">
                 {activePack.name}
               </span>
             )}
@@ -305,7 +305,7 @@ export default function App() {
 
       <div className="flex min-h-0 flex-1 overflow-hidden">
         <Sidebar />
-        <main className="chatpp-main relative flex min-w-0 flex-1 overflow-hidden">
+        <main className="chatone-main relative flex min-w-0 flex-1 overflow-hidden">
           <div
             className={cn(
               'relative flex min-w-0 flex-1 overflow-hidden',
@@ -348,7 +348,7 @@ export default function App() {
         </main>
       </div>
       {/* Mobile Bottom Navigation Bar (<768px) */}
-      <nav className="chatpp-safe-bottom md:hidden flex shrink-0 items-center justify-around border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/95 px-2 py-1 backdrop-blur-md z-30">
+      <nav className="chatone-safe-bottom md:hidden flex shrink-0 items-center justify-around border-t border-[var(--border-subtle)] bg-[var(--bg-rail)]/95 px-2 py-1 backdrop-blur-md z-30">
         {MOBILE_TABS.map((item) => {
           const Icon = item.icon
           const active = activeTab === item.id
@@ -359,7 +359,7 @@ export default function App() {
               onClick={() => setActiveTab(item.id)}
               className={cn(
                 'flex flex-1 flex-col items-center justify-center gap-0.5 rounded-xl py-1.5 text-[10px] font-medium transition-colors',
-                active ? 'chatpp-nav-active' : 'text-[var(--text-muted)]'
+                active ? 'chatone-nav-active' : 'text-[var(--text-muted)]'
               )}
             >
               <Icon className="h-4 w-4" />

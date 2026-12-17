@@ -246,7 +246,7 @@ export const SubagentModal: React.FC = () => {
           <button
             type="submit"
             disabled={busy}
-            className="chatpp-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-50"
+            className="chatone-btn-primary inline-flex items-center gap-1.5 rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-50"
           >
             {busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Sparkles className="h-3.5 w-3.5" />}
             <span>{busy ? '正在启动支线...' : '开启子 Agent 支线'}</span>

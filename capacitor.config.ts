@@ -1,8 +1,8 @@
 import type { CapacitorConfig } from '@capacitor/cli'
 
 const config: CapacitorConfig = {
-  appId: 'com.chatpp.app',
-  appName: 'ChatPP',
+  appId: 'com.chatone.app',
+  appName: 'ChatOne',
   webDir: 'dist-mobile',
   android: {
     allowMixedContent: true,

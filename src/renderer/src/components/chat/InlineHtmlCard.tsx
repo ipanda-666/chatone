@@ -82,7 +82,7 @@ function buildInlineSrcDoc(
     : `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' data:; img-src data: blob: https: http:; font-src data:;">`
 
   const baseStyle = `
-    <style data-chatpp-base>
+    <style data-chatone-base>
       :root {
         color-scheme: ${tokens.isDark ? 'dark' : 'light'};
         --bg-app: ${tokens.bgApp};
@@ -95,16 +95,16 @@ function buildInlineSrcDoc(
         --accent: ${tokens.accent};
         --accent-hover: ${tokens.accentHover};
         --accent-soft: ${tokens.accentSoft};
-        --chatpp-bg: ${tokens.bgApp};
-        --chatpp-text: ${tokens.text};
-        --chatpp-text-secondary: ${tokens.textSecondary};
-        --chatpp-muted: ${tokens.mutedBg};
-        --chatpp-muted-text: ${tokens.textMuted};
-        --chatpp-surface: ${tokens.surface};
-        --chatpp-border: ${tokens.border};
-        --chatpp-accent: ${tokens.accent};
-        --chatpp-accent-hover: ${tokens.accentHover};
-        --chatpp-accent-soft: ${tokens.accentSoft};
+        --chatone-bg: ${tokens.bgApp};
+        --chatone-text: ${tokens.text};
+        --chatone-text-secondary: ${tokens.textSecondary};
+        --chatone-muted: ${tokens.mutedBg};
+        --chatone-muted-text: ${tokens.textMuted};
+        --chatone-surface: ${tokens.surface};
+        --chatone-border: ${tokens.border};
+        --chatone-accent: ${tokens.accent};
+        --chatone-accent-hover: ${tokens.accentHover};
+        --chatone-accent-soft: ${tokens.accentSoft};
       }
       *, *::before, *::after { box-sizing: border-box; }
       html, body {
@@ -119,12 +119,12 @@ function buildInlineSrcDoc(
         line-height: 1.6;
         overflow: hidden;
       }
-      #chatpp-card-root {
+      #chatone-card-root {
         width: 100%;
         overflow-x: auto;
       }
       img { max-width: 100%; height: auto; }
-      button[data-chatpp-send], button[data-chatpp-fill] { cursor: pointer; }
+      button[data-chatone-send], button[data-chatone-fill] { cursor: pointer; }
     </style>
   `
 
@@ -133,34 +133,34 @@ function buildInlineSrcDoc(
         (function(){
           var id = ${JSON.stringify(frameId)};
           function sendHeight() {
-            var root = document.getElementById('chatpp-card-root') || document.body;
+            var root = document.getElementById('chatone-card-root') || document.body;
             var h = Math.max(
               root ? root.scrollHeight : 0,
               document.body ? document.body.scrollHeight : 0,
               document.documentElement ? document.documentElement.scrollHeight : 0
             );
-            parent.postMessage({ type: 'chatpp-frame-height', id: id, height: h }, '*');
+            parent.postMessage({ type: 'chatone-frame-height', id: id, height: h }, '*');
           }
           function dispatchCardAction(action, text) {
             if (typeof text !== 'string' || !text.trim()) return;
-            parent.postMessage({ type: 'chatpp-action', id: id, action: action, text: text }, '*');
+            parent.postMessage({ type: 'chatone-action', id: id, action: action, text: text }, '*');
           }
-          window.chatpp = {
+          window.chatone = {
             send: function(text) { dispatchCardAction('send', String(text || '')); },
             fill: function(text) { dispatchCardAction('fill', String(text || '')); },
             copy: function(text) { dispatchCardAction('copy', String(text || '')); },
             resize: sendHeight
           };
           document.addEventListener('click', function(ev) {
-            var el = ev.target && ev.target.closest ? ev.target.closest('[data-chatpp-send],[data-chatpp-fill]') : null;
+            var el = ev.target && ev.target.closest ? ev.target.closest('[data-chatone-send],[data-chatone-fill]') : null;
             if (!el) return;
-            var sendVal = el.getAttribute('data-chatpp-send');
+            var sendVal = el.getAttribute('data-chatone-send');
             if (sendVal !== null) {
               ev.preventDefault();
               dispatchCardAction('send', sendVal || el.textContent || '');
               return;
             }
-            var fillVal = el.getAttribute('data-chatpp-fill');
+            var fillVal = el.getAttribute('data-chatone-fill');
             if (fillVal !== null) {
               ev.preventDefault();
               dispatchCardAction('fill', fillVal || el.textContent || '');
@@ -199,7 +199,7 @@ ${csp}
 ${baseStyle}
 </head>
 <body>
-<div id="chatpp-card-root">${cleaned}</div>
+<div id="chatone-card-root">${cleaned}</div>
 ${runtimeBridgeScript}
 </body>
 </html>`
@@ -305,10 +305,10 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
         text?: string
       } | null
       if (!data || data.id !== frameId) return
-      if (data.type === 'chatpp-frame-height' && typeof data.height === 'number') {
+      if (data.type === 'chatone-frame-height' && typeof data.height === 'number') {
         const clamped = Math.max(24, Math.min(2400, Math.ceil(data.height)))
         setFrameHeight(clamped)
-      } else if (data.type === 'chatpp-action' && typeof data.action === 'string' && typeof data.text === 'string') {
+      } else if (data.type === 'chatone-action' && typeof data.action === 'string' && typeof data.text === 'string') {
         handleCardAction(data.action, data.text)
       }
     }
@@ -316,12 +316,12 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
     return () => window.removeEventListener('message', onMsg)
   }, [allowInlineScripts, frameId, showSource, conversationId])
 
-  // Static mode measurement & declarative [data-chatpp-send]/[data-chatpp-fill] support
+  // Static mode measurement & declarative [data-chatone-send]/[data-chatone-fill] support
   const measureStaticHeight = () => {
     if (allowInlineScripts) return
     const doc = iframeRef.current?.contentDocument
     if (!doc) return
-    const root = doc.getElementById('chatpp-card-root') ?? doc.body
+    const root = doc.getElementById('chatone-card-root') ?? doc.body
     const h = Math.max(
       root?.scrollHeight ?? 0,
       doc.body?.scrollHeight ?? 0,
@@ -448,15 +448,15 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
                 // Declarative zero-JS interactive choice buttons
                 doc.addEventListener('click', (ev) => {
                   const target = ev.target as HTMLElement | null
-                  const el = target?.closest?.('[data-chatpp-send],[data-chatpp-fill]') as HTMLElement | null
+                  const el = target?.closest?.('[data-chatone-send],[data-chatone-fill]') as HTMLElement | null
                   if (!el) return
-                  const sendVal = el.getAttribute('data-chatpp-send')
+                  const sendVal = el.getAttribute('data-chatone-send')
                   if (sendVal !== null) {
                     ev.preventDefault()
                     handleCardAction('send', sendVal || el.textContent || '')
                     return
                   }
-                  const fillVal = el.getAttribute('data-chatpp-fill')
+                  const fillVal = el.getAttribute('data-chatone-fill')
                   if (fillVal !== null) {
                     ev.preventDefault()
                     handleCardAction('fill', fillVal || el.textContent || '')

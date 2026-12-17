@@ -121,7 +121,7 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
     <div className="my-3 overflow-hidden rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-zinc-50 dark:bg-[#0d1117]">
       <div className="flex items-center justify-between border-b border-zinc-200 dark:border-white/[0.08] bg-zinc-100/80 dark:bg-white/[0.04] px-3 py-1.5 text-xs">
         <div className="flex items-center gap-2">
-          <span className="chatpp-accent-pill rounded border px-1.5 py-0.5 text-[11px] font-medium uppercase">
+          <span className="chatone-accent-pill rounded border px-1.5 py-0.5 text-[11px] font-medium uppercase">
             mermaid
           </span>
           <button
@@ -137,7 +137,7 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
           <button
             type="button"
             onClick={() => openArtifact('Mermaid 图表预览', 'mermaid', code)}
-            className="chatpp-btn-primary flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
+            className="chatone-btn-primary flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
           >
             <Play className="h-3 w-3" />
             <span>实时预览</span>
@@ -218,7 +218,7 @@ const CodeBlockWrapper: React.FC<CodeBlockWrapperProps> = ({ language, rawCode, 
               onClick={() =>
                 openArtifact(`${normalizedLang.toUpperCase()} 预览`, normalizedLang, rawCode)
               }
-              className="chatpp-btn-primary flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
+              className="chatone-btn-primary flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium"
             >
               <Play className="h-3 w-3" />
               <span>实时预览</span>
@@ -304,7 +304,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
     )
 
     return (
-      <div className={cn('chatpp-prose text-[14px]', className)}>
+      <div className={cn('chatone-prose text-[14px]', className)}>
         {segments.map((seg, idx) =>
           seg.type === 'html-card' ? (
             <InlineHtmlCard

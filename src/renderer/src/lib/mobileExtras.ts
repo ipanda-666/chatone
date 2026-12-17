@@ -517,10 +517,10 @@ function normalizeWebDAVTarget(config: WebDAVConfig): { base: string; url: strin
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('WebDAV 服务器地址仅支持 http:// 或 https://')
   }
-  const raw = (config.remotePath || '/chatpp-backup.zip').trim().replace(/\\/g, '/')
+  const raw = (config.remotePath || '/chatone-backup.zip').trim().replace(/\\/g, '/')
   const remotePath = raw.startsWith('/') ? raw : `/${raw}`
   if (remotePath === '/' || remotePath.endsWith('/')) {
-    throw new Error('远端路径需包含备份文件名，例如 /ChatPP/chatpp-backup.zip')
+    throw new Error('远端路径需包含备份文件名，例如 /ChatOne/chatone-backup.zip')
   }
   const base = parsed.toString().replace(/\/+$/, '')
   return { base, url: `${base}${remotePath}`, remotePath }
@@ -710,7 +710,7 @@ export class MobileMCPManager {
       const init = await this.rpcCall(postUrl, headers, 'initialize', {
         protocolVersion: '2024-11-05',
         capabilities: {},
-        clientInfo: { name: 'ChatPP-Mobile', version: '1.0.0' }
+        clientInfo: { name: 'ChatOne-Mobile', version: '1.0.0' }
       })
       const listed = await this.rpcCall(postUrl, headers, 'tools/list', {}, init.sessionId)
       const tools = ((listed.result as { tools?: MCPToolInfo[] } | undefined)?.tools ?? []).map((t) => ({

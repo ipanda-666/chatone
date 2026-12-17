@@ -17,9 +17,9 @@ import type {
   SlashSnippet
 } from '@shared/types'
 
-const DB_NAME = 'chatpp-mobile-db'
+const DB_NAME = 'chatone-mobile-db'
 const STORE_NAME = 'kv'
-const LS_PREFIX = 'chatpp_mobile_'
+const LS_PREFIX = 'chatone_mobile_'
 
 type StoreKey =
   | 'settings'
@@ -49,7 +49,7 @@ export function mergeMobileSettings(partial?: Partial<AppSettings> | null): AppS
           url: String(src.webdav.url ?? ''),
           username: String(src.webdav.username ?? ''),
           password: String(src.webdav.password ?? ''),
-          remotePath: String(src.webdav.remotePath ?? '/chatpp-backup.zip'),
+          remotePath: String(src.webdav.remotePath ?? '/chatone-backup.zip'),
           ...(typeof src.webdav.lastBackupAt === 'number'
             ? { lastBackupAt: src.webdav.lastBackupAt }
             : {})
@@ -255,7 +255,7 @@ export class MobileStore {
     await this.ensureLoaded()
     const zip = new JSZip()
     const snap = this.getSnapshotSync(includeSecrets)
-    zip.file('chatpp-backup.json', JSON.stringify(snap, null, 2))
+    zip.file('chatone-backup.json', JSON.stringify(snap, null, 2))
     return zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE' })
   }
 
@@ -267,8 +267,8 @@ export class MobileStore {
     let jsonText = ''
     if (looksLikeZip) {
       const zip = await JSZip.loadAsync(bytes)
-      const entry = zip.file('chatpp-backup.json')
-      if (!entry) throw new Error('无效的 ChatPP ZIP 备份：未找到 chatpp-backup.json')
+      const entry = zip.file('chatone-backup.json') ?? zip.file('chatpp-backup.json')
+      if (!entry) throw new Error('无效的 ChatOne ZIP 备份：未找到 chatone-backup.json')
       jsonText = await entry.async('string')
     } else {
       jsonText = new TextDecoder('utf-8').decode(bytes)
@@ -288,12 +288,12 @@ export class MobileStore {
       Array.isArray(snap.knowledgeBases) ||
       Array.isArray(snap.mcpServers)
 
-    if (!hasKnownField) throw new Error('备份文件不包含任何有效的 ChatPP 数据字段')
+    if (!hasKnownField) throw new Error('备份文件不包含任何有效的 ChatOne 数据字段')
 
     if (isPlainObject(snap.settings)) {
       const current = this.getSnapshotSync(true).settings
       await this.saveSettings(
-        snap.type === 'chatpp-mobile-pairing'
+        snap.type === 'chatone-mobile-pairing' || snap.type === 'chatpp-mobile-pairing'
           ? mergeMobileSettings({ ...current, ...snap.settings })
           : mergeMobileSettings(snap.settings)
       )
@@ -342,7 +342,7 @@ export class MobileStore {
     return JSON.stringify(
       {
         schemaVersion: 1,
-        type: 'chatpp-mobile-pairing',
+        type: 'chatone-mobile-pairing',
         exportedAt: Date.now(),
         providers: snap.providers,
         presets: snap.presets,

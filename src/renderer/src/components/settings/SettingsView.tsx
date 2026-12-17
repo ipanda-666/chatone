@@ -134,7 +134,7 @@ export function SettingsView() {
     url: 'https://dav.jianguoyun.com/dav/',
     username: '',
     password: '',
-    remotePath: '/ChatPP/chatpp-backup.zip'
+    remotePath: '/ChatOne/chatone-backup.zip'
   }
   const [webdavDraft, setWebdavDraft] = useState<WebDAVConfig>(webdavConfig)
 
@@ -381,7 +381,7 @@ export function SettingsView() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `chatpp-mobile-pairing-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `chatone-mobile-pairing-${new Date().toISOString().slice(0, 10)}.json`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
@@ -395,7 +395,7 @@ export function SettingsView() {
       {/* Header & Tabs */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-3 backdrop-blur-md @lg:px-6 @lg:py-3.5">
         <div className="flex shrink-0 items-center gap-2.5">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg chatpp-accent-pill border">
+          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg chatone-accent-pill border">
             <Settings className="h-4 w-4" />
           </div>
           <h1 className="whitespace-nowrap text-base font-semibold">应用设置</h1>
@@ -445,7 +445,7 @@ export function SettingsView() {
                 <button
                   type="button"
                   onClick={() => void handleAddCustomProvider()}
-                  className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium"
+                  className="chatone-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium"
                 >
                   <Plus className="h-3 w-3 shrink-0" />
                   自定义
@@ -466,7 +466,7 @@ export function SettingsView() {
                       className={cn(
                         'flex w-full items-center justify-between rounded-xl px-3 py-2 text-left text-xs transition',
                         active
-                          ? 'chatpp-accent-pill border font-semibold'
+                          ? 'chatone-accent-pill border font-semibold'
                           : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
                       )}
                     >
@@ -530,7 +530,7 @@ export function SettingsView() {
             <div className="min-h-0 flex-1 overflow-y-auto p-4 @lg:p-6">
               {currentProvider && (
                 <div className="mx-auto max-w-3xl space-y-6">
-                  <section className="chatpp-card rounded-2xl p-4 @lg:p-5">
+                  <section className="chatone-card rounded-2xl p-4 @lg:p-5">
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <input
@@ -660,7 +660,7 @@ export function SettingsView() {
                         type="button"
                         disabled={fetchingModels}
                         onClick={() => void handleFetchModels()}
-                        className="chatpp-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium disabled:opacity-50"
+                        className="chatone-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium disabled:opacity-50"
                       >
                         {fetchingModels ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -687,7 +687,7 @@ export function SettingsView() {
                   </section>
 
                   {/* Models Management */}
-                  <section className="chatpp-card rounded-2xl p-5">
+                  <section className="chatone-card rounded-2xl p-5">
                     <h3 className="mb-3 text-sm font-semibold">
                       模型列表 ({currentProvider.models.length})
                     </h3>
@@ -746,7 +746,7 @@ export function SettingsView() {
                           type="button"
                           disabled={!newModelId.trim()}
                           onClick={() => void handleAddModel()}
-                          className="chatpp-btn-primary inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 text-xs font-medium disabled:opacity-40"
+                          className="chatone-btn-primary inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-3 text-xs font-medium disabled:opacity-40"
                         >
                           <Plus className="h-3.5 w-3.5" />
                           添加模型
@@ -811,7 +811,7 @@ export function SettingsView() {
 
         {tab === 'search' && (
           <div className="h-full overflow-y-auto p-4 @lg:p-6">
-            <div className="chatpp-card mx-auto max-w-2xl rounded-2xl p-4 @lg:p-6">
+            <div className="chatone-card mx-auto max-w-2xl rounded-2xl p-4 @lg:p-6">
               <h2 className="text-sm font-semibold">联网搜索引擎配置</h2>
               <p className="mt-1 text-xs text-zinc-500">
                 在对话中开启联网检索时，使用以下搜索引擎获取实时网页摘要与正文引用。
@@ -931,7 +931,7 @@ export function SettingsView() {
         {tab === 'general' && (
           <div className="h-full overflow-y-auto p-4 @lg:p-6">
             <div className="mx-auto max-w-2xl space-y-5">
-              <section className="chatpp-card rounded-2xl p-4 @lg:p-6">
+              <section className="chatone-card rounded-2xl p-4 @lg:p-6">
                 <h2 className="text-sm font-semibold">外观与交互偏好</h2>
                 <div className="mt-4 space-y-4 text-xs">
                   <div className="grid grid-cols-1 gap-4 @sm:grid-cols-2">
@@ -1041,7 +1041,7 @@ export function SettingsView() {
               </section>
 
               {platformInfo && (
-                <div className="chatpp-card rounded-xl px-4 py-3 text-xs text-[var(--text-muted)]">
+                <div className="chatone-card rounded-xl px-4 py-3 text-xs text-[var(--text-muted)]">
                   运行环境：{platformInfo.platform} ({platformInfo.arch}) · Electron/App v
                   {platformInfo.version}
                 </div>
@@ -1059,7 +1059,7 @@ export function SettingsView() {
                 </div>
               )}
 
-              <label className="chatpp-card flex cursor-pointer items-center gap-2 rounded-xl px-4 py-3 text-xs font-medium">
+              <label className="chatone-card flex cursor-pointer items-center gap-2 rounded-xl px-4 py-3 text-xs font-medium">
                 <input
                   type="checkbox"
                   checked={includeSecrets}
@@ -1070,7 +1070,7 @@ export function SettingsView() {
               </label>
 
               {/* Local ZIP Backup */}
-              <section className="chatpp-card rounded-2xl p-5">
+              <section className="chatone-card rounded-2xl p-5">
                 <h2 className="text-sm font-semibold">本地 ZIP 全量备份与恢复</h2>
                 <p className="mt-1 text-xs text-zinc-500">
                   将设置、服务商、预设、对话记录、知识库与 MCP 配置打包为 ZIP 归档。
@@ -1080,7 +1080,7 @@ export function SettingsView() {
                     type="button"
                     disabled={backupBusy}
                     onClick={() => void handleExportZip()}
-                    className="chatpp-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
+                    className="chatone-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
                   >
                     <HardDriveDownload className="h-3.5 w-3.5" />
                     导出 ZIP 备份
@@ -1098,7 +1098,7 @@ export function SettingsView() {
               </section>
 
               {/* WebDAV / 坚果云 */}
-              <section className="chatpp-card rounded-2xl p-5">
+              <section className="chatone-card rounded-2xl p-5">
                 <div className="flex items-center justify-between">
                   <div>
                     <h2 className="text-sm font-semibold">WebDAV 云同步 (支持坚果云)</h2>
@@ -1179,7 +1179,7 @@ export function SettingsView() {
               </section>
 
               {/* Mobile Pairing JSON */}
-              <section className="chatpp-card rounded-2xl p-5">
+              <section className="chatone-card rounded-2xl p-5">
                 <div className="flex items-center gap-2">
                   <Smartphone className="h-4 w-4 text-teal-600 dark:text-teal-400" />
                   <h2 className="text-sm font-semibold">桌面 / 移动端配对同步 (Mobile Pairing)</h2>
@@ -1193,7 +1193,7 @@ export function SettingsView() {
                     type="button"
                     disabled={backupBusy}
                     onClick={() => void handleImportZip()}
-                    className="chatpp-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
+                    className="chatone-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
                   >
                     <HardDriveUpload className="h-3.5 w-3.5" />
                     导入桌面端配对 JSON / ZIP 备份

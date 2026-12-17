@@ -132,6 +132,6 @@ if (!existsSync(apkSrc)) {
 if (!existsSync(distDir)) {
   mkdirSync(distDir, { recursive: true })
 }
-const apkDest = join(distDir, 'ChatPP-1.0.0.apk')
+const apkDest = join(distDir, 'ChatOne-1.0.0.apk')
 copyFileSync(apkSrc, apkDest)
 console.log(`[4/4] APK ready: ${apkDest}`)

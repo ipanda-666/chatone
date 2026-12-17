@@ -254,7 +254,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       <div
         data-msg-id={message.id}
         className={cn(
-          'chatpp-msg-in group flex flex-col items-end gap-1.5 rounded-2xl transition-shadow',
+          'chatone-msg-in group flex flex-col items-end gap-1.5 rounded-2xl transition-shadow',
           searchMatch === 'active' && 'ring-2 ring-amber-400/90 ring-offset-2 ring-offset-[var(--bg-app)] p-1',
           searchMatch === 'match' && 'ring-1 ring-amber-400/45 p-1'
         )}
@@ -339,14 +339,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   <button
                     type="button"
                     onClick={() => void handleSaveEdit()}
-                    className="chatpp-btn-primary rounded-lg px-3 py-1 text-xs font-medium"
+                    className="chatone-btn-primary rounded-lg px-3 py-1 text-xs font-medium"
                   >
                     保存并重发
                   </button>
                 </div>
               </div>
             ) : (
-              <div className="chatpp-msg-user chatpp-msg-user-default rounded-2xl rounded-tr-sm px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words">
+              <div className="chatone-msg-user chatone-msg-user-default rounded-2xl rounded-tr-sm px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words">
                 {message.content}
               </div>
             )}
@@ -452,16 +452,16 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     <div
       data-msg-id={message.id}
       className={cn(
-        'chatpp-msg-in group flex items-start gap-3 rounded-2xl transition-shadow',
+        'chatone-msg-in group flex items-start gap-3 rounded-2xl transition-shadow',
         searchMatch === 'active' && 'ring-2 ring-amber-400/90 ring-offset-2 ring-offset-[var(--bg-app)] p-1.5',
         searchMatch === 'match' && 'ring-1 ring-amber-400/45 p-1.5'
       )}
     >
-      <div className="chatpp-accent-pill mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-xl border">
+      <div className="chatone-accent-pill mt-0.5 flex h-7 w-7 flex-shrink-0 items-center justify-center rounded-xl border">
         <Bot className="h-4 w-4" />
       </div>
 
-      <div className="chatpp-msg-assistant min-w-0 flex-1 space-y-2.5">
+      <div className="chatone-msg-assistant min-w-0 flex-1 space-y-2.5">
         {/* Assistant Header Meta */}
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[var(--text-secondary)]">
           <span className="min-w-0 truncate font-semibold text-[var(--text-primary)]">

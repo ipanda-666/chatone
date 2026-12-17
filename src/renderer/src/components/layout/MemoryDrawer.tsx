@@ -226,7 +226,7 @@ export const MemoryDrawer: React.FC = () => {
           <button
             type="button"
             onClick={openNewForm}
-            className="chatpp-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium"
+            className="chatone-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
             <span>新增共享记忆</span>
@@ -235,7 +235,7 @@ export const MemoryDrawer: React.FC = () => {
             type="button"
             disabled={!activeConv || activeConv.messages.length === 0 || extracting}
             onClick={() => void handleExtract()}
-            className="chatpp-accent-pill inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-medium hover:opacity-90 disabled:opacity-45"
+            className="chatone-accent-pill inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-medium hover:opacity-90 disabled:opacity-45"
             title="调用当前模型自动从当前对话中提取核心结论、偏好与背景"
           >
             {extracting ? (
@@ -248,7 +248,7 @@ export const MemoryDrawer: React.FC = () => {
         </div>
 
         {notice && (
-          <div className="chatpp-accent-pill flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-medium">
+          <div className="chatone-accent-pill flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-medium">
             <Check className="h-3.5 w-3.5 shrink-0" />
             <span>{notice}</span>
           </div>
@@ -315,7 +315,7 @@ export const MemoryDrawer: React.FC = () => {
                 type="button"
                 disabled={!contentDraft.trim()}
                 onClick={() => void handleSaveForm()}
-                className="chatpp-btn-primary rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-40"
+                className="chatone-btn-primary rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-40"
               >
                 保存
               </button>

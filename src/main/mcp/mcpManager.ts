@@ -224,7 +224,7 @@ export class MCPManager {
           })
         }
 
-        client = new Client({ name: 'ChatPP', version: '1.0.0' }, { capabilities: {} })
+        client = new Client({ name: 'ChatOne', version: '1.0.0' }, { capabilities: {} })
 
         transport.onclose = () => {
           if (this.entries.get(config.id)?.transport === transport) {

@@ -1,8 +1,8 @@
 import { contextBridge, ipcRenderer, webUtils } from 'electron'
-import { IPC_CHANNELS, type ChatPPBridge } from '@shared/ipc-contract'
+import { IPC_CHANNELS, type ChatOneBridge } from '@shared/ipc-contract'
 import type { AgentApprovalRequest, ChatStreamEvent, MCPServerStatus } from '@shared/types'
 
-const bridge: ChatPPBridge = {
+const bridge: ChatOneBridge = {
   getBootstrap: () => ipcRenderer.invoke(IPC_CHANNELS.GET_BOOTSTRAP),
   saveSettings: (settings) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_SETTINGS, settings),
   saveProviders: (providers) => ipcRenderer.invoke(IPC_CHANNELS.SAVE_PROVIDERS, providers),
@@ -81,4 +81,4 @@ const bridge: ChatPPBridge = {
   getPlatformInfo: () => ipcRenderer.invoke(IPC_CHANNELS.GET_PLATFORM_INFO)
 }
 
-contextBridge.exposeInMainWorld('chatppBridge', bridge)
+contextBridge.exposeInMainWorld('chatoneBridge', bridge)

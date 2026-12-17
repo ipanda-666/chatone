@@ -4,7 +4,7 @@ import type { RegexRule } from '@shared/types'
 import { applyDisplayRegexRules } from '@/lib/displayPipeline'
 import {
   CARD_OUTPUT_SYSTEM_HINT,
-  CHATPP_STYLE_CONTRACT_PROMPT,
+  CHATONE_STYLE_CONTRACT_PROMPT,
   STARTER_REGEX_CARDS
 } from '@/lib/beautifyPacks'
 import { cn, uid } from '@/lib/utils'
@@ -304,7 +304,7 @@ interface CustomCssEditorProps {
 const CSS_SNIPPETS: Array<{ label: string; css: string }> = [
   {
     label: '毛玻璃气泡与柔光',
-    css: `/* 毛玻璃与柔和圆角示例 */\n.chatpp-composer-dock {\n  backdrop-filter: blur(16px);\n  border-radius: 20px;\n}\n.chatpp-prose {\n  letter-spacing: 0.01em;\n}`
+    css: `/* 毛玻璃与柔和圆角示例 */\n.chatone-composer-dock {\n  backdrop-filter: blur(16px);\n  border-radius: 20px;\n}\n.chatone-prose {\n  letter-spacing: 0.01em;\n}`
   },
   {
     label: '自定义暖色调主题',
@@ -321,12 +321,12 @@ export function CustomCssEditor({
   onChange,
   onBlur,
   title = '自定义 CSS 样式注入',
-  placeholder = '输入任意合法 CSS 规则，实时生效（如覆盖 --accent、调整 .chatpp-prose 字体间距或气泡样式）...'
+  placeholder = '输入任意合法 CSS 规则，实时生效（如覆盖 --accent、调整 .chatone-prose 字体间距或气泡样式）...'
 }: CustomCssEditorProps) {
   const [copiedContract, setCopiedContract] = useState(false)
 
   const handleCopyContract = () => {
-    void navigator.clipboard.writeText(CHATPP_STYLE_CONTRACT_PROMPT)
+    void navigator.clipboard.writeText(CHATONE_STYLE_CONTRACT_PROMPT)
     setCopiedContract(true)
     window.setTimeout(() => setCopiedContract(false), 1800)
   }
@@ -342,7 +342,7 @@ export function CustomCssEditor({
           <button
             type="button"
             onClick={handleCopyContract}
-            title="复制包含 ChatPP 界面元素类名与变量的提示词，可直接发给豆包/网页版 AI 生成精准 CSS"
+            title="复制包含 ChatOne 界面元素类名与变量的提示词，可直接发给豆包/网页版 AI 生成精准 CSS"
             className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-teal-500/50 hover:text-teal-700 dark:hover:text-teal-300 whitespace-nowrap"
           >
             {copiedContract ? (

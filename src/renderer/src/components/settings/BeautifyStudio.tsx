@@ -14,8 +14,8 @@ import {
 } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore'
 import {
-  CHATPP_H5_CARD_CONTRACT,
-  CHATPP_STYLE_CONTRACT_PROMPT,
+  CHATONE_H5_CARD_CONTRACT,
+  CHATONE_STYLE_CONTRACT_PROMPT,
   parseThemePackage,
   serializeThemePackage,
   THEME_PACKS
@@ -168,13 +168,13 @@ export function BeautifyStudio() {
   }
 
   const handleCopyContract = () => {
-    void navigator.clipboard.writeText(CHATPP_STYLE_CONTRACT_PROMPT)
+    void navigator.clipboard.writeText(CHATONE_STYLE_CONTRACT_PROMPT)
     setCopiedContract(true)
     window.setTimeout(() => setCopiedContract(false), 1800)
   }
 
   const handleCopyH5Contract = () => {
-    void navigator.clipboard.writeText(CHATPP_H5_CARD_CONTRACT)
+    void navigator.clipboard.writeText(CHATONE_H5_CARD_CONTRACT)
     setCopiedH5Contract(true)
     window.setTimeout(() => setCopiedH5Contract(false), 1800)
   }
@@ -196,7 +196,7 @@ export function BeautifyStudio() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `chatpp-theme-${activePackId || 'custom'}.chatpp-theme.json`
+    a.download = `chatone-theme-${activePackId || 'custom'}.chatone-theme.json`
     a.click()
     URL.revokeObjectURL(url)
     setThemeNotice('已导出完整皮肤包（含皮肤、壁纸、CSS 与正则卡片）')
@@ -234,7 +234,7 @@ export function BeautifyStudio() {
     <div className="h-full overflow-y-auto p-4 @lg:p-6">
       <div className="mx-auto max-w-3xl space-y-5">
         {/* 1. One-Click Atmosphere Theme Packs */}
-        <section className="chatpp-card rounded-2xl p-4 @lg:p-6 space-y-3.5">
+        <section className="chatone-card rounded-2xl p-4 @lg:p-6 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold">
@@ -283,7 +283,7 @@ export function BeautifyStudio() {
           </div>
 
           {themeNotice && (
-            <div className="chatpp-accent-pill rounded-xl border px-3 py-2 text-xs">
+            <div className="chatone-accent-pill rounded-xl border px-3 py-2 text-xs">
               {themeNotice}
             </div>
           )}
@@ -299,7 +299,7 @@ export function BeautifyStudio() {
                   className={cn(
                     'flex flex-col items-start gap-2 rounded-xl border p-3 text-left transition-all',
                     selected
-                      ? 'chatpp-accent-pill shadow-xs'
+                      ? 'chatone-accent-pill shadow-xs'
                       : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 hover:border-[var(--accent)]/50'
                   )}
                 >
@@ -317,7 +317,7 @@ export function BeautifyStudio() {
                       className={cn(
                         'shrink-0 whitespace-nowrap rounded-full px-2 py-0.5 text-[10px] font-medium',
                         selected
-                          ? 'chatpp-btn-primary'
+                          ? 'chatone-btn-primary'
                           : 'bg-[var(--bg-surface)] text-[var(--text-muted)]'
                       )}
                     >
@@ -337,7 +337,7 @@ export function BeautifyStudio() {
         </section>
 
         {/* 2. Wallpaper & Backdrop */}
-        <section className="chatpp-card rounded-2xl p-4 @lg:p-6 space-y-3.5">
+        <section className="chatone-card rounded-2xl p-4 @lg:p-6 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold">
@@ -419,7 +419,7 @@ export function BeautifyStudio() {
               <button
                 type="button"
                 onClick={() => void updateSettings({ wallpaperUrl: wallpaperDraft.trim() })}
-                className="chatpp-btn-primary whitespace-nowrap rounded-xl px-3.5 text-xs font-medium"
+                className="chatone-btn-primary whitespace-nowrap rounded-xl px-3.5 text-xs font-medium"
               >
                 应用壁纸
               </button>
@@ -507,7 +507,7 @@ export function BeautifyStudio() {
         </section>
 
         {/* 3. AI One-Sentence Beautify Designer */}
-        <section className="chatpp-card rounded-2xl p-4 @lg:p-6 space-y-3.5">
+        <section className="chatone-card rounded-2xl p-4 @lg:p-6 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="flex items-center gap-1.5 text-sm font-semibold">
@@ -515,7 +515,7 @@ export function BeautifyStudio() {
                 <span>AI 一句话设计专属美化</span>
               </h2>
               <p className="mt-0.5 text-xs text-[var(--text-secondary)]">
-                只需描述想要的画面氛围，AI 会按 ChatPP 公开元素规范自动写好 CSS 并实时生效；也可复制元素规范发给任意外部 AI。
+                只需描述想要的画面氛围，AI 会按 ChatOne 公开元素规范自动写好 CSS 并实时生效；也可复制元素规范发给任意外部 AI。
               </p>
             </div>
             <button
@@ -563,7 +563,7 @@ export function BeautifyStudio() {
               type="button"
               disabled={!aiPrompt.trim() || aiBusy}
               onClick={() => void handleAiGenerate()}
-              className="chatpp-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-45"
+              className="chatone-btn-primary inline-flex items-center gap-1.5 whitespace-nowrap rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-45"
             >
               {aiBusy ? (
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
@@ -633,7 +633,7 @@ export function BeautifyStudio() {
         </section>
 
         {/* 4. Inline Sandboxed H5 Card Settings */}
-        <section className="chatpp-card rounded-2xl p-4 @lg:p-6 space-y-4">
+        <section className="chatone-card rounded-2xl p-4 @lg:p-6 space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-sm font-semibold">消息内联 H5 美化卡片与互动沙箱</h2>
@@ -697,7 +697,7 @@ export function BeautifyStudio() {
         </section>
 
         {/* 5. Token-saving Regex Card Pipeline */}
-        <section className="chatpp-card rounded-2xl p-4 @lg:p-6 space-y-3">
+        <section className="chatone-card rounded-2xl p-4 @lg:p-6 space-y-3">
           <div>
             <h2 className="text-sm font-semibold">全局展示层正则美化（省 Token 卡片引擎）</h2>
             <p className="mt-0.5 text-xs text-[var(--text-secondary)]">

@@ -1,5 +1,5 @@
-appId: com.chatpp.desktop
-productName: ChatPP
+appId: com.chatone.desktop
+productName: ChatOne
 directories:
   buildResources: build
   output: dist
@@ -15,7 +15,7 @@ asarUnpack:
   - resources/**
   - node_modules/pdfjs-dist/**
 win:
-  executableName: ChatPP
+  executableName: ChatOne
   signAndEditExecutable: false
   target:
     - target: nsis
@@ -38,7 +38,7 @@ mac:
         - arm64
         - x64
 linux:
-  maintainer: ChatPP <dev@chatpp.local>
+  maintainer: ChatOne <dev@chatone.local>
   target:
     - AppImage
     - deb

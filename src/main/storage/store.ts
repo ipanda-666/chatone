@@ -52,7 +52,7 @@ function mergeSettings(partial?: Partial<AppSettings> | null): AppSettings {
           url: String(src.webdav.url ?? ''),
           username: String(src.webdav.username ?? ''),
           password: String(src.webdav.password ?? ''),
-          remotePath: String(src.webdav.remotePath ?? '/chatpp-backup.zip'),
+          remotePath: String(src.webdav.remotePath ?? '/chatone-backup.zip'),
           ...(typeof src.webdav.lastBackupAt === 'number'
             ? { lastBackupAt: src.webdav.lastBackupAt }
             : {})
@@ -68,7 +68,7 @@ export class LocalStore {
   private unreadableEncryptedKeys = new Map<string, string>()
 
   constructor(customBaseDir?: string) {
-    this.baseDir = customBaseDir ?? join(app.getPath('userData'), 'chatpp-data')
+    this.baseDir = customBaseDir ?? join(app.getPath('userData'), 'chatone-data')
     if (!existsSync(this.baseDir)) {
       mkdirSync(this.baseDir, { recursive: true })
     }
@@ -381,7 +381,7 @@ export class LocalStore {
   async exportZipBuffer(includeSecrets = false): Promise<Buffer> {
     const zip = new JSZip()
     const snapshot = this.getSnapshot(includeSecrets)
-    zip.file('chatpp-backup.json', JSON.stringify(snapshot, null, 2))
+    zip.file('chatone-backup.json', JSON.stringify(snapshot, null, 2))
     return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' })
   }
 
@@ -396,9 +396,9 @@ export class LocalStore {
     let jsonText = ''
     if (looksLikeZip) {
       const zip = await JSZip.loadAsync(buf)
-      const entry = zip.file('chatpp-backup.json')
+      const entry = zip.file('chatone-backup.json') ?? zip.file('chatpp-backup.json')
       if (!entry) {
-        throw new Error('无效的 ChatPP ZIP 备份：未找到 chatpp-backup.json')
+        throw new Error('无效的 ChatOne ZIP 备份：未找到 chatone-backup.json')
       }
       const rawBytes = await entry.async('nodebuffer')
       if (rawBytes.byteLength > MAX_IMPORT_BYTES) {
@@ -426,7 +426,7 @@ export class LocalStore {
       Array.isArray(snap.mcpServers)
 
     if (!hasKnownField) {
-      throw new Error('备份文件不包含任何有效的 ChatPP 数据字段')
+      throw new Error('备份文件不包含任何有效的 ChatOne 数据字段')
     }
 
     // Validate all sections before mutating disk state
@@ -477,7 +477,7 @@ export class LocalStore {
     }
     const rawPath = (config.remotePath || '').trim().replace(/\\/g, '/')
     if (!rawPath || rawPath === '/' || rawPath.endsWith('/')) {
-      throw new Error('WebDAV 远程文件路径无效，请指定具体文件名（如 /chatpp-backup.zip）')
+      throw new Error('WebDAV 远程文件路径无效，请指定具体文件名（如 /chatone-backup.zip）')
     }
     const remotePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
     return { url: parsed.toString(), remotePath }

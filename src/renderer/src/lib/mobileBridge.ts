@@ -1,5 +1,5 @@
 import { Capacitor } from '@capacitor/core'
-import type { ChatPPBridge } from '@shared/ipc-contract'
+import type { ChatOneBridge } from '@shared/ipc-contract'
 import type { ChatStreamEvent, Conversation } from '@shared/types'
 import {
   backupWebDAVMobile,
@@ -39,28 +39,28 @@ function conversationToHtml(conv: Conversation): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(conv.title)}</title></head><body style="max-width:860px;margin:24px auto;padding:0 16px;font-family:system-ui,sans-serif;"><h1>${escapeHtml(conv.title)}</h1>${body}</body></html>`
 }
 
-class MobileBridge implements ChatPPBridge {
+class MobileBridge implements ChatOneBridge {
   private store = new MobileStore()
   private mcpManager = new MobileMCPManager()
   private streamEngine = new MobileStreamEngine()
   private streamListeners = new Set<(ev: ChatStreamEvent) => void>()
 
   getBootstrap = () => this.store.ensureLoaded()
-  saveSettings = (settings: Parameters<ChatPPBridge['saveSettings']>[0]) => this.store.saveSettings(settings)
-  saveProviders = (providers: Parameters<ChatPPBridge['saveProviders']>[0]) => this.store.saveProviders(providers)
-  savePresets = (presets: Parameters<ChatPPBridge['savePresets']>[0]) => this.store.savePresets(presets)
-  saveSnippets = (snippets: Parameters<ChatPPBridge['saveSnippets']>[0]) => this.store.saveSnippets(snippets)
-  saveConversations = (convs: Parameters<ChatPPBridge['saveConversations']>[0]) => this.store.saveConversations(convs)
-  saveMemories = (memories: Parameters<ChatPPBridge['saveMemories']>[0]) => this.store.saveMemories(memories)
-  saveKnowledgeBases = (kbs: Parameters<ChatPPBridge['saveKnowledgeBases']>[0]) => this.store.saveKnowledgeBases(kbs)
-  saveMCPServers = (servers: Parameters<ChatPPBridge['saveMCPServers']>[0]) => this.store.saveMCPServers(servers)
+  saveSettings = (settings: Parameters<ChatOneBridge['saveSettings']>[0]) => this.store.saveSettings(settings)
+  saveProviders = (providers: Parameters<ChatOneBridge['saveProviders']>[0]) => this.store.saveProviders(providers)
+  savePresets = (presets: Parameters<ChatOneBridge['savePresets']>[0]) => this.store.savePresets(presets)
+  saveSnippets = (snippets: Parameters<ChatOneBridge['saveSnippets']>[0]) => this.store.saveSnippets(snippets)
+  saveConversations = (convs: Parameters<ChatOneBridge['saveConversations']>[0]) => this.store.saveConversations(convs)
+  saveMemories = (memories: Parameters<ChatOneBridge['saveMemories']>[0]) => this.store.saveMemories(memories)
+  saveKnowledgeBases = (kbs: Parameters<ChatOneBridge['saveKnowledgeBases']>[0]) => this.store.saveKnowledgeBases(kbs)
+  saveMCPServers = (servers: Parameters<ChatOneBridge['saveMCPServers']>[0]) => this.store.saveMCPServers(servers)
 
-  testProviderConnection = (provider: Parameters<ChatPPBridge['testProviderConnection']>[0]) =>
+  testProviderConnection = (provider: Parameters<ChatOneBridge['testProviderConnection']>[0]) =>
     testProviderConnectionMobile(provider)
-  fetchProviderModels = (provider: Parameters<ChatPPBridge['fetchProviderModels']>[0]) =>
+  fetchProviderModels = (provider: Parameters<ChatOneBridge['fetchProviderModels']>[0]) =>
     fetchProviderModelsMobile(provider)
 
-  async startChatStream(req: Parameters<ChatPPBridge['startChatStream']>[0]) {
+  async startChatStream(req: Parameters<ChatOneBridge['startChatStream']>[0]) {
     const emit = (ev: ChatStreamEvent) => {
       for (const fn of this.streamListeners) fn(ev)
     }
@@ -162,13 +162,13 @@ class MobileBridge implements ChatPPBridge {
 
   searchKB = (kbIds: string[], query: string, topK = 6) => searchKBMobile(this.store, kbIds, query, topK)
 
-  webSearch = (query: string, config: Parameters<ChatPPBridge['webSearch']>[1]) =>
+  webSearch = (query: string, config: Parameters<ChatOneBridge['webSearch']>[1]) =>
     executeWebSearchMobile(query, config)
 
   getMCPStatuses = async () => this.mcpManager.getStatuses()
-  onMCPStatusChange = (listener: Parameters<ChatPPBridge['onMCPStatusChange']>[0]) =>
+  onMCPStatusChange = (listener: Parameters<ChatOneBridge['onMCPStatusChange']>[0]) =>
     this.mcpManager.onStatusChange(listener)
-  connectMCPServer = (server: Parameters<ChatPPBridge['connectMCPServer']>[0]) =>
+  connectMCPServer = (server: Parameters<ChatOneBridge['connectMCPServer']>[0]) =>
     this.mcpManager.connectServer(server)
   disconnectMCPServer = (serverId: string) => this.mcpManager.disconnectServer(serverId)
   callMCPTool = (serverId: string, toolName: string, args: Record<string, unknown>) =>
@@ -178,7 +178,7 @@ class MobileBridge implements ChatPPBridge {
   async resolveAgentApproval() {}
 
   async exportConversation(conversation: Conversation, format: 'markdown' | 'html' | 'json' | 'doc') {
-    const safeTitle = (conversation.title || 'chatpp-export').replace(/[\\/:*?"<>|]/g, '_')
+    const safeTitle = (conversation.title || 'chatone-export').replace(/[\\/:*?"<>|]/g, '_')
     if (format === 'json') {
       return saveOrShareFileMobile(`${safeTitle}.json`, JSON.stringify(conversation, null, 2), 'application/json')
     }
@@ -190,7 +190,7 @@ class MobileBridge implements ChatPPBridge {
 
   async exportFullBackup(includeSecrets: boolean) {
     const zipBytes = await this.store.exportZipBytes(includeSecrets)
-    const name = `chatpp-backup-${new Date().toISOString().slice(0, 10)}.zip`
+    const name = `chatone-backup-${new Date().toISOString().slice(0, 10)}.zip`
     return saveOrShareFileMobile(name, zipBytes, 'application/zip')
   }
 
@@ -202,9 +202,9 @@ class MobileBridge implements ChatPPBridge {
   }
 
   exportMobilePairingJson = (includeSecrets: boolean) => this.store.exportPairingJson(includeSecrets)
-  backupWebDAV = (config: Parameters<ChatPPBridge['backupWebDAV']>[0], includeSecrets = false) =>
+  backupWebDAV = (config: Parameters<ChatOneBridge['backupWebDAV']>[0], includeSecrets = false) =>
     backupWebDAVMobile(this.store, config, includeSecrets)
-  restoreWebDAV = (config: Parameters<ChatPPBridge['restoreWebDAV']>[0]) =>
+  restoreWebDAV = (config: Parameters<ChatOneBridge['restoreWebDAV']>[0]) =>
     restoreWebDAVMobile(this.store, config)
 
   async openExternal(url: string) {
@@ -224,9 +224,9 @@ class MobileBridge implements ChatPPBridge {
   }
 }
 
-let singleton: ChatPPBridge | null = null
+let singleton: ChatOneBridge | null = null
 
-export function getMobileBridge(): ChatPPBridge {
+export function getMobileBridge(): ChatOneBridge {
   const inst = singleton ?? new MobileBridge()
   singleton = inst
   return inst

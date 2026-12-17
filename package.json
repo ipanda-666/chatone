@@ -1,9 +1,9 @@
 {
-  "name": "chatpp",
+  "name": "chatone",
   "version": "1.0.0",
-  "description": "ChatPP - Cross-platform AI Workspace & Multi-Model Client",
+  "description": "ChatOne - Cross-platform AI Workspace & Multi-Model Client",
   "main": "./out/main/index.js",
-  "author": "ChatPP <dev@chatpp.local>",
+  "author": "ChatOne <dev@chatone.local>",
   "license": "MIT",
   "scripts": {
     "dev": "electron-vite dev",

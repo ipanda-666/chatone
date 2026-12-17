@@ -197,7 +197,7 @@ export const WorkPanel: React.FC = () => {
             type="button"
             disabled={!activeConv}
             onClick={() => void handlePickDirectory()}
-            className="chatpp-btn-primary flex-1 flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg disabled:opacity-50 px-3 py-1.5 text-xs font-medium"
+            className="chatone-btn-primary flex-1 flex items-center justify-center gap-1.5 whitespace-nowrap rounded-lg disabled:opacity-50 px-3 py-1.5 text-xs font-medium"
           >
             <FolderPlus className="h-3.5 w-3.5" />
             <span>{workDir ? '切换工作目录' : '选择本地目录'}</span>

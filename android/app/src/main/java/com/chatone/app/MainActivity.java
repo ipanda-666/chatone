@@ -1,4 +1,4 @@
-package com.chatpp.app;
+package com.chatone.app;
 
 import android.os.Bundle;
 import androidx.activity.EdgeToEdge;

@@ -259,7 +259,7 @@ function createWindow(): void {
           }
         }
       : {}),
-    title: 'ChatPP',
+    title: 'ChatOne',
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
       sandbox: true,
@@ -323,10 +323,10 @@ function setupTray(): void {
   if (brandIcon.isEmpty()) return
   try {
     tray = new Tray(brandIcon)
-    tray.setToolTip('ChatPP AI Workspace')
+    tray.setToolTip('ChatOne AI Workspace')
     const menu = Menu.buildFromTemplate([
       {
-        label: '显示 ChatPP',
+        label: '显示 ChatOne',
         click: () => showOrCreateMainWindow()
       },
       { type: 'separator' },
@@ -412,7 +412,7 @@ if (!gotSingleInstanceLock) {
   })
 
   app.whenReady().then(() => {
-    electronApp.setAppUserModelId('com.chatpp.desktop')
+    electronApp.setAppUserModelId('com.chatone.desktop')
 
     store = new LocalStore()
     mcpManager = new MCPManager()

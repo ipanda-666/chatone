@@ -45,7 +45,7 @@ export function applyDisplayRegexRules(
   return { output: current, matched }
 }
 
-const CARD_FENCE_LANGS = new Set(['card', 'ui', 'widget', 'html-preview', 'chatpp-card'])
+const CARD_FENCE_LANGS = new Set(['card', 'ui', 'widget', 'html-preview', 'chatone-card', 'chatpp-card'])
 const HTML_FENCE_LANGS = new Set(['html', 'htm', 'xhtml'])
 
 const RAW_BLOCK_TAGS = new Set([
@@ -238,7 +238,7 @@ function splitRawHtmlFromText(
       foundTag === 'svg' ||
       foundTag === 'card' ||
       /<(?:style|script)[\s>]/i.test(htmlBlock) ||
-      /\b(?:style|class|data-chatpp-send|data-chatpp-fill)\s*=/i.test(htmlBlock) ||
+      /\b(?:style|class|data-chatone-send|data-chatone-fill|data-chatpp-send|data-chatpp-fill)\s*=/i.test(htmlBlock) ||
       htmlBlock.includes('\n')
 
     if (!looksStyled) {

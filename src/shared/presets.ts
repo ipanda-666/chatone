@@ -306,7 +306,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   theme: 'system',
   language: 'zh-CN',
   globalSystemPrompt:
-    '你是运行在 ChatPP 桌面客户端中的智能助手。请尽量准确、有条理地回答问题，使用清晰的 Markdown 排版。当前日期：{{date}}。',
+    '你是运行在 ChatOne 桌面客户端中的智能助手。请尽量准确、有条理地回答问题，使用清晰的 Markdown 排版。当前日期：{{date}}。',
   useGlobalSystemPrompt: true,
   globalShortcut: 'Alt+Space',
   minimizeToTray: false,

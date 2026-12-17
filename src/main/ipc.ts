@@ -376,7 +376,7 @@ export function registerIpcHandlers(deps: {
         throw new Error(`不支持的导出格式: ${String(format)}`)
       }
       const ext = extMap[format]
-      const safeTitle = (conversation.title || 'chatpp-export').replace(/[\\/:*?"<>|]/g, '_')
+      const safeTitle = (conversation.title || 'chatone-export').replace(/[\\/:*?"<>|]/g, '_')
       const res = await saveDialog({
         defaultPath: `${safeTitle}.${ext}`,
         filters: [{ name: ext.toUpperCase(), extensions: [ext] }]
@@ -395,7 +395,7 @@ export function registerIpcHandlers(deps: {
 
   ipcMain.handle(IPC_CHANNELS.EXPORT_BACKUP, async (_, includeSecrets: boolean) => {
     const res = await saveDialog({
-      defaultPath: `chatpp-backup-${new Date().toISOString().slice(0, 10)}.zip`,
+      defaultPath: `chatone-backup-${new Date().toISOString().slice(0, 10)}.zip`,
       filters: [{ name: 'ZIP 备份包', extensions: ['zip'] }]
     })
     if (res.canceled || !res.filePath) return { saved: false }
@@ -407,7 +407,7 @@ export function registerIpcHandlers(deps: {
   ipcMain.handle(IPC_CHANNELS.IMPORT_BACKUP, async () => {
     const res = await openDialog({
       properties: ['openFile'],
-      filters: [{ name: 'ChatPP 备份文件', extensions: ['zip', 'json'] }]
+      filters: [{ name: 'ChatOne 备份文件', extensions: ['zip', 'json'] }]
     })
     if (res.canceled || res.filePaths.length === 0) return null
     const buf = await readFile(res.filePaths[0])
@@ -422,7 +422,7 @@ export function registerIpcHandlers(deps: {
     return JSON.stringify(
       {
         schemaVersion: 1,
-        type: 'chatpp-mobile-pairing',
+        type: 'chatone-mobile-pairing',
         exportedAt: Date.now(),
         providers: snap.providers,
         presets: snap.presets,

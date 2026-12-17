@@ -281,7 +281,7 @@ export const PresetDrawer: React.FC = () => {
                       setSaveName(activePreset ? `${activePreset.name} 改` : '')
                       setSaveFormOpen((v) => !v)
                     }}
-                    className="chatpp-btn-primary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium"
+                    className="chatone-btn-primary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium"
                     title="把当前提示词、条目与参数存为新预设"
                   >
                     <BookmarkPlus className="h-3 w-3" />
@@ -310,7 +310,7 @@ export const PresetDrawer: React.FC = () => {
                     type="button"
                     disabled={!saveName.trim()}
                     onClick={() => void handleSaveAsPreset()}
-                    className="chatpp-btn-primary h-7 rounded-md px-2.5 text-[11px] font-medium disabled:opacity-40"
+                    className="chatone-btn-primary h-7 rounded-md px-2.5 text-[11px] font-medium disabled:opacity-40"
                   >
                     保存
                   </button>
@@ -407,7 +407,7 @@ export const PresetDrawer: React.FC = () => {
                   setSettingsTab('beautify')
                   setActiveTab('settings')
                 }}
-                className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
+                className="chatone-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1.5 text-[11px] font-medium"
               >
                 <Palette className="h-3.5 w-3.5" />
                 去美化工坊
@@ -540,7 +540,7 @@ export const PresetDrawer: React.FC = () => {
                     type="button"
                     disabled={!pasteJson.trim()}
                     onClick={() => void importJsonString(pasteJson)}
-                    className="chatpp-btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium disabled:opacity-40"
+                    className="chatone-btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium disabled:opacity-40"
                   >
                     导入预设
                   </button>
@@ -619,7 +619,7 @@ export const PresetDrawer: React.FC = () => {
                           showNotice(`已切换至：${preset.name}`)
                           setDrawerTab('current')
                         }}
-                        className="chatpp-btn-primary whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium"
+                        className="chatone-btn-primary whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium"
                       >
                         套用到当前
                       </button>

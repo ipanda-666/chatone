@@ -229,7 +229,7 @@ export const Sidebar: React.FC = () => {
             'group relative flex items-center gap-2 rounded-xl px-2.5 py-2 text-sm transition-all cursor-pointer select-none',
             isNestedChild && 'py-1.5',
             isActive
-              ? 'chatpp-sidebar-active'
+              ? 'chatone-sidebar-active'
               : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.04] hover:text-[var(--text-primary)] dark:hover:bg-white/[0.05]'
           )}
         >
@@ -383,13 +383,13 @@ export const Sidebar: React.FC = () => {
   return (
     <aside className="relative flex h-full flex-shrink-0 select-none">
       {/* Left Icon Rail (desktop/tablet >=768px; mobile uses bottom nav bar) */}
-      <nav className="chatpp-rail max-md:hidden flex w-[64px] shrink-0 flex-col items-center justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
+      <nav className="chatone-rail max-md:hidden flex w-[64px] shrink-0 flex-col items-center justify-between overflow-y-auto border-r border-[var(--border-subtle)] bg-[var(--bg-rail)] py-3.5">
         <div className="flex flex-col items-center gap-1.5 w-full px-1.5">
           <div
-            className="chatpp-brand-badge relative mb-2 flex h-10 w-10 items-center justify-center rounded-2xl font-bold text-sm"
-            title="ChatPP Studio"
+            className="chatone-brand-badge relative mb-2 flex h-10 w-10 items-center justify-center rounded-2xl font-bold text-sm"
+            title="ChatOne Studio"
           >
-            C+
+            C1
             <span className="absolute -right-0.5 -top-0.5 h-2.5 w-2.5 rounded-full bg-amber-400 ring-2 ring-[var(--bg-rail)]" />
           </div>
 
@@ -406,7 +406,7 @@ export const Sidebar: React.FC = () => {
                 className={cn(
                   'relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition-all',
                   active
-                    ? 'chatpp-nav-active'
+                    ? 'chatone-nav-active'
                     : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
                 )}
               >
@@ -431,7 +431,7 @@ export const Sidebar: React.FC = () => {
             className={cn(
               'flex h-9 w-full items-center justify-center rounded-xl transition-colors',
               activeTab === 'settings' && settingsTab === 'beautify'
-                ? 'chatpp-nav-active'
+                ? 'chatone-nav-active'
                 : 'text-[var(--text-muted)] hover:text-[var(--text-primary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
@@ -474,14 +474,14 @@ export const Sidebar: React.FC = () => {
 
       {/* Collapsible Conversation Sidebar */}
       {!sidebarCollapsed && (
-        <div className="chatpp-sidebar max-lg:absolute max-lg:left-[64px] max-md:left-0 max-md:w-[min(18rem,84vw)] max-lg:top-0 max-lg:bottom-0 max-lg:z-[45] max-lg:shadow-2xl flex h-full w-60 xl:w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
+        <div className="chatone-sidebar max-lg:absolute max-lg:left-[64px] max-md:left-0 max-md:w-[min(18rem,84vw)] max-lg:top-0 max-lg:bottom-0 max-lg:z-[45] max-lg:shadow-2xl flex h-full w-60 xl:w-64 shrink-0 flex-col border-r border-[var(--border-subtle)] bg-[var(--bg-sidebar)]">
           {/* Top Action Bar */}
           <div className="p-3 space-y-2.5 border-b border-[var(--border-subtle)]">
             <div className="flex items-center gap-1.5">
               <button
                 type="button"
                 onClick={() => void createConversation()}
-                className="chatpp-btn-primary flex-1 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium whitespace-nowrap"
+                className="chatone-btn-primary flex-1 flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-xs font-medium whitespace-nowrap"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span>新建对话</span>

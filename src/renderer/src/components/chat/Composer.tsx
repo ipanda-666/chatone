@@ -447,7 +447,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
   return (
     <div
-      className="chatpp-composer relative z-10 mx-auto w-full max-w-4xl px-4 pb-4 pt-2"
+      className="chatone-composer relative z-10 mx-auto w-full max-w-4xl px-4 pb-4 pt-2"
       onDragOver={(e) => {
         e.preventDefault()
         setIsDragging(true)
@@ -504,7 +504,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 className={cn(
                   'flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
                   idx === activeMenuIndex
-                    ? 'chatpp-accent-pill border'
+                    ? 'chatone-accent-pill border'
                     : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
                 )}
               >
@@ -526,7 +526,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 className={cn(
                   'flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2 text-left text-xs transition-colors',
                   idx === activeMenuIndex
-                    ? 'chatpp-accent-pill border'
+                    ? 'chatone-accent-pill border'
                     : 'text-[var(--text-primary)] hover:bg-[var(--bg-muted)]'
                 )}
               >
@@ -589,7 +589,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
       <div
         className={cn(
-          'chatpp-composer-dock relative rounded-2xl transition-all',
+          'chatone-composer-dock relative rounded-2xl transition-all',
           isDragging
             ? 'border-teal-600 ring-2 ring-teal-500/25'
             : 'focus-within:border-teal-600/60 dark:focus-within:border-teal-400/50 focus-within:ring-2 focus-within:ring-teal-500/10'
@@ -697,7 +697,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               className={cn(
                 'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-full px-2 @sm:px-2.5 py-1 text-xs font-medium transition-colors',
                 convSettings.enableThinking
-                  ? 'chatpp-accent-pill border'
+                  ? 'chatone-accent-pill border'
                   : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
               )}
             >
@@ -902,7 +902,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 className={cn(
                   'flex h-8 w-8 items-center justify-center rounded-xl transition-all',
                   canSend
-                    ? 'chatpp-btn-primary'
+                    ? 'chatone-btn-primary'
                     : 'bg-[var(--bg-muted)] text-stone-400 dark:text-zinc-600 cursor-not-allowed'
                 )}
               >

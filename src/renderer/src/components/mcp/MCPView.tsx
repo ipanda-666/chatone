@@ -319,7 +319,7 @@ export function MCPView() {
       {/* Header */}
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 px-4 py-3 backdrop-blur-md @lg:px-6 @lg:py-4">
         <div className="flex min-w-0 items-center gap-2.5">
-          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl chatpp-accent-pill border">
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl chatone-accent-pill border">
             <Wrench className="h-4.5 w-4.5" />
           </div>
           <div className="min-w-0">
@@ -342,7 +342,7 @@ export function MCPView() {
           <button
             type="button"
             onClick={() => openNewFromTemplate()}
-            className="chatpp-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
+            className="chatone-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
             添加 MCP 服务器
@@ -360,7 +360,7 @@ export function MCPView() {
           )}
 
           {/* Quick Templates */}
-          <section className="chatpp-card rounded-2xl p-4">
+          <section className="chatone-card rounded-2xl p-4">
             <div className="mb-2.5 text-xs font-semibold text-[var(--text-secondary)]">
               快速添加常用模板
             </div>
@@ -381,7 +381,7 @@ export function MCPView() {
 
           {/* Server List */}
           {mcpServers.length === 0 ? (
-            <div className="chatpp-card rounded-2xl border-dashed py-14 text-center">
+            <div className="chatone-card rounded-2xl border-dashed py-14 text-center">
               <Server className="mx-auto mb-2 h-8 w-8 text-[var(--text-muted)]" />
               <p className="text-sm font-medium">尚未配置 MCP 服务器</p>
               <p className="mt-1 text-xs text-[var(--text-muted)]">
@@ -400,7 +400,7 @@ export function MCPView() {
                 return (
                   <div
                     key={server.id}
-                    className="chatpp-card overflow-hidden rounded-2xl"
+                    className="chatone-card overflow-hidden rounded-2xl"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-3 p-4">
                       <div className="min-w-0 flex-1">
@@ -458,7 +458,7 @@ export function MCPView() {
                             type="button"
                             disabled={loading}
                             onClick={() => void handleConnect(server)}
-                            className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
+                            className="chatone-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium disabled:opacity-50"
                           >
                             {loading ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" />

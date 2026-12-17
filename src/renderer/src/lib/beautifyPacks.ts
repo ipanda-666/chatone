@@ -27,7 +27,7 @@ export const THEME_PACKS: ThemePack[] = [
     badge: '古风',
     colorScheme: 'light',
     swatches: ['#f5efe2', '#8c2d19', '#3d5a45'],
-    css: `/* ChatPP 内置主题：水墨古风 */
+    css: `/* ChatOne 内置主题：水墨古风 */
 html, html.dark {
   --bg-app: #f4ede0;
   --bg-rail: #e7decb;
@@ -44,12 +44,12 @@ html, html.dark {
   --accent-hover: #732211;
   --accent-soft: rgba(140, 45, 25, 0.12);
 }
-.chatpp-chat-view {
+.chatone-chat-view {
   background-image:
     radial-gradient(circle at 12% 16%, rgba(140, 45, 25, 0.05), transparent 42%),
     radial-gradient(circle at 86% 82%, rgba(61, 90, 69, 0.06), transparent 45%);
 }
-.chatpp-msg-assistant {
+.chatone-msg-assistant {
   background: rgba(251, 247, 238, 0.88);
   border: 1px solid rgba(120, 92, 60, 0.22);
   border-left: 3px solid #8c2d19;
@@ -57,13 +57,13 @@ html, html.dark {
   padding: 14px 16px;
   box-shadow: 0 3px 14px rgba(72, 52, 32, 0.06);
 }
-.chatpp-msg-user {
+.chatone-msg-user {
   background: linear-gradient(135deg, #7c2d12, #991b1b) !important;
   color: #fdf8ef !important;
   border: 1px solid rgba(251, 191, 36, 0.28) !important;
   box-shadow: 0 4px 14px rgba(124, 45, 18, 0.18);
 }
-.chatpp-composer-dock {
+.chatone-composer-dock {
   background: rgba(252, 249, 242, 0.94);
   border: 1px solid rgba(120, 92, 60, 0.28);
   box-shadow: 0 10px 28px -10px rgba(72, 52, 32, 0.16);
@@ -76,7 +76,7 @@ html, html.dark {
     badge: '科幻',
     colorScheme: 'dark',
     swatches: ['#070b14', '#06b6d4', '#ec4899'],
-    css: `/* ChatPP 内置主题：赛博霓虹 */
+    css: `/* ChatOne 内置主题：赛博霓虹 */
 html, html.dark {
   color-scheme: dark;
   --bg-app: #070b14;
@@ -94,25 +94,25 @@ html, html.dark {
   --accent-hover: #22d3ee;
   --accent-soft: rgba(6, 182, 212, 0.16);
 }
-.chatpp-chat-view {
+.chatone-chat-view {
   background-image:
     radial-gradient(600px 260px at 20% 10%, rgba(6, 182, 212, 0.12), transparent 70%),
     radial-gradient(500px 260px at 85% 85%, rgba(236, 72, 153, 0.1), transparent 70%);
 }
-.chatpp-msg-assistant {
+.chatone-msg-assistant {
   background: rgba(15, 23, 42, 0.82);
   border: 1px solid rgba(34, 211, 238, 0.24);
   border-radius: 14px;
   padding: 14px 16px;
   box-shadow: 0 0 18px rgba(6, 182, 212, 0.08);
 }
-.chatpp-msg-user {
+.chatone-msg-user {
   background: linear-gradient(135deg, rgba(6, 182, 212, 0.24), rgba(236, 72, 153, 0.22)) !important;
   color: #ecfeff !important;
   border: 1px solid rgba(34, 211, 238, 0.48) !important;
   box-shadow: 0 0 16px rgba(6, 182, 212, 0.18);
 }
-.chatpp-composer-dock {
+.chatone-composer-dock {
   background: rgba(15, 23, 42, 0.88);
   border: 1px solid rgba(34, 211, 238, 0.32);
   box-shadow: 0 0 28px -8px rgba(6, 182, 212, 0.28);
@@ -126,7 +126,7 @@ html, html.dark {
     badge: '西幻',
     colorScheme: 'dark',
     swatches: ['#1d1814', '#d4a048', '#2d6a4f'],
-    css: `/* ChatPP 内置主题：西幻羊皮卷 */
+    css: `/* ChatOne 内置主题：西幻羊皮卷 */
 html, html.dark {
   color-scheme: dark;
   --bg-app: #191410;
@@ -144,24 +144,24 @@ html, html.dark {
   --accent-hover: #e5b864;
   --accent-soft: rgba(212, 160, 72, 0.16);
 }
-.chatpp-chat-view {
+.chatone-chat-view {
   background-image:
     radial-gradient(520px 260px at 50% 8%, rgba(212, 160, 72, 0.1), transparent 72%),
     radial-gradient(400px 260px at 80% 90%, rgba(45, 106, 79, 0.1), transparent 70%);
 }
-.chatpp-msg-assistant {
+.chatone-msg-assistant {
   background: rgba(39, 32, 25, 0.9);
   border: 1px solid rgba(212, 160, 72, 0.3);
   border-radius: 14px;
   padding: 14px 16px;
   box-shadow: inset 0 0 0 1px rgba(212, 160, 72, 0.08), 0 6px 20px rgba(0, 0, 0, 0.28);
 }
-.chatpp-msg-user {
+.chatone-msg-user {
   background: linear-gradient(135deg, #2d5a43, #1f4534) !important;
   color: #f8f1e0 !important;
   border: 1px solid rgba(212, 160, 72, 0.45) !important;
 }
-.chatpp-composer-dock {
+.chatone-composer-dock {
   background: rgba(39, 32, 25, 0.94);
   border: 1px solid rgba(212, 160, 72, 0.36);
   box-shadow: 0 12px 30px -10px rgba(0, 0, 0, 0.55);
@@ -174,13 +174,13 @@ html, html.dark {
     badge: '通透',
     colorScheme: 'auto',
     swatches: ['#e8f0f2', '#0d9488', '#6366f1'],
-    css: `/* ChatPP 内置主题：现代毛玻璃（搭配自定义壁纸效果尤佳） */
-.chatpp-chat-header,
-.chatpp-composer-dock {
+    css: `/* ChatOne 内置主题：现代毛玻璃（搭配自定义壁纸效果尤佳） */
+.chatone-chat-header,
+.chatone-composer-dock {
   backdrop-filter: blur(18px) saturate(140%);
   -webkit-backdrop-filter: blur(18px) saturate(140%);
 }
-.chatpp-msg-assistant {
+.chatone-msg-assistant {
   background: rgba(255, 255, 255, 0.72);
   backdrop-filter: blur(14px);
   border: 1px solid rgba(255, 255, 255, 0.55);
@@ -188,20 +188,20 @@ html, html.dark {
   padding: 14px 16px;
   box-shadow: 0 6px 24px -8px rgba(15, 23, 42, 0.1);
 }
-.dark .chatpp-msg-assistant {
+.dark .chatone-msg-assistant {
   background: rgba(23, 27, 36, 0.72);
   border: 1px solid rgba(255, 255, 255, 0.1);
   box-shadow: 0 8px 28px -8px rgba(0, 0, 0, 0.45);
 }
-.chatpp-msg-user {
+.chatone-msg-user {
   border-radius: 18px 4px 18px 18px !important;
   backdrop-filter: blur(12px);
 }
-.chatpp-composer-dock {
+.chatone-composer-dock {
   background: rgba(255, 255, 255, 0.78) !important;
   border-radius: 22px !important;
 }
-.dark .chatpp-composer-dock {
+.dark .chatone-composer-dock {
   background: rgba(23, 27, 36, 0.78) !important;
 }`
   },
@@ -212,7 +212,7 @@ html, html.dark {
     badge: '沉浸',
     colorScheme: 'dark',
     swatches: ['#09090b', '#f59e0b', '#27272a'],
-    css: `/* ChatPP 内置主题：深夜剧场 */
+    css: `/* ChatOne 内置主题：深夜剧场 */
 html, html.dark {
   color-scheme: dark;
   --bg-app: #09090b;
@@ -230,16 +230,16 @@ html, html.dark {
   --accent-hover: #fbbf24;
   --accent-soft: rgba(245, 158, 11, 0.14);
 }
-.chatpp-chat-view {
+.chatone-chat-view {
   background-image: radial-gradient(560px 260px at 50% 0%, rgba(245, 158, 11, 0.08), transparent 72%);
 }
-.chatpp-msg-assistant {
+.chatone-msg-assistant {
   background: rgba(20, 20, 25, 0.85);
   border: 1px solid rgba(255, 255, 255, 0.07);
   border-radius: 14px;
   padding: 14px 16px;
 }
-.chatpp-msg-user {
+.chatone-msg-user {
   background: rgba(245, 158, 11, 0.16) !important;
   color: #fef3c7 !important;
   border: 1px solid rgba(245, 158, 11, 0.34) !important;
@@ -257,7 +257,7 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
       flags: 'gs',
       enabled: true,
       replacement:
-        '<style>.st-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;background:linear-gradient(135deg,rgba(15,118,110,0.12),rgba(217,119,6,0.1));border:1px solid rgba(15,118,110,0.28);font-size:13px;}.st-tag{font-weight:700;color:var(--chatpp-accent);}</style><div class="st-card"><span class="st-tag">$1</span><span>$2</span></div>'
+        '<style>.st-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 14px;border-radius:12px;background:linear-gradient(135deg,rgba(15,118,110,0.12),rgba(217,119,6,0.1));border:1px solid rgba(15,118,110,0.28);font-size:13px;}.st-tag{font-weight:700;color:var(--chatone-accent);}</style><div class="st-card"><span class="st-tag">$1</span><span>$2</span></div>'
     }
   },
   {
@@ -269,7 +269,7 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
       flags: 'gs',
       enabled: true,
       replacement:
-        '<style>.tb-wrap{border-radius:12px;border:1px dashed var(--chatpp-border);background:var(--chatpp-muted);padding:10px 14px;font-size:13px;}.tb-sum{cursor:pointer;font-weight:600;color:var(--chatpp-accent);user-select:none;}.tb-body{margin-top:8px;line-height:1.65;white-space:pre-wrap;opacity:0.92;}</style><details class="tb-wrap"><summary class="tb-sum">💭 点击展开内心独白 / 隐藏线索</summary><div class="tb-body">$1</div></details>'
+        '<style>.tb-wrap{border-radius:12px;border:1px dashed var(--chatone-border);background:var(--chatone-muted);padding:10px 14px;font-size:13px;}.tb-sum{cursor:pointer;font-weight:600;color:var(--chatone-accent);user-select:none;}.tb-body{margin-top:8px;line-height:1.65;white-space:pre-wrap;opacity:0.92;}</style><details class="tb-wrap"><summary class="tb-sum">💭 点击展开内心独白 / 隐藏线索</summary><div class="tb-body">$1</div></details>'
     }
   },
   {
@@ -281,7 +281,7 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
       flags: 'gs',
       enabled: true,
       replacement:
-        '<style>.sms-box{border-radius:14px;border:1px solid var(--chatpp-border);background:var(--chatpp-surface);padding:10px 14px;box-shadow:0 4px 12px rgba(0,0,0,0.06);}.sms-hdr{font-size:11px;font-weight:700;color:var(--chatpp-accent);margin-bottom:4px;}.sms-msg{font-size:13px;line-height:1.55;}</style><div class="sms-box"><div class="sms-hdr">📱 $1 发来消息</div><div class="sms-msg">$2</div></div>'
+        '<style>.sms-box{border-radius:14px;border:1px solid var(--chatone-border);background:var(--chatone-surface);padding:10px 14px;box-shadow:0 4px 12px rgba(0,0,0,0.06);}.sms-hdr{font-size:11px;font-weight:700;color:var(--chatone-accent);margin-bottom:4px;}.sms-msg{font-size:13px;line-height:1.55;}</style><div class="sms-box"><div class="sms-hdr">📱 $1 发来消息</div><div class="sms-msg">$2</div></div>'
     }
   },
   {
@@ -305,7 +305,7 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
       flags: 'gs',
       enabled: true,
       replacement:
-        '<style>.sp-box{padding:12px 14px;border-radius:12px;border:1px solid var(--chatpp-border);background:var(--chatpp-surface);box-shadow:0 4px 14px rgba(0,0,0,0.06);font-size:13px;white-space:pre-wrap;}</style><div class="sp-box">$1</div>'
+        '<style>.sp-box{padding:12px 14px;border-radius:12px;border:1px solid var(--chatone-border);background:var(--chatone-surface);box-shadow:0 4px 14px rgba(0,0,0,0.06);font-size:13px;white-space:pre-wrap;}</style><div class="sp-box">$1</div>'
     }
   },
   {
@@ -317,27 +317,27 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
       flags: 'gs',
       enabled: true,
       replacement:
-        '<style>.ch-bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px;border-radius:12px;border:1px solid var(--chatpp-border);background:var(--chatpp-surface);}.ch-btn{cursor:pointer;border:1px solid var(--chatpp-accent);background:var(--chatpp-accent-soft);color:var(--chatpp-accent);border-radius:999px;padding:6px 14px;font-size:12px;font-weight:600;transition:all .15s;}.ch-btn:hover{background:var(--chatpp-accent);color:#fff;}</style><div class="ch-bar"><button class="ch-btn" data-chatpp-send="$1">▸ $1</button><button class="ch-btn" data-chatpp-send="$2">▸ $2</button></div>'
+        '<style>.ch-bar{display:flex;flex-wrap:wrap;gap:8px;padding:10px 12px;border-radius:12px;border:1px solid var(--chatone-border);background:var(--chatone-surface);}.ch-btn{cursor:pointer;border:1px solid var(--chatone-accent);background:var(--chatone-accent-soft);color:var(--chatone-accent);border-radius:999px;padding:6px 14px;font-size:12px;font-weight:600;transition:all .15s;}.ch-btn:hover{background:var(--chatone-accent);color:#fff;}</style><div class="ch-bar"><button class="ch-btn" data-chatone-send="$1">▸ $1</button><button class="ch-btn" data-chatone-send="$2">▸ $2</button></div>'
     }
   }
 ]
 
-export const CHATPP_H5_CARD_CONTRACT = `【ChatPP 内联 H5 互动卡片开发规范】
-当你的角色卡或助手预设需要输出 H5 状态栏、背包面板、折叠书信或可交互选择卡时，ChatPP 支持直接渲染以下格式（也可通过 \`\`\`card / \`\`\`html 或裸 HTML 块输出）：
+export const CHATONE_H5_CARD_CONTRACT = `【ChatOne 内联 H5 互动卡片开发规范】
+当你的角色卡或助手预设需要输出 H5 状态栏、背包面板、折叠书信或可交互选择卡时，ChatOne 支持直接渲染以下格式（也可通过 \`\`\`card / \`\`\`html 或裸 HTML 块输出）：
 1. 自动继承宿主主题 CSS 变量：
-   - \`var(--chatpp-accent)\` / \`var(--chatpp-accent-soft)\`：当前皮肤强调色
-   - \`var(--chatpp-surface)\` / \`var(--chatpp-muted)\`：表面背景与次级底色
-   - \`var(--chatpp-text)\` / \`var(--chatpp-muted-text)\`：主文字与次级文字
-   - \`var(--chatpp-border)\`：细边框颜色
+   - \`var(--chatone-accent)\` / \`var(--chatone-accent-soft)\`：当前皮肤强调色
+   - \`var(--chatone-surface)\` / \`var(--chatone-muted)\`：表面背景与次级底色
+   - \`var(--chatone-text)\` / \`var(--chatone-muted-text)\`：主文字与次级文字
+   - \`var(--chatone-border)\`：细边框颜色
 2. 零 JS 安全点击回传（任何模式下均有效）：
-   - \`<button data-chatpp-send="查看背包">查看背包</button>\`：点击后直接把指令作为用户消息发给 AI 继续剧情
-   - \`<button data-chatpp-fill="我想问关于...">填入草稿</button>\`：点击后把内容填入底部输入框供编辑
+   - \`<button data-chatone-send="查看背包">查看背包</button>\`：点击后直接把指令作为用户消息发给 AI 继续剧情
+   - \`<button data-chatone-fill="我想问关于...">填入草稿</button>\`：点击后把内容填入底部输入框供编辑
 3. JS 沙箱交互 API（开启“允许内联交互脚本”后可用）：
-   - \`window.chatpp.send(text)\` / \`window.chatpp.fill(text)\` / \`window.chatpp.copy(text)\`
+   - \`window.chatone.send(text)\` / \`window.chatone.fill(text)\` / \`window.chatone.copy(text)\`
 4. 排版提示：避免使用 \`height: 100vh\`，卡片容器高度会自动贴合内容自适应。`
 
-export interface ChatPPThemePackage {
-  format: 'chatpp-theme-v1'
+export interface ChatOneThemePackage {
+  format: 'chatone-theme-v1'
   name: string
   themePackId?: string
   wallpaperUrl?: string
@@ -349,15 +349,15 @@ export interface ChatPPThemePackage {
   regexRules?: RegexRule[]
 }
 
-export function serializeThemePackage(input: Omit<ChatPPThemePackage, 'format'>): string {
-  const pkg: ChatPPThemePackage = {
-    format: 'chatpp-theme-v1',
+export function serializeThemePackage(input: Omit<ChatOneThemePackage, 'format'>): string {
+  const pkg: ChatOneThemePackage = {
+    format: 'chatone-theme-v1',
     ...input
   }
   return JSON.stringify(pkg, null, 2)
 }
 
-export function parseThemePackage(raw: string): Partial<ChatPPThemePackage> {
+export function parseThemePackage(raw: string): Partial<ChatOneThemePackage> {
   const parsed = JSON.parse(raw) as Record<string, unknown>
   if (!parsed || typeof parsed !== 'object') {
     throw new Error('主题包 JSON 格式无效')
@@ -388,9 +388,9 @@ export function parseThemePackage(raw: string): Partial<ChatPPThemePackage> {
   }
 }
 
-export const CHATPP_STYLE_CONTRACT_PROMPT = `请帮我为桌面端 AI 客户端「ChatPP」编写一套自定义 CSS 主题美化代码。
+export const CHATONE_STYLE_CONTRACT_PROMPT = `请帮我为桌面端 AI 客户端「ChatOne」编写一套自定义 CSS 主题美化代码。
 
-【ChatPP 公开可美化 CSS 变量】（同时兼容亮色 html 与暗色 html.dark）：
+【ChatOne 公开可美化 CSS 变量】（同时兼容亮色 html 与暗色 html.dark）：
 - --bg-app: 整体页面底色
 - --bg-rail: 最左侧导航窄栏底色
 - --bg-sidebar: 对话列表侧栏底色
@@ -402,24 +402,24 @@ export const CHATPP_STYLE_CONTRACT_PROMPT = `请帮我为桌面端 AI 客户端�
 - --accent: 主题强调色（按钮、高亮边框、图标）
 - --accent-hover: 强调色悬停态
 
-【ChatPP 公开语义化 DOM 类名】：
-- .chatpp-shell: 最外层整窗容器
-- .chatpp-rail: 最左侧导航窄栏
-- .chatpp-sidebar: 左侧对话历史列表面板
-- .chatpp-chat-view: 右侧主对话区容器
-- .chatpp-chat-header: 对话顶部模型栏
-- .chatpp-chat-scroll: 消息滚动区域
-- .chatpp-msg-user: 用户发送的气泡本体
-- .chatpp-msg-assistant: AI 回复的内容卡片容器
-- .chatpp-composer: 底部输入区域外层
-- .chatpp-composer-dock: 底部输入框悬浮卡片本体
-- .chatpp-prose: AI 回复正文排版区
-- .chatpp-btn-primary: 主按钮样式
+【ChatOne 公开语义化 DOM 类名】：
+- .chatone-shell: 最外层整窗容器
+- .chatone-rail: 最左侧导航窄栏
+- .chatone-sidebar: 左侧对话历史列表面板
+- .chatone-chat-view: 右侧主对话区容器
+- .chatone-chat-header: 对话顶部模型栏
+- .chatone-chat-scroll: 消息滚动区域
+- .chatone-msg-user: 用户发送的气泡本体
+- .chatone-msg-assistant: AI 回复的内容卡片容器
+- .chatone-composer: 底部输入区域外层
+- .chatone-composer-dock: 底部输入框悬浮卡片本体
+- .chatone-prose: AI 回复正文排版区
+- .chatone-btn-primary: 主按钮样式
 
 【要求】：
 1. 仅输出可直接粘贴使用的合法 CSS 代码（放在 \`\`\`css 代码块中），不要破坏布局宽高与滚动行为；
 2. 保证文字与背景对比度清晰可读，兼顾呼吸感与圆角阴影；
-3. 如果我开启了自定义壁纸，可适当给 .chatpp-msg-assistant 和 .chatpp-composer-dock 加半透明背景与 backdrop-filter: blur(...) 磨砂效果。`
+3. 如果我开启了自定义壁纸，可适当给 .chatone-msg-assistant 和 .chatone-composer-dock 加半透明背景与 backdrop-filter: blur(...) 磨砂效果。`
 
 export const CARD_OUTPUT_SYSTEM_HINT = `[展示卡片输出规范（省 Token 版）]
 请勿直接输出冗长的 HTML/CSS 代码。需要展示状态、信件、短信、心理活动或互动选项时，请直接使用以下极简短标记（前端会自动渲染为精美可交互 H5 卡片）：

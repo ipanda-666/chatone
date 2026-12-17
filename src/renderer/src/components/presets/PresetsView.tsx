@@ -295,7 +295,7 @@ export function PresetsView() {
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
-    a.download = `chatpp-presets-${new Date().toISOString().slice(0, 10)}.json`
+    a.download = `chatone-presets-${new Date().toISOString().slice(0, 10)}.json`
     document.body.appendChild(a)
     a.click()
     document.body.removeChild(a)
@@ -428,7 +428,7 @@ export function PresetsView() {
           {subTab === 'presets' ? (
             <>
               {/* Global System Prompt Card */}
-              <section className="chatpp-card rounded-2xl p-5">
+              <section className="chatone-card rounded-2xl p-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div>
                     <h2 className="text-sm font-semibold">全局系统提示词 (Global System Prompt)</h2>
@@ -465,7 +465,7 @@ export function PresetsView() {
                   value={globalPromptDraft}
                   onChange={(e) => scheduleGlobalPromptSave(e.target.value)}
                   onBlur={flushGlobalPromptSave}
-                  placeholder="输入全局系统提示词，例如：你是运行在 ChatPP 中的助手，当前日期：{{date}}..."
+                  placeholder="输入全局系统提示词，例如：你是运行在 ChatOne 中的助手，当前日期：{{date}}..."
                   className="mt-3 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3.5 py-2.5 text-sm outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
                 />
 
@@ -507,7 +507,7 @@ export function PresetsView() {
                       className={cn(
                         'shrink-0 whitespace-nowrap rounded-full px-3 py-1 text-xs font-medium transition',
                         selectedCategory === cat
-                          ? 'chatpp-btn-primary'
+                          ? 'chatone-btn-primary'
                           : 'border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
                       )}
                     >
@@ -571,7 +571,7 @@ export function PresetsView() {
                   <button
                     type="button"
                     onClick={openNewPreset}
-                    className="chatpp-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
+                    className="chatone-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" />
                     新建预设
@@ -590,7 +590,7 @@ export function PresetsView() {
               )}
 
               {pasteModalOpen && (
-                <div className="chatpp-card rounded-2xl p-4">
+                <div className="chatone-card rounded-2xl p-4">
                   <div className="mb-2 flex items-center justify-between">
                     <span className="text-xs font-semibold">粘贴预设 JSON 文本</span>
                     <button
@@ -626,7 +626,7 @@ export function PresetsView() {
                           setPasteModalOpen(false)
                         }
                       }}
-                      className="chatpp-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-40"
+                      className="chatone-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-40"
                     >
                       解析并导入
                     </button>
@@ -639,7 +639,7 @@ export function PresetsView() {
                 {filteredPresets.map((preset) => (
                   <div
                     key={preset.id}
-                    className="chatpp-card group flex min-w-0 flex-col justify-between rounded-2xl p-4 transition hover:-translate-y-0.5 hover:border-teal-600/40 hover:shadow-md"
+                    className="chatone-card group flex min-w-0 flex-col justify-between rounded-2xl p-4 transition hover:-translate-y-0.5 hover:border-teal-600/40 hover:shadow-md"
                   >
                     <div>
                       <div className="flex items-start justify-between gap-2">
@@ -736,7 +736,7 @@ export function PresetsView() {
                       <button
                         type="button"
                         onClick={() => void createConversation({ preset })}
-                        className="chatpp-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
+                        className="chatone-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                       >
                         <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
                         立即开启对话
@@ -763,7 +763,7 @@ export function PresetsView() {
                 <button
                   type="button"
                   onClick={openNewSnippet}
-                  className="chatpp-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
+                  className="chatone-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 text-xs font-medium"
                 >
                   <Plus className="h-3.5 w-3.5 shrink-0" />
                   新建斜杠指令
@@ -774,7 +774,7 @@ export function PresetsView() {
                 {filteredSnippets.map((snip) => (
                   <div
                     key={snip.id}
-                    className="chatpp-card flex flex-col justify-between rounded-xl p-4"
+                    className="chatone-card flex flex-col justify-between rounded-xl p-4"
                   >
                     <div>
                       <div className="flex items-center justify-between gap-2">
@@ -1219,7 +1219,7 @@ export function PresetsView() {
                 type="button"
                 disabled={!editingPreset.name.trim()}
                 onClick={() => void handleSavePreset()}
-                className="chatpp-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-40"
+                className="chatone-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-40"
               >
                 保存预设
               </button>
@@ -1300,7 +1300,7 @@ export function PresetsView() {
                 type="button"
                 disabled={!editingSnippet.title.trim()}
                 onClick={() => void handleSaveSnippet()}
-                className="chatpp-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-40"
+                className="chatone-btn-primary rounded-lg px-4 py-1.5 text-xs font-medium disabled:opacity-40"
               >
                 保存
               </button>

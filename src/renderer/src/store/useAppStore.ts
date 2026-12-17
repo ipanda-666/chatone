@@ -21,7 +21,7 @@ import type {
 } from '@shared/types'
 import { applyPromptVariables, DEFAULT_APP_SETTINGS } from '@shared/presets'
 import { getBridge } from '@/lib/bridge'
-import { CHATPP_STYLE_CONTRACT_PROMPT } from '@/lib/beautifyPacks'
+import { CHATONE_STYLE_CONTRACT_PROMPT } from '@/lib/beautifyPacks'
 import { cloneEntries, cloneRegexRules, cloneTriggers } from '@/lib/presetUtils'
 import { uid } from '@/lib/utils'
 
@@ -964,7 +964,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             {
               id: uid(),
               role: 'user',
-              content: `${CHATPP_STYLE_CONTRACT_PROMPT}
+              content: `${CHATONE_STYLE_CONTRACT_PROMPT}
 
 【用户想要的风格描述】：
 ${prompt}

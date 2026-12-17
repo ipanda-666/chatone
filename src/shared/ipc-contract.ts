@@ -21,7 +21,7 @@ import type {
   WebSearchConfig
 } from './types'
 
-export interface ChatPPBridge {
+export interface ChatOneBridge {
   getBootstrap(): Promise<AppStateSnapshot>
   saveSettings(settings: AppSettings): Promise<AppSettings>
   saveProviders(providers: ProviderConfig[]): Promise<ProviderConfig[]>
@@ -85,52 +85,52 @@ export interface ChatPPBridge {
 }
 
 export const IPC_CHANNELS = {
-  GET_BOOTSTRAP: 'chatpp:get-bootstrap',
-  SAVE_SETTINGS: 'chatpp:save-settings',
-  SAVE_PROVIDERS: 'chatpp:save-providers',
-  SAVE_PRESETS: 'chatpp:save-presets',
-  SAVE_SNIPPETS: 'chatpp:save-snippets',
-  SAVE_CONVERSATIONS: 'chatpp:save-conversations',
-  SAVE_MEMORIES: 'chatpp:save-memories',
-  SAVE_KBS: 'chatpp:save-kbs',
-  SAVE_MCP_SERVERS: 'chatpp:save-mcp-servers',
+  GET_BOOTSTRAP: 'chatone:get-bootstrap',
+  SAVE_SETTINGS: 'chatone:save-settings',
+  SAVE_PROVIDERS: 'chatone:save-providers',
+  SAVE_PRESETS: 'chatone:save-presets',
+  SAVE_SNIPPETS: 'chatone:save-snippets',
+  SAVE_CONVERSATIONS: 'chatone:save-conversations',
+  SAVE_MEMORIES: 'chatone:save-memories',
+  SAVE_KBS: 'chatone:save-kbs',
+  SAVE_MCP_SERVERS: 'chatone:save-mcp-servers',
 
-  TEST_PROVIDER: 'chatpp:test-provider',
-  FETCH_MODELS: 'chatpp:fetch-models',
-  START_CHAT_STREAM: 'chatpp:start-chat-stream',
-  ABORT_CHAT_STREAM: 'chatpp:abort-chat-stream',
-  CHAT_STREAM_EVENT: 'chatpp:chat-stream-event',
+  TEST_PROVIDER: 'chatone:test-provider',
+  FETCH_MODELS: 'chatone:fetch-models',
+  START_CHAT_STREAM: 'chatone:start-chat-stream',
+  ABORT_CHAT_STREAM: 'chatone:abort-chat-stream',
+  CHAT_STREAM_EVENT: 'chatone:chat-stream-event',
 
-  PICK_ATTACHMENTS: 'chatpp:pick-attachments',
-  PARSE_DROPPED_FILE: 'chatpp:parse-dropped-file',
-  PARSE_PASTED_FILE: 'chatpp:parse-pasted-file',
-  PICK_DIRECTORY: 'chatpp:pick-directory',
-  LIST_WORKSPACE_TREE: 'chatpp:list-workspace-tree',
-  READ_WORKSPACE_FILE: 'chatpp:read-workspace-file',
+  PICK_ATTACHMENTS: 'chatone:pick-attachments',
+  PARSE_DROPPED_FILE: 'chatone:parse-dropped-file',
+  PARSE_PASTED_FILE: 'chatone:parse-pasted-file',
+  PICK_DIRECTORY: 'chatone:pick-directory',
+  LIST_WORKSPACE_TREE: 'chatone:list-workspace-tree',
+  READ_WORKSPACE_FILE: 'chatone:read-workspace-file',
 
-  KB_ADD_FILE: 'chatpp:kb-add-file',
-  KB_ADD_URL: 'chatpp:kb-add-url',
-  KB_ADD_TEXT: 'chatpp:kb-add-text',
-  KB_REMOVE_DOC: 'chatpp:kb-remove-doc',
-  KB_SEARCH: 'chatpp:kb-search',
+  KB_ADD_FILE: 'chatone:kb-add-file',
+  KB_ADD_URL: 'chatone:kb-add-url',
+  KB_ADD_TEXT: 'chatone:kb-add-text',
+  KB_REMOVE_DOC: 'chatone:kb-remove-doc',
+  KB_SEARCH: 'chatone:kb-search',
 
-  WEB_SEARCH: 'chatpp:web-search',
+  WEB_SEARCH: 'chatone:web-search',
 
-  MCP_STATUSES: 'chatpp:mcp-statuses',
-  MCP_STATUS_EVENT: 'chatpp:mcp-status-event',
-  MCP_CONNECT: 'chatpp:mcp-connect',
-  MCP_DISCONNECT: 'chatpp:mcp-disconnect',
-  MCP_CALL_TOOL: 'chatpp:mcp-call-tool',
+  MCP_STATUSES: 'chatone:mcp-statuses',
+  MCP_STATUS_EVENT: 'chatone:mcp-status-event',
+  MCP_CONNECT: 'chatone:mcp-connect',
+  MCP_DISCONNECT: 'chatone:mcp-disconnect',
+  MCP_CALL_TOOL: 'chatone:mcp-call-tool',
 
-  AGENT_APPROVAL_REQUEST: 'chatpp:agent-approval-request',
-  AGENT_APPROVAL_RESOLVE: 'chatpp:agent-approval-resolve',
+  AGENT_APPROVAL_REQUEST: 'chatone:agent-approval-request',
+  AGENT_APPROVAL_RESOLVE: 'chatone:agent-approval-resolve',
 
-  EXPORT_CONVERSATION: 'chatpp:export-conversation',
-  EXPORT_BACKUP: 'chatpp:export-backup',
-  IMPORT_BACKUP: 'chatpp:import-backup',
-  EXPORT_PAIRING: 'chatpp:export-pairing',
-  WEBDAV_BACKUP: 'chatpp:webdav-backup',
-  WEBDAV_RESTORE: 'chatpp:webdav-restore',
-  OPEN_EXTERNAL: 'chatpp:open-external',
-  GET_PLATFORM_INFO: 'chatpp:get-platform-info'
+  EXPORT_CONVERSATION: 'chatone:export-conversation',
+  EXPORT_BACKUP: 'chatone:export-backup',
+  IMPORT_BACKUP: 'chatone:import-backup',
+  EXPORT_PAIRING: 'chatone:export-pairing',
+  WEBDAV_BACKUP: 'chatone:webdav-backup',
+  WEBDAV_RESTORE: 'chatone:webdav-restore',
+  OPEN_EXTERNAL: 'chatone:open-external',
+  GET_PLATFORM_INFO: 'chatone:get-platform-info'
 } as const

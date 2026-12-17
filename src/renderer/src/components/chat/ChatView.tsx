@@ -364,7 +364,7 @@ export const ChatView: React.FC = () => {
 
   if (!activeConv) {
     return (
-      <div className="chatpp-hero-glow flex h-full flex-1 flex-col items-center justify-center bg-[var(--bg-app)] p-8 text-center">
+      <div className="chatone-hero-glow flex h-full flex-1 flex-col items-center justify-center bg-[var(--bg-app)] p-8 text-center">
         <div className="mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-gradient-to-br from-teal-700 to-emerald-600 text-white shadow-lg shadow-teal-900/15 ring-1 ring-white/20">
           <Bot className="h-7 w-7" />
         </div>
@@ -377,7 +377,7 @@ export const ChatView: React.FC = () => {
         <button
           type="button"
           onClick={() => void createConversation()}
-          className="chatpp-btn-primary mt-5 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium"
+          className="chatone-btn-primary mt-5 inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium"
         >
           <MessageSquarePlus className="h-4 w-4" />
           <span>新建对话</span>
@@ -412,8 +412,8 @@ export const ChatView: React.FC = () => {
   return (
     <div
       className={cn(
-        'chatpp-chat-view relative flex flex-1 flex-col min-w-0 h-full bg-[var(--bg-app)] overflow-hidden',
-        wallpaperUrl && 'chatpp-has-wallpaper'
+        'chatone-chat-view relative flex flex-1 flex-col min-w-0 h-full bg-[var(--bg-app)] overflow-hidden',
+        wallpaperUrl && 'chatone-has-wallpaper'
       )}
     >
       {wallpaperUrl && (
@@ -455,7 +455,7 @@ export const ChatView: React.FC = () => {
       {/* Top Header */}
       <header
         className={cn(
-          'chatpp-chat-header relative flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 @md:px-4 py-2.5 backdrop-blur-md z-10',
+          'chatone-chat-header relative flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 @md:px-4 py-2.5 backdrop-blur-md z-10',
           wallpaperUrl ? 'bg-[var(--bg-app)]/70' : 'bg-[var(--bg-app)]/80'
         )}
       >
@@ -589,7 +589,7 @@ export const ChatView: React.FC = () => {
                 activeConv.settings.systemPrompt ||
                 activeEntryCount > 0 ||
                 activeTriggerCount > 0
-                ? 'chatpp-accent-pill'
+                ? 'chatone-accent-pill'
                 : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-teal-600/30'
             )}
           >
@@ -678,7 +678,7 @@ export const ChatView: React.FC = () => {
                     type="button"
                     disabled={compactBusy || activeConv.messages.length <= 6}
                     onClick={() => void handleCompactHistory()}
-                    className="chatpp-btn-primary flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-medium disabled:opacity-45"
+                    className="chatone-btn-primary flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-[11px] font-medium disabled:opacity-45"
                   >
                     {compactBusy ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -708,7 +708,7 @@ export const ChatView: React.FC = () => {
             className={cn(
               'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 py-1.5 text-xs transition-colors',
               findOpen
-                ? 'chatpp-accent-pill border'
+                ? 'chatone-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
@@ -864,7 +864,7 @@ export const ChatView: React.FC = () => {
               className={cn(
                 'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
                 themeMenuOpen || (settings.themePackId && settings.themePackId !== 'default') || wallpaperUrl
-                  ? 'chatpp-accent-pill border'
+                  ? 'chatone-accent-pill border'
                   : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
               )}
             >
@@ -900,7 +900,7 @@ export const ChatView: React.FC = () => {
                         className={cn(
                           'flex items-center gap-2 rounded-xl border px-2.5 py-2 text-left text-xs transition-all',
                           selected
-                            ? 'chatpp-accent-pill font-semibold'
+                            ? 'chatone-accent-pill font-semibold'
                             : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 hover:border-teal-600/40'
                         )}
                       >
@@ -920,7 +920,7 @@ export const ChatView: React.FC = () => {
                     setSettingsTab('beautify')
                     setActiveTab('settings')
                   }}
-                  className="chatpp-btn-primary mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-medium"
+                  className="chatone-btn-primary mt-2 flex w-full items-center justify-center gap-1.5 rounded-xl py-1.5 text-xs font-medium"
                 >
                   <Sparkles className="h-3.5 w-3.5" />
                   上传壁纸 / AI 一句话美化
@@ -985,14 +985,14 @@ export const ChatView: React.FC = () => {
             className={cn(
               'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               memoryDrawerOpen
-                ? 'chatpp-accent-pill border'
+                ? 'chatone-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
             <BrainCircuit className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
             <span className="hidden @xl:inline">记忆</span>
             {enabledMemoryCount > 0 && (
-              <span className="chatpp-accent-pill rounded-full border px-1.5 py-0.5 text-[10px] font-semibold">
+              <span className="chatone-accent-pill rounded-full border px-1.5 py-0.5 text-[10px] font-semibold">
                 {enabledMemoryCount}
               </span>
             )}
@@ -1006,7 +1006,7 @@ export const ChatView: React.FC = () => {
             className={cn(
               'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               artifact.open
-                ? 'chatpp-accent-pill border'
+                ? 'chatone-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
@@ -1022,7 +1022,7 @@ export const ChatView: React.FC = () => {
             className={cn(
               'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               workPanelOpen
-                ? 'chatpp-accent-pill border'
+                ? 'chatone-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
@@ -1132,7 +1132,7 @@ export const ChatView: React.FC = () => {
                   })
                   .finally(() => setHandoffBusy(false))
               }}
-              className="chatpp-btn-primary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-45"
+              className="chatone-btn-primary inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2.5 py-1 text-[11px] font-medium disabled:opacity-45"
               title="总结本支线结果并回传到主对话，同时沉淀为全局共享记忆"
             >
               {handoffBusy ? (
@@ -1177,13 +1177,13 @@ export const ChatView: React.FC = () => {
           ref={scrollContainerRef}
           onScroll={handleScroll}
           className={cn(
-            'chatpp-chat-scroll h-full overflow-y-auto px-4 py-6',
-            activeConv.messages.length === 0 && !wallpaperUrl && 'chatpp-hero-glow'
+            'chatone-chat-scroll h-full overflow-y-auto px-4 py-6',
+            activeConv.messages.length === 0 && !wallpaperUrl && 'chatone-hero-glow'
           )}
         >
           {activeConv.messages.length === 0 ? (
             <div className="mx-auto flex max-w-3xl flex-col items-center justify-center pt-6 pb-8">
-              <div className="chatpp-brand-badge relative mb-5 flex h-14 w-14 items-center justify-center rounded-2xl ring-4 ring-white/20 dark:ring-white/5">
+              <div className="chatone-brand-badge relative mb-5 flex h-14 w-14 items-center justify-center rounded-2xl ring-4 ring-white/20 dark:ring-white/5">
                 <Sparkles className="h-6 w-6" />
                 <span className="absolute -right-1 -top-1 h-3 w-3 rounded-full bg-amber-400 ring-2 ring-[var(--bg-app)]" />
               </div>
@@ -1229,7 +1229,7 @@ export const ChatView: React.FC = () => {
                     </div>
                     <div>
                       <div className="text-xs font-semibold text-amber-900 dark:text-amber-200">
-                        欢迎使用 ChatPP！请先配置一个模型服务商
+                        欢迎使用 ChatOne！请先配置一个模型服务商
                       </div>
                       <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300/80">
                         支持 OpenAI、Claude、Gemini、DeepSeek、OpenRouter 或本地 Ollama（无需 Key）。
@@ -1268,7 +1268,7 @@ export const ChatView: React.FC = () => {
                           type="button"
                           onClick={() => void handleApplyPreset(preset)}
                           className={cn(
-                            'chatpp-card group flex flex-col items-start gap-1.5 rounded-2xl p-4 text-left transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md',
+                            'chatone-card group flex flex-col items-start gap-1.5 rounded-2xl p-4 text-left transition-all duration-150 hover:-translate-y-0.5 hover:shadow-md',
                             isSelected
                               ? 'border-teal-600/50 bg-teal-50/70 dark:border-teal-400/50 dark:bg-teal-500/10'
                               : 'hover:border-teal-600/35 dark:hover:border-teal-400/35'
