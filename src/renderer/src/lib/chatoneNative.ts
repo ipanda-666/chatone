@@ -1,0 +1,89 @@
+import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
+
+export interface NativeHttpRequestOptions {
+  url: string
+  method?: string
+  headers?: Record<string, string>
+  body?: string
+  bodyBase64?: string
+  responseType?: 'text' | 'base64'
+  timeoutMs?: number
+}
+
+export interface NativeHttpResponse {
+  status: number
+  ok: boolean
+  headers: Record<string, string>
+  text: string
+  base64?: string
+}
+
+export interface NativeStreamEvent {
+  requestId: string
+  type: 'response' | 'chunk' | 'end' | 'error'
+  status?: number
+  headers?: Record<string, string>
+  data?: string
+  aborted?: boolean
+  error?: string
+}
+
+export interface NativePickedFile {
+  name: string
+  mimeType: string
+  size: number
+  base64: string
+}
+
+export interface NativeAppInfo {
+  packageName: string
+  versionName: string
+  versionCode: number
+  abi: string
+}
+
+export interface NativeApkProgressEvent {
+  stage: 'downloading' | 'downloaded' | 'cancelled' | 'error'
+  progressPercent: number
+  filePath?: string
+  error?: string
+}
+
+export interface ChatOneNativePluginInterface {
+  request(options: NativeHttpRequestOptions): Promise<NativeHttpResponse>
+  startStream(options: {
+    requestId: string
+    url: string
+    method?: string
+    headers?: Record<string, string>
+    body?: string
+    timeoutMs?: number
+  }): Promise<{ started: boolean }>
+  abortStream(options: { requestId: string }): Promise<void>
+  openExternal(options: { url: string }): Promise<void>
+  pickFiles(options: { multiple?: boolean; mimeTypes?: string[] }): Promise<{ files: NativePickedFile[] }>
+  getAppInfo(): Promise<NativeAppInfo>
+  canRequestPackageInstalls(): Promise<{ allowed: boolean }>
+  openInstallPermissionSettings(): Promise<void>
+  downloadApk(options: { url: string; fileName?: string }): Promise<{ started: boolean }>
+  cancelApkDownload(): Promise<void>
+  installApk(options: { filePath?: string }): Promise<{ installed: boolean; needsPermission: boolean }>
+  addListener(
+    eventName: 'streamEvent',
+    listenerFunc: (event: NativeStreamEvent) => void
+  ): Promise<PluginListenerHandle>
+  addListener(
+    eventName: 'apkDownloadProgress',
+    listenerFunc: (event: NativeApkProgressEvent) => void
+  ): Promise<PluginListenerHandle>
+}
+
+export const ChatOneNative = registerPlugin<ChatOneNativePluginInterface>('ChatOneNative')
+
+export function hasChatOneNative(): boolean {
+  try {
+    return Capacitor.isNativePlatform() && Capacitor.isPluginAvailable('ChatOneNative')
+  } catch {
+    return false
+  }
+}

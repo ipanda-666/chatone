@@ -1,0 +1,459 @@
+import React, { useMemo, useState } from 'react'
+import {
+  BrainCircuit,
+  Check,
+  Edit3,
+  Loader2,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+  X
+} from 'lucide-react'
+import type { MemoryCategory, MemoryEntry } from '@shared/types'
+import { useAppStore } from '@/store/useAppStore'
+import { cn, uid } from '@/lib/utils'
+
+const CATEGORY_META: Array<{ id: MemoryCategory; label: string; badgeClass: string }> = [
+  {
+    id: 'project',
+    label: '项目',
+    badgeClass: 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-300'
+  },
+  {
+    id: 'preference',
+    label: '偏好',
+    badgeClass: 'bg-amber-500/12 text-amber-800 dark:bg-amber-400/15 dark:text-amber-300'
+  },
+  {
+    id: 'fact',
+    label: '事实',
+    badgeClass: 'bg-sky-500/12 text-sky-800 dark:bg-sky-400/15 dark:text-sky-300'
+  },
+  {
+    id: 'character',
+    label: '设定',
+    badgeClass: 'bg-purple-500/12 text-purple-800 dark:bg-purple-400/15 dark:text-purple-300'
+  },
+  {
+    id: 'rule',
+    label: '规则',
+    badgeClass: 'bg-rose-500/12 text-rose-800 dark:bg-rose-400/15 dark:text-rose-300'
+  }
+]
+
+function getCategoryMeta(cat: MemoryCategory) {
+  return CATEGORY_META.find((c) => c.id === cat) ?? CATEGORY_META[2]
+}
+
+export const MemoryDrawer: React.FC = () => {
+  const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen)
+  const setMemoryDrawerOpen = useAppStore((s) => s.setMemoryDrawerOpen)
+  const settings = useAppStore((s) => s.settings)
+  const updateSettings = useAppStore((s) => s.updateSettings)
+  const memories = useAppStore((s) => s.memories)
+  const conversations = useAppStore((s) => s.conversations)
+  const activeConversationId = useAppStore((s) => s.activeConversationId)
+  const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
+  const upsertMemory = useAppStore((s) => s.upsertMemory)
+  const deleteMemory = useAppStore((s) => s.deleteMemory)
+  const toggleMemoryEnabled = useAppStore((s) => s.toggleMemoryEnabled)
+  const toggleMemoryPinned = useAppStore((s) => s.toggleMemoryPinned)
+  const extractMemoriesFromConversation = useAppStore((s) => s.extractMemoriesFromConversation)
+  const selectConversation = useAppStore((s) => s.selectConversation)
+
+  const activeConv = useMemo(
+    () => conversations.find((c) => c.id === activeConversationId) ?? null,
+    [conversations, activeConversationId]
+  )
+
+  const [search, setSearch] = useState('')
+  const [filterCat, setFilterCat] = useState<MemoryCategory | 'all'>('all')
+  const [extracting, setExtracting] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
+
+  const [editorOpen, setEditorOpen] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [titleDraft, setTitleDraft] = useState('')
+  const [categoryDraft, setCategoryDraft] = useState<MemoryCategory>('project')
+  const [contentDraft, setContentDraft] = useState('')
+  const [pinnedDraft, setPinnedDraft] = useState(false)
+
+  const filteredMemories = useMemo(() => {
+    const q = search.trim().toLowerCase()
+    return [...memories]
+      .filter((m) => {
+        if (filterCat !== 'all' && m.category !== filterCat) return false
+        if (!q) return true
+        return (
+          m.title.toLowerCase().includes(q) ||
+          m.content.toLowerCase().includes(q)
+        )
+      })
+      .sort(
+        (a, b) =>
+          Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt
+      )
+  }, [memories, search, filterCat])
+
+  const openNewForm = () => {
+    setEditingId(null)
+    setTitleDraft('')
+    setCategoryDraft('project')
+    setContentDraft('')
+    setPinnedDraft(false)
+    setEditorOpen(true)
+  }
+
+  const openEditForm = (m: MemoryEntry) => {
+    setEditingId(m.id)
+    setTitleDraft(m.title)
+    setCategoryDraft(m.category)
+    setContentDraft(m.content)
+    setPinnedDraft(Boolean(m.pinned))
+    setEditorOpen(true)
+  }
+
+  const handleSaveForm = async () => {
+    if (!contentDraft.trim()) return
+    const now = Date.now()
+    const existing = editingId ? memories.find((m) => m.id === editingId) : undefined
+    await upsertMemory({
+      id: existing?.id ?? uid(),
+      title: titleDraft.trim() || contentDraft.trim().slice(0, 24),
+      content: contentDraft.trim(),
+      category: categoryDraft,
+      enabled: existing ? existing.enabled : true,
+      pinned: pinnedDraft,
+      sourceConversationId: existing?.sourceConversationId ?? activeConv?.id,
+      createdAt: existing?.createdAt ?? now,
+      updatedAt: now
+    })
+    setEditorOpen(false)
+    setNotice(existing ? '已更新共享记忆' : '已存入全局共享记忆')
+    setError(null)
+  }
+
+  const handleExtract = async () => {
+    if (!activeConv || extracting) return
+    setExtracting(true)
+    setError(null)
+    setNotice(null)
+    try {
+      const added = await extractMemoriesFromConversation(activeConv.id)
+      setNotice(`已从当前对话提炼并存入 ${added.length} 条共享记忆`)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setExtracting(false)
+    }
+  }
+
+  if (!memoryDrawerOpen) return null
+
+  const enabledCount = memories.filter((m) => m.enabled).length
+  const globalMemoryOn = settings.enableGlobalMemory !== false
+  const convOptOut = Boolean(activeConv?.settings.disableGlobalMemory)
+
+  return (
+    <aside
+      className={cn(
+        'flex h-full w-[360px] 2xl:w-[390px] max-w-[calc(100vw-64px)] shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)]',
+        'max-2xl:absolute max-2xl:top-0 max-2xl:right-0 max-2xl:bottom-0 max-2xl:z-[42] max-2xl:shadow-2xl'
+      )}
+    >
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-[var(--border-subtle)] px-4 py-3">
+        <div className="flex items-center gap-2 min-w-0">
+          <BrainCircuit className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+          <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
+            全局跨对话共享记忆 ({enabledCount}/{memories.length})
+          </span>
+        </div>
+        <button
+          type="button"
+          onClick={() => setMemoryDrawerOpen(false)}
+          className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
+          title="关闭记忆面板"
+        >
+          <X className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Body */}
+      <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        {/* Global & Per-Conv Toggles */}
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/40 p-3 space-y-2 text-xs">
+          <label className="flex cursor-pointer items-center justify-between gap-2">
+            <div>
+              <div className="font-medium text-[var(--text-primary)]">全局跨窗口自动注入</div>
+              <div className="text-[11px] text-[var(--text-muted)]">
+                主窗口与所有子 Agent 自动共享已启用的记忆，无需重复解释前情
+              </div>
+            </div>
+            <input
+              type="checkbox"
+              checked={globalMemoryOn}
+              onChange={(e) => void updateSettings({ enableGlobalMemory: e.target.checked })}
+              className="h-4 w-4 rounded accent-teal-600"
+            />
+          </label>
+
+          {activeConv && (
+            <label className="flex cursor-pointer items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
+              <div className="text-[11px] text-[var(--text-secondary)]">
+                当前对话「{activeConv.title}」屏蔽全局记忆（纯净沙盒模式）
+              </div>
+              <input
+                type="checkbox"
+                checked={convOptOut}
+                onChange={(e) =>
+                  void updateConversationSettings(activeConv.id, {
+                    disableGlobalMemory: e.target.checked
+                  })
+                }
+                className="h-3.5 w-3.5 rounded accent-teal-600"
+              />
+            </label>
+          )}
+        </div>
+
+        {/* Action Buttons */}
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={openNewForm}
+            className="chatone-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" />
+            <span>新增共享记忆</span>
+          </button>
+          <button
+            type="button"
+            disabled={!activeConv || activeConv.messages.length === 0 || extracting}
+            onClick={() => void handleExtract()}
+            className="chatone-accent-pill inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-medium hover:opacity-90 disabled:opacity-45"
+            title="调用当前模型自动从当前对话中提取核心结论、偏好与背景"
+          >
+            {extracting ? (
+              <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+            )}
+            <span>{extracting ? '提炼中...' : 'AI 提炼本对话'}</span>
+          </button>
+        </div>
+
+        {notice && (
+          <div className="chatone-accent-pill flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-medium">
+            <Check className="h-3.5 w-3.5 shrink-0" />
+            <span>{notice}</span>
+          </div>
+        )}
+        {error && (
+          <div className="rounded-xl border border-rose-300/60 bg-rose-50/70 px-3 py-2 text-[11px] text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+            {error}
+          </div>
+        )}
+
+        {/* Inline Editor */}
+        {editorOpen && (
+          <div className="rounded-xl border border-teal-600/40 bg-[var(--bg-surface)] p-3 space-y-2.5 shadow-sm">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-semibold text-[var(--text-primary)]">
+                {editingId ? '编辑共享记忆' : '新增共享记忆'}
+              </span>
+              <button
+                type="button"
+                onClick={() => setEditorOpen(false)}
+                className="text-zinc-400 hover:text-zinc-700"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+            <div className="grid grid-cols-3 gap-2">
+              <input
+                type="text"
+                value={titleDraft}
+                onChange={(e) => setTitleDraft(e.target.value)}
+                placeholder="记忆标题..."
+                className="col-span-2 h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2.5 text-xs outline-none focus:border-teal-600"
+              />
+              <select
+                value={categoryDraft}
+                onChange={(e) => setCategoryDraft(e.target.value as MemoryCategory)}
+                className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2 text-xs outline-none focus:border-teal-600"
+              >
+                {CATEGORY_META.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <textarea
+              rows={3}
+              value={contentDraft}
+              onChange={(e) => setContentDraft(e.target.value)}
+              placeholder="输入跨窗口共享的关键背景、约定、偏好或角色设定..."
+              className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2.5 py-2 text-xs leading-relaxed outline-none focus:border-teal-600"
+            />
+            <div className="flex items-center justify-between">
+              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                <input
+                  type="checkbox"
+                  checked={pinnedDraft}
+                  onChange={(e) => setPinnedDraft(e.target.checked)}
+                  className="h-3.5 w-3.5 rounded accent-teal-600"
+                />
+                置顶优先注入
+              </label>
+              <button
+                type="button"
+                disabled={!contentDraft.trim()}
+                onClick={() => void handleSaveForm()}
+                className="chatone-btn-primary rounded-lg px-3 py-1 text-xs font-medium disabled:opacity-40"
+              >
+                保存
+              </button>
+            </div>
+          </div>
+        )}
+
+        {/* Search & Filter */}
+        <div className="space-y-2">
+          <div className="relative">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-zinc-400" />
+            <input
+              type="text"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="搜索共享记忆..."
+              className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 pr-3 pl-8 text-xs outline-none focus:border-teal-600"
+            />
+          </div>
+          <div className="flex flex-wrap gap-1">
+            <button
+              type="button"
+              onClick={() => setFilterCat('all')}
+              className={cn(
+                'rounded-full px-2.5 py-0.5 text-[11px] font-medium transition',
+                filterCat === 'all'
+                  ? 'bg-teal-600 text-white'
+                  : 'bg-[var(--bg-muted)] text-[var(--text-secondary)]'
+              )}
+            >
+              全部
+            </button>
+            {CATEGORY_META.map((c) => (
+              <button
+                key={c.id}
+                type="button"
+                onClick={() => setFilterCat(c.id)}
+                className={cn(
+                  'rounded-full px-2.5 py-0.5 text-[11px] font-medium transition',
+                  filterCat === c.id
+                    ? 'bg-teal-600 text-white'
+                    : 'bg-[var(--bg-muted)] text-[var(--text-secondary)]'
+                )}
+              >
+                {c.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* Memory List */}
+        {filteredMemories.length === 0 ? (
+          <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center text-xs text-[var(--text-muted)]">
+            {memories.length === 0
+              ? '暂无共享记忆。可点击「新增共享记忆」、让 AI 自动提炼，或在任意消息下方点击「存入记忆」。'
+              : '没有匹配的记忆条目。'}
+          </div>
+        ) : (
+          <div className="space-y-2">
+            {filteredMemories.map((mem) => {
+              const catMeta = getCategoryMeta(mem.category)
+              const sourceConv = mem.sourceConversationId
+                ? conversations.find((c) => c.id === mem.sourceConversationId)
+                : undefined
+              return (
+                <div
+                  key={mem.id}
+                  className={cn(
+                    'rounded-xl border p-2.5 text-xs transition',
+                    mem.enabled
+                      ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
+                      : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/40 opacity-60'
+                  )}
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                      <input
+                        type="checkbox"
+                        checked={mem.enabled}
+                        onChange={() => void toggleMemoryEnabled(mem.id)}
+                        className="h-3.5 w-3.5 rounded accent-teal-600"
+                        title={mem.enabled ? '已启用注入' : '已停用'}
+                      />
+                      <span className={cn('rounded-md px-1.5 py-0.5 text-[10px] font-medium', catMeta.badgeClass)}>
+                        {catMeta.label}
+                      </span>
+                      <span className="truncate font-semibold text-[var(--text-primary)]">
+                        {mem.title}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <button
+                        type="button"
+                        onClick={() => void toggleMemoryPinned(mem.id)}
+                        className={cn(
+                          'rounded p-1 hover:bg-[var(--bg-muted)]',
+                          mem.pinned ? 'text-amber-600 dark:text-amber-400' : 'text-zinc-400'
+                        )}
+                        title={mem.pinned ? '取消置顶' : '置顶记忆'}
+                      >
+                        {mem.pinned ? <PinOff className="h-3 w-3" /> : <Pin className="h-3 w-3" />}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => openEditForm(mem)}
+                        className="rounded p-1 text-zinc-400 hover:bg-[var(--bg-muted)] hover:text-zinc-700 dark:hover:text-zinc-200"
+                        title="编辑"
+                      >
+                        <Edit3 className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void deleteMemory(mem.id)}
+                        className="rounded p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                        title="删除"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                  <p className="mt-1.5 whitespace-pre-wrap leading-relaxed text-[11px] text-[var(--text-secondary)]">
+                    {mem.content}
+                  </p>
+                  {sourceConv && (
+                    <button
+                      type="button"
+                      onClick={() => selectConversation(sourceConv.id)}
+                      className="mt-1.5 text-[10px] text-teal-700 hover:underline dark:text-teal-400"
+                    >
+                      来源对话：{sourceConv.title} →
+                    </button>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )}
+      </div>
+    </aside>
+  )
+}

@@ -1,0 +1,39 @@
+name: Bug 反馈 / Bug Report
+description: 反馈在使用 ChatOne 过程中遇到的崩溃、异常或兼容问题
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！请尽量补充平台和版本号，方便快速定位与修复。
+  - type: dropdown
+    id: platform
+    attributes:
+      label: 运行平台 / Platform
+      options:
+        - Windows
+        - Android
+        - macOS
+        - Linux
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: 应用版本 / App Version
+      placeholder: 例如 v1.0.0（可在「设置 -> 通用」底部查看）
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述与复现步骤 / Description & Steps
+      placeholder: 请描述发生了什么、如何触发以及期望的正常表现...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: 报错信息或截图（可选）/ Error & Screenshots
+      description: 粘贴报错文本或直接拖入截图（注意隐藏个人 API Key 等隐私信息）
