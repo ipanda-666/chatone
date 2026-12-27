@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
 import { BookOpen, Loader2, MessageSquare, Plug, RefreshCw, Search, Settings, Sparkles } from 'lucide-react'
@@ -19,6 +19,7 @@ import { SubagentModal } from '@/components/modals/SubagentModal'
 import { THEME_PACKS } from '@/lib/beautifyPacks'
 import { isDesktopRuntime } from '@/lib/bridge'
 import { cn } from '@/lib/utils'
+import { UPDATE_CHECK_INTERVAL_MS, UPDATE_CHECK_POLL_MS } from '@shared/updater'
 
 const MOBILE_TABS: Array<{ id: NavTab; label: string; icon: typeof MessageSquare }> = [
   { id: 'chat', label: '对话', icon: MessageSquare },
@@ -37,6 +38,7 @@ export default function App() {
   const globalCustomCss = useAppStore((s) => s.settings.customCss)
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const conversations = useAppStore((s) => s.conversations)
+  const autoCheckUpdates = useAppStore((s) => s.settings.autoCheckUpdates)
   const appUpdate = useAppStore((s) => s.appUpdate)
   const bootstrap = useAppStore((s) => s.bootstrap)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
@@ -44,6 +46,7 @@ export default function App() {
 
   const [bootError, setBootError] = useState<string | null>(null)
   const [visitedTabs, setVisitedTabs] = useState<Set<NavTab>>(() => new Set(['chat']))
+  const lastMobileUpdateCheckRef = useRef(0)
 
   const runBootstrap = () => {
     setBootError(null)
@@ -154,6 +157,53 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [setQuickSwitcherOpen])
+
+  useEffect(() => {
+    if (!initialized || isDesktopRuntime() || autoCheckUpdates === false) return
+
+    const maybeCheck = () => {
+      const st = useAppStore.getState()
+      if (st.settings.autoCheckUpdates === false) return
+      if (
+        st.appUpdate.stage === 'checking' ||
+        st.appUpdate.stage === 'downloading' ||
+        st.appUpdate.stage === 'downloaded' ||
+        st.appUpdate.stage === 'installing'
+      ) {
+        return
+      }
+      const now = Date.now()
+      const lastAt = Math.max(lastMobileUpdateCheckRef.current, st.appUpdate.checkedAt ?? 0)
+      if (lastAt > 0 && now - lastAt < UPDATE_CHECK_INTERVAL_MS) return
+      lastMobileUpdateCheckRef.current = now
+      void st.checkForUpdates(false).catch(() => {})
+    }
+
+    const startupTimer = window.setTimeout(maybeCheck, 4500)
+    const pollTimer = window.setInterval(maybeCheck, UPDATE_CHECK_POLL_MS)
+
+    const onVisibilityChange = () => {
+      if (document.visibilityState === 'visible') {
+        maybeCheck()
+      }
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+
+    const appStateListener = Capacitor.isNativePlatform()
+      ? CapApp.addListener('appStateChange', ({ isActive }) => {
+          if (isActive) maybeCheck()
+        })
+      : null
+
+    return () => {
+      window.clearTimeout(startupTimer)
+      window.clearInterval(pollTimer)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
+      if (appStateListener) {
+        void appStateListener.then((l) => l.remove())
+      }
+    }
+  }, [initialized, autoCheckUpdates])
 
   useEffect(() => {
     if (!Capacitor.isNativePlatform()) return

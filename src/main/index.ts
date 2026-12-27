@@ -9,6 +9,7 @@ import {
   Menu,
   nativeImage,
   nativeTheme,
+  powerMonitor,
   screen,
   session,
   shell,
@@ -19,6 +20,7 @@ import { EnvHttpProxyAgent, ProxyAgent, setGlobalDispatcher } from 'undici'
 import { getPatcher as getWebdavPatcher } from 'webdav'
 import { IPC_CHANNELS } from '@shared/ipc-contract'
 import type { AppSettings } from '@shared/types'
+import { UPDATE_CHECK_INTERVAL_MS, UPDATE_CHECK_POLL_MS } from '@shared/updater'
 import { isAllowedExternalUrl, registerIpcHandlers } from './ipc'
 import { StreamEngine } from './llm/streamEngine'
 import { MCPManager } from './mcp/mcpManager'
@@ -33,6 +35,9 @@ let store: LocalStore | null = null
 let mcpManager: MCPManager | null = null
 let updaterManager: AppUpdaterManager | null = null
 let cancelApprovalsHook: (() => void) | null = null
+let autoUpdateStartupTimer: NodeJS.Timeout | null = null
+let autoUpdatePollTimer: NodeJS.Timeout | null = null
+let lastAutoUpdateAttemptAt = 0
 let lastShortcutError: string | undefined
 let proxyAuthCredentials: { username: string; password: string } | null = null
 let webdavFetchPatched = false
@@ -473,6 +478,54 @@ function normalizeProxyInput(rawInput: string): {
   return { undiciUri, chromiumRule, auth }
 }
 
+function clearAutoUpdateTimers(): void {
+  if (autoUpdateStartupTimer) {
+    clearTimeout(autoUpdateStartupTimer)
+    autoUpdateStartupTimer = null
+  }
+  if (autoUpdatePollTimer) {
+    clearInterval(autoUpdatePollTimer)
+    autoUpdatePollTimer = null
+  }
+}
+
+function maybeAutoCheckUpdates(): void {
+  if (!store || !updaterManager) return
+  if (store.getSettings().autoCheckUpdates === false) return
+  const st = updaterManager.getState()
+  if (
+    st.stage === 'checking' ||
+    st.stage === 'downloading' ||
+    st.stage === 'downloaded' ||
+    st.stage === 'installing'
+  ) {
+    return
+  }
+  const now = Date.now()
+  const lastAt = Math.max(lastAutoUpdateAttemptAt, st.checkedAt ?? 0)
+  if (lastAt > 0 && now - lastAt < UPDATE_CHECK_INTERVAL_MS) return
+  lastAutoUpdateAttemptAt = now
+  void updaterManager.checkForUpdates(false)
+}
+
+function syncAutoUpdateScheduler(settings: AppSettings): void {
+  if (settings.autoCheckUpdates === false) {
+    clearAutoUpdateTimers()
+    return
+  }
+  if (!autoUpdatePollTimer) {
+    autoUpdatePollTimer = setInterval(() => {
+      maybeAutoCheckUpdates()
+    }, UPDATE_CHECK_POLL_MS)
+  }
+  if (lastAutoUpdateAttemptAt === 0 && !autoUpdateStartupTimer) {
+    autoUpdateStartupTimer = setTimeout(() => {
+      autoUpdateStartupTimer = null
+      maybeAutoCheckUpdates()
+    }, 6000)
+  }
+}
+
 function applyRuntimeSettings(settings: AppSettings): void {
   // 0. Sync window background & Windows titleBarOverlay symbol colors with effective theme
   syncWindowThemeAppearance(settings)
@@ -522,6 +575,9 @@ function applyRuntimeSettings(settings: AppSettings): void {
   } catch (err) {
     lastShortcutError = err instanceof Error ? `快捷键无效: ${err.message}` : '快捷键格式无效'
   }
+
+  // 3. Keep daily auto-update scheduler synced with user preference
+  syncAutoUpdateScheduler(settings)
 }
 
 const gotSingleInstanceLock = app.requestSingleInstanceLock()
@@ -593,19 +649,19 @@ if (!gotSingleInstanceLock) {
       }
     }, 300)
 
-    if (initialSettings.autoCheckUpdates !== false) {
-      setTimeout(() => {
-        void updaterManager?.checkForUpdates(false)
-      }, 6000)
-    }
+    powerMonitor.on('resume', () => {
+      maybeAutoCheckUpdates()
+    })
 
     app.on('activate', () => {
       showOrCreateMainWindow()
+      maybeAutoCheckUpdates()
     })
   })
 
   app.on('before-quit', (e) => {
     isQuitting = true
+    clearAutoUpdateTimers()
     saveWindowBounds(mainWindow)
     globalShortcut.unregisterAll()
     if (!quitCleanupStarted) {

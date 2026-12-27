@@ -2,6 +2,8 @@ export const GITHUB_OWNER = 'ipanda-666'
 export const GITHUB_REPO = 'chatone'
 export const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases/latest`
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`
+export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
+export const UPDATE_CHECK_POLL_MS = 60 * 60 * 1000
 
 export interface GitHubAsset {
   name: string

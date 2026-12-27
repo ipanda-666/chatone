@@ -30,7 +30,7 @@ import {
 } from '@shared/memoryTables'
 import { detectRuntimeOsName } from '@shared/promptAssembly'
 import { applyPromptVariables, DEFAULT_APP_SETTINGS } from '@shared/presets'
-import { getBridge, isDesktopRuntime } from '@/lib/bridge'
+import { getBridge } from '@/lib/bridge'
 import { CHATONE_STYLE_CONTRACT_PROMPT } from '@/lib/beautifyPacks'
 import { cloneEntries, cloneRegexRules, cloneTriggers } from '@/lib/presetUtils'
 import { uid } from '@/lib/utils'
@@ -700,12 +700,6 @@ export const useAppStore = create<AppStore>((set, get) => ({
         mcpStatuses: statusMap,
         appUpdate: initialUpdateState
       })
-
-      if (!isDesktopRuntime() && snap.settings.autoCheckUpdates !== false) {
-        window.setTimeout(() => {
-          void get().checkForUpdates(false).catch(() => {})
-        }, 4500)
-      }
     })().finally(() => {
       bootstrapPromise = null
     })

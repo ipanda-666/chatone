@@ -1133,9 +1133,9 @@ export function SettingsView() {
 
                 <label className="mt-4 flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 p-3 text-xs dark:border-zinc-800">
                   <div>
-                    <div className="font-medium">启动后自动检查新版本</div>
+                    <div className="font-medium">自动检查新版本（启动及每 24 小时）</div>
                     <div className="text-[11px] text-zinc-500">
-                      静默检测 GitHub Releases 是否有新版可用，不自动下载大体积安装包
+                      启动后及每 24 小时静默检测 GitHub Releases 是否有新版可用，不自动下载大体积安装包
                     </div>
                   </div>
                   <input
