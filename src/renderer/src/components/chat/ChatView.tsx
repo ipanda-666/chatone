@@ -28,6 +28,7 @@ import {
   X
 } from 'lucide-react'
 import { assemblePromptPreview, detectRuntimeOsName } from '@shared/promptAssembly'
+import { providerNeedsApiKey } from '@shared/presets'
 import type { AssistantPreset } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
@@ -625,7 +626,7 @@ export const ChatView: React.FC = () => {
                       <div key={prov.id} className="space-y-0.5">
                         <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
                           <span>{prov.name}</span>
-                          {!prov.apiKey && prov.protocol !== 'ollama' && (
+                          {providerNeedsApiKey(prov) && (
                             <span className="text-[10px] font-normal text-amber-500">
                               未填 Key
                             </span>

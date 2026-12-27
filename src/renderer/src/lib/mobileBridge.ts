@@ -30,6 +30,7 @@ import {
 import { corsSafeHttp } from './mobileHttp'
 import { MobileStore } from './mobileStore'
 import { fetchProviderModelsMobile, MobileStreamEngine, testProviderConnectionMobile } from './mobileStream'
+import { isMobileUserAgent } from './runtime'
 
 function escapeHtml(str: string): string {
   return str.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;').replaceAll('"', '&quot;')
@@ -501,7 +502,11 @@ class MobileBridge implements ChatOneBridge {
   }
 
   async getPlatformInfo() {
-    const platform = Capacitor.isNativePlatform() ? Capacitor.getPlatform() : 'mobile-web'
+    const platform = Capacitor.isNativePlatform()
+      ? Capacitor.getPlatform()
+      : isMobileUserAgent()
+        ? 'mobile-web'
+        : 'desktop-web'
     if (hasChatOneNative()) {
       await this.syncNativeAppInfo()
       return {

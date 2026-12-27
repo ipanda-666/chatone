@@ -523,9 +523,15 @@ export async function fetchReadablePageMobile(url: string): Promise<{ title: str
   if (isPrivateOrMetadataHost(parsed.hostname)) {
     throw new Error('出于安全限制，不允许抓取本地、局域网或云元数据地址')
   }
+  const isMobileUa =
+    typeof navigator !== 'undefined' &&
+    /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent || '')
+  const pageUa = isMobileUa
+    ? 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36'
+    : 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36'
   const res = await corsSafeHttp(parsed.toString(), {
     method: 'GET',
-    headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36' },
+    headers: { 'User-Agent': pageUa },
     responseType: 'base64',
     timeoutMs: 15000,
     maxResponseBytes: MAX_FETCH_PAGE_BYTES

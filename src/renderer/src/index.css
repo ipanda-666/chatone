@@ -132,6 +132,15 @@ html[data-font-size='lg'] {
   }
 }
 
+/* Prevent iOS Safari / mobile WebKit auto-zoom on focus when inputs are <16px */
+@media (hover: none), (pointer: coarse) {
+  input:not([type='checkbox']):not([type='radio']):not([type='range']),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+}
+
 /* Tactile Editorial Studio surfaces & atmospheric helpers */
 .chatone-hero-glow {
   background:

@@ -14,6 +14,7 @@ import { KnowledgeView } from '@/components/knowledge/KnowledgeView'
 import { MCPView } from '@/components/mcp/MCPView'
 import { SettingsView } from '@/components/settings/SettingsView'
 import { QuickSwitcher } from '@/components/modals/QuickSwitcher'
+import { ApiSetupModal } from '@/components/modals/ApiSetupModal'
 import { ApprovalModal } from '@/components/modals/ApprovalModal'
 import { SubagentModal } from '@/components/modals/SubagentModal'
 import { THEME_PACKS } from '@/lib/beautifyPacks'
@@ -463,6 +464,7 @@ export default function App() {
         })}
       </nav>
       <QuickSwitcher />
+      <ApiSetupModal />
       <ApprovalModal />
       <SubagentModal />
       {pwaUpdateAction && (

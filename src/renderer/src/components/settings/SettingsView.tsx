@@ -995,7 +995,7 @@ export function SettingsView() {
                           type="text"
                           value={newModelId}
                           onChange={(e) => setNewModelId(e.target.value)}
-                          placeholder="模型 ID (如 gpt-4.1)"
+                          placeholder="模型 ID (如 gpt-6.3-astra)"
                           className="h-8 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 font-mono text-xs outline-none focus:border-teal-600"
                         />
                         <input

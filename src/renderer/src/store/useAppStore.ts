@@ -29,7 +29,12 @@ import {
   type MemoryTableDiffOp
 } from '@shared/memoryTables'
 import { detectRuntimeOsName } from '@shared/promptAssembly'
-import { applyPromptVariables, DEFAULT_APP_SETTINGS } from '@shared/presets'
+import {
+  applyPromptVariables,
+  DEFAULT_APP_SETTINGS,
+  providerNeedsApiKey,
+  upgradeBuiltinProviderModels
+} from '@shared/presets'
 import { getBridge } from '@/lib/bridge'
 import { isWebRuntime } from '@/lib/runtime'
 import { CHATONE_STYLE_CONTRACT_PROMPT } from '@/lib/beautifyPacks'
@@ -42,6 +47,7 @@ export type SettingsTab = 'providers' | 'search' | 'beautify' | 'general' | 'bac
 export interface SendMessageResult {
   ok: boolean
   error?: string
+  needsApiKey?: boolean
 }
 
 export interface MemoryTableUndoEntry {
@@ -237,6 +243,15 @@ export interface AppStore {
     forkedFromMessageId?: string
   }
   quickSwitcherOpen: boolean
+  apiSetupModal: {
+    open: boolean
+    conversationId: string | null
+    pendingText: string
+    pendingAttachments: Attachment[]
+    pendingTurnNote?: string
+    clearComposerOnSuccess?: boolean
+  }
+  composerClearRequest: { id: string; conversationId: string } | null
   artifact: ArtifactState
   quotedText: string | null
   quotedTextByConv: Record<string, string | null>
@@ -275,6 +290,16 @@ export interface AppStore {
   openSubagentModal: (parentConversationId: string, forkedFromMessageId?: string) => void
   closeSubagentModal: () => void
   setQuickSwitcherOpen: (open: boolean) => void
+  openApiSetupModal: (opts: {
+    conversationId: string | null
+    pendingText?: string
+    pendingAttachments?: Attachment[]
+    pendingTurnNote?: string
+    clearComposerOnSuccess?: boolean
+  }) => void
+  closeApiSetupModal: () => void
+  requestComposerClear: (conversationId: string) => void
+  clearComposerClearRequest: () => void
   openArtifact: (title: string, language: string, code: string) => void
   closeArtifact: () => void
   setQuotedText: (text: string | null, conversationId?: string) => void
@@ -385,7 +410,7 @@ export interface AppStore {
     conversationId: string,
     text: string,
     attachments?: Attachment[],
-    opts?: { turnNote?: string }
+    opts?: { turnNote?: string; clearComposerOnSuccess?: boolean }
   ) => Promise<SendMessageResult>
   compactConversationHistory: (
     conversationId: string
@@ -446,6 +471,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
   memoryTableStatusByConv: {},
   subagentModal: { open: false, parentConversationId: null },
   quickSwitcherOpen: false,
+  apiSetupModal: {
+    open: false,
+    conversationId: null,
+    pendingText: '',
+    pendingAttachments: []
+  },
+  composerClearRequest: null,
   artifact: { open: false, title: '', language: 'html', code: '' },
   quotedText: null,
   quotedTextByConv: {},
@@ -472,9 +504,24 @@ export const useAppStore = create<AppStore>((set, get) => ({
     bootstrapPromise = (async () => {
       const bridge = getBridge()
       const snap = await bridge.getBootstrap()
+      const upgraded = upgradeBuiltinProviderModels(snap.providers ?? [])
+      const effectiveProviders = upgraded.providers
+      let effectiveSettings = snap.settings
+      if (upgraded.changed) {
+        await bridge.saveProviders(effectiveProviders).catch(() => {})
+        const defProv = effectiveProviders.find((p) => p.id === snap.settings.defaultProviderId)
+        if (
+          defProv &&
+          defProv.models.length > 0 &&
+          !defProv.models.some((m) => m.id === snap.settings.defaultModelId)
+        ) {
+          effectiveSettings = { ...snap.settings, defaultModelId: defProv.models[0].id }
+          await bridge.saveSettings(effectiveSettings).catch(() => {})
+        }
+      }
       let conversations = snap.conversations ?? []
       if (conversations.length === 0) {
-        const def = getActiveModel(snap.providers, snap.settings)
+        const def = getActiveModel(effectiveProviders, effectiveSettings)
         const initialConv: Conversation = {
           id: uid(),
           title: '新对话',
@@ -1065,8 +1112,8 @@ export const useAppStore = create<AppStore>((set, get) => ({
 
       set({
         initialized: true,
-        settings: snap.settings,
-        providers: snap.providers,
+        settings: effectiveSettings,
+        providers: effectiveProviders,
         presets: snap.presets,
         snippets: snap.snippets,
         conversations,
@@ -1145,6 +1192,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
   setMemoryTableModalOpen: (memoryTableModalOpen) => set({ memoryTableModalOpen }),
   closeTopOverlay: () => {
     const store = get()
+    if (store.apiSetupModal.open) {
+      store.closeApiSetupModal()
+      return true
+    }
     if (store.quickSwitcherOpen) {
       store.setQuickSwitcherOpen(false)
       return true
@@ -1195,6 +1246,31 @@ export const useAppStore = create<AppStore>((set, get) => ({
   closeSubagentModal: () =>
     set({ subagentModal: { open: false, parentConversationId: null, forkedFromMessageId: undefined } }),
   setQuickSwitcherOpen: (quickSwitcherOpen) => set({ quickSwitcherOpen }),
+  openApiSetupModal: (opts) =>
+    set({
+      apiSetupModal: {
+        open: true,
+        conversationId: opts.conversationId,
+        pendingText: opts.pendingText ?? '',
+        pendingAttachments: opts.pendingAttachments ?? [],
+        pendingTurnNote: opts.pendingTurnNote,
+        clearComposerOnSuccess: opts.clearComposerOnSuccess
+      }
+    }),
+  closeApiSetupModal: () =>
+    set({
+      apiSetupModal: {
+        open: false,
+        conversationId: null,
+        pendingText: '',
+        pendingAttachments: [],
+        pendingTurnNote: undefined,
+        clearComposerOnSuccess: undefined
+      }
+    }),
+  requestComposerClear: (conversationId) =>
+    set({ composerClearRequest: { id: uid(), conversationId } }),
+  clearComposerClearRequest: () => set({ composerClearRequest: null }),
   openArtifact: (title, language, code) =>
     set({
       artifact: { open: true, title, language, code },
@@ -2469,10 +2545,20 @@ ${prompt}
     const conv = state.conversations.find((c) => c.id === conversationId)
     if (!conv) return { ok: false, error: '未找到目标对话' }
     const { provider, modelId } = getActiveModel(state.providers, state.settings, conv)
-    if (!provider || !modelId) {
+    if (!provider || !modelId || providerNeedsApiKey(provider)) {
+      get().openApiSetupModal({
+        conversationId,
+        pendingText: text,
+        pendingAttachments: attachments,
+        pendingTurnNote: opts?.turnNote,
+        clearComposerOnSuccess: opts?.clearComposerOnSuccess
+      })
       return {
         ok: false,
-        error: '当前没有可用的模型服务商，请先在「设置 → 模型服务商」中启用并配置 API Key。'
+        needsApiKey: true,
+        error: !provider || !modelId
+          ? '当前没有可用的模型服务商，请先配置 API 令牌或新建第三方 API。'
+          : `「${provider.name}」尚未填写 API 令牌，请先填写令牌或新建第三方 API。`
       }
     }
 
@@ -3075,6 +3161,13 @@ ${prompt}
       memoryDrawerOpen: false,
       workPanelOpen: false,
       quickSwitcherOpen: false,
+      apiSetupModal: {
+        open: false,
+        conversationId: null,
+        pendingText: '',
+        pendingAttachments: []
+      },
+      composerClearRequest: null,
       subagentModal: { open: false, parentConversationId: null, forkedFromMessageId: undefined },
       artifact: { open: false, title: '', language: 'html', code: '' }
     })

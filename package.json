@@ -1,6 +1,6 @@
 {
   "name": "chatone",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "ChatOne - Cross-platform AI Workspace & Multi-Model Client",
   "main": "./out/main/index.js",
   "author": "ChatOne <dev@chatone.local>",

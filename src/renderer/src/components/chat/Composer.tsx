@@ -74,10 +74,12 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const workPanelOpen = useAppStore((s) => s.workPanelOpen)
   const quotedText = useAppStore((s) => s.quotedTextByConv[conversation.id] ?? null)
   const composerInsertRequest = useAppStore((s) => s.composerInsertRequest)
+  const composerClearRequest = useAppStore((s) => s.composerClearRequest)
 
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
   const setQuotedText = useAppStore((s) => s.setQuotedText)
   const clearComposerInsert = useAppStore((s) => s.clearComposerInsert)
+  const clearComposerClearRequest = useAppStore((s) => s.clearComposerClearRequest)
   const updateSettings = useAppStore((s) => s.updateSettings)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
@@ -163,6 +165,22 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     clearComposerInsert()
     requestAnimationFrame(() => textareaRef.current?.focus())
   }, [composerInsertRequest, clearComposerInsert])
+
+  useEffect(() => {
+    if (!composerClearRequest) return
+    const targetConvId = composerClearRequest.conversationId
+    draftsRef.current.set(targetConvId, '')
+    attachmentsByConvRef.current.set(targetConvId, [])
+    if (prevConvIdRef.current === targetConvId) {
+      setText('')
+      setCaretPos(0)
+      setAttachments([])
+      setLongPasteUndo(null)
+      setTurnNoteOpen(false)
+      setComposerError(null)
+    }
+    clearComposerClearRequest()
+  }, [composerClearRequest, clearComposerClearRequest])
 
   useEffect(() => {
     const dir = convSettings.workDir?.trim()
@@ -527,10 +545,11 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     const currentTurnNote = turnNote.trim()
     try {
       const res = await sendMessage(sentConvId, finalContent, currentAttachments, {
-        turnNote: currentTurnNote || undefined
+        turnNote: currentTurnNote || undefined,
+        clearComposerOnSuccess: true
       })
       if (!res.ok) {
-        if (prevConvIdRef.current === sentConvId) {
+        if (!res.needsApiKey && prevConvIdRef.current === sentConvId) {
           setComposerError(res.error || '发送失败，请检查模型服务商配置与网络后重试')
         }
         return
@@ -842,7 +861,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                       })
                         .then((res) => {
                           if (!res.ok) {
-                            if (prevConvIdRef.current === sentConvId) {
+                            if (!res.needsApiKey && prevConvIdRef.current === sentConvId) {
                               setComposerError(res.error || '发送失败')
                             }
                             return

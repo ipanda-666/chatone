@@ -15,10 +15,10 @@ export const BUILTIN_PROVIDERS: ProviderConfig[] = [
     enabled: true,
     isBuiltin: true,
     models: [
-      { id: 'gpt-4.1', name: 'GPT-4.1', capabilities: { vision: true, tools: true }, contextLength: 1000000 },
-      { id: 'gpt-4o', name: 'GPT-4o', capabilities: { vision: true, tools: true }, contextLength: 128000 },
-      { id: 'gpt-4o-mini', name: 'GPT-4o Mini', capabilities: { vision: true, tools: true }, contextLength: 128000 },
-      { id: 'o3-mini', name: 'o3-mini', capabilities: { reasoning: true, tools: true }, contextLength: 200000 }
+      { id: 'gpt-6.3-astra', name: 'GPT-6.3 Astra', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1050000 },
+      { id: 'gpt-6.2-sol', name: 'GPT-6.2 Sol', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1050000 },
+      { id: 'gpt-6.1-terra', name: 'GPT-6.1 Terra', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1050000 },
+      { id: 'gpt-6-luna', name: 'GPT-6 Luna', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1050000 }
     ]
   },
   {
@@ -30,9 +30,10 @@ export const BUILTIN_PROVIDERS: ProviderConfig[] = [
     enabled: true,
     isBuiltin: true,
     models: [
-      { id: 'claude-sonnet-4-20250514', name: 'Claude Sonnet 4', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 200000 },
-      { id: 'claude-3-7-sonnet-20250219', name: 'Claude 3.7 Sonnet', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 200000 },
-      { id: 'claude-3-5-haiku-20241022', name: 'Claude 3.5 Haiku', capabilities: { vision: true, tools: true }, contextLength: 200000 }
+      { id: 'claude-opus-5-6', name: 'Claude Opus 5.6', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
+      { id: 'claude-sonnet-5-6', name: 'Claude Sonnet 5.6', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
+      { id: 'claude-fable-5-2', name: 'Claude Fable 5.2', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
+      { id: 'claude-haiku-5-5', name: 'Claude Haiku 5.5', capabilities: { vision: true, tools: true }, contextLength: 1000000 }
     ]
   },
   {
@@ -44,9 +45,11 @@ export const BUILTIN_PROVIDERS: ProviderConfig[] = [
     enabled: true,
     isBuiltin: true,
     models: [
-      { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
-      { id: 'gemini-2.5-flash', name: 'Gemini 2.5 Flash', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
-      { id: 'gemini-2.0-flash', name: 'Gemini 2.0 Flash', capabilities: { vision: true, tools: true }, contextLength: 1000000 }
+      { id: 'gemini-4-carbon', name: 'Gemini 4 Carbon', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1048576 },
+      { id: 'gemini-4-neon', name: 'Gemini 4 Neon', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1048576 },
+      { id: 'gemini-helium', name: 'Gemini Helium', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1048576 },
+      { id: 'gemini-4-hydrogen', name: 'Gemini 4 Hydrogen', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1048576 },
+      { id: 'gemini-3.8-flash', name: 'Gemini 3.8 Flash', capabilities: { vision: true, tools: true }, contextLength: 1048576 }
     ]
   },
   {
@@ -58,8 +61,8 @@ export const BUILTIN_PROVIDERS: ProviderConfig[] = [
     enabled: true,
     isBuiltin: true,
     models: [
-      { id: 'deepseek-chat', name: 'DeepSeek V3 (Chat)', capabilities: { tools: true }, contextLength: 64000 },
-      { id: 'deepseek-reasoner', name: 'DeepSeek R1 (Reasoner)', capabilities: { reasoning: true }, contextLength: 64000 }
+      { id: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
+      { id: 'deepseek-v4-pro', name: 'DeepSeek V4 Pro', capabilities: { reasoning: true, tools: true }, contextLength: 1000000 }
     ]
   },
   {
@@ -71,9 +74,10 @@ export const BUILTIN_PROVIDERS: ProviderConfig[] = [
     enabled: true,
     isBuiltin: true,
     models: [
-      { id: 'deepseek-ai/DeepSeek-V3', name: 'DeepSeek-V3', capabilities: { tools: true }, contextLength: 64000 },
-      { id: 'deepseek-ai/DeepSeek-R1', name: 'DeepSeek-R1', capabilities: { reasoning: true }, contextLength: 64000 },
-      { id: 'Qwen/Qwen2.5-72B-Instruct', name: 'Qwen2.5-72B-Instruct', capabilities: { tools: true }, contextLength: 32000 },
+      { id: 'deepseek-ai/DeepSeek-V3.2', name: 'DeepSeek-V3.2', capabilities: { reasoning: true, tools: true }, contextLength: 128000 },
+      { id: 'Qwen/Qwen3.6-27B', name: 'Qwen3.6-27B', capabilities: { vision: true, tools: true }, contextLength: 262144 },
+      { id: 'Pro/zai-org/GLM-5.1', name: 'GLM-5.1', capabilities: { tools: true }, contextLength: 128000 },
+      { id: 'Pro/moonshotai/Kimi-K2.6', name: 'Kimi-K2.6', capabilities: { tools: true }, contextLength: 128000 },
       { id: 'BAAI/bge-m3', name: 'BGE-M3 (Embedding)', capabilities: { embedding: true }, contextLength: 8192 }
     ]
   },
@@ -86,9 +90,15 @@ export const BUILTIN_PROVIDERS: ProviderConfig[] = [
     enabled: true,
     isBuiltin: true,
     models: [
-      { id: 'anthropic/claude-sonnet-4', name: 'Claude Sonnet 4', capabilities: { vision: true, reasoning: true, tools: true } },
-      { id: 'openai/gpt-4.1', name: 'GPT-4.1', capabilities: { vision: true, tools: true } },
-      { id: 'google/gemini-2.5-pro', name: 'Gemini 2.5 Pro', capabilities: { vision: true, reasoning: true, tools: true } }
+      { id: 'anthropic/claude-opus-5.6', name: 'Claude Opus 5.6', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
+      { id: 'anthropic/claude-sonnet-5.6', name: 'Claude Sonnet 5.6', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1000000 },
+      { id: 'openai/gpt-6.3-astra', name: 'GPT-6.3 Astra', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1050000 },
+      { id: 'openai/gpt-6.2-sol', name: 'GPT-6.2 Sol', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1050000 },
+      { id: 'google/gemini-4-carbon', name: 'Gemini 4 Carbon', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1048576 },
+      { id: 'google/gemini-helium', name: 'Gemini Helium', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1048576 },
+      { id: 'google/gemini-3.8-flash', name: 'Gemini 3.8 Flash', capabilities: { vision: true, tools: true }, contextLength: 1048576 },
+      { id: 'deepseek/deepseek-v4.1-flash-1214', name: 'DeepSeek V4.1 Flash', capabilities: { vision: true, reasoning: true, tools: true }, contextLength: 1048576 },
+      { id: 'deepseek/deepseek-v4-pro', name: 'DeepSeek V4 Pro', capabilities: { reasoning: true, tools: true }, contextLength: 1048576 }
     ]
   },
   {
@@ -112,6 +122,46 @@ export const BUILTIN_PROVIDERS: ProviderConfig[] = [
     models: []
   }
 ]
+
+const LEGACY_BUILTIN_MODEL_IDS: Record<string, Set<string>> = {
+  openai: new Set(['gpt-4.1', 'gpt-4o', 'gpt-4o-mini', 'o3-mini']),
+  anthropic: new Set(['claude-sonnet-4-20250514', 'claude-3-7-sonnet-20250219', 'claude-3-5-haiku-20241022']),
+  gemini: new Set(['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-2.0-flash']),
+  deepseek: new Set(['deepseek-chat', 'deepseek-reasoner']),
+  siliconflow: new Set(['deepseek-ai/DeepSeek-V3', 'deepseek-ai/DeepSeek-R1', 'Qwen/Qwen2.5-72B-Instruct', 'BAAI/bge-m3']),
+  openrouter: new Set(['anthropic/claude-sonnet-4', 'openai/gpt-4.1', 'google/gemini-2.5-pro'])
+}
+
+export function providerNeedsApiKey(provider?: ProviderConfig): boolean {
+  if (!provider) return true
+  if (provider.protocol === 'ollama') return false
+  if (provider.id === 'lmstudio' && /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(provider.baseUrl || '')) {
+    return false
+  }
+  return !provider.apiKey?.trim()
+}
+
+export function upgradeBuiltinProviderModels(providers: ProviderConfig[]): {
+  providers: ProviderConfig[]
+  changed: boolean
+} {
+  let changed = false
+  const next = providers.map((p) => {
+    if (!p.isBuiltin) return p
+    const legacySet = LEGACY_BUILTIN_MODEL_IDS[p.id]
+    const builtin = BUILTIN_PROVIDERS.find((b) => b.id === p.id)
+    if (!legacySet || !builtin) return p
+    if (p.models.length === 0) return p
+    const allLegacy = p.models.every((m) => legacySet.has(m.id))
+    if (!allLegacy) return p
+    changed = true
+    return {
+      ...p,
+      models: builtin.models.map((m) => ({ ...m, capabilities: m.capabilities ? { ...m.capabilities } : undefined }))
+    }
+  })
+  return { providers: next, changed }
+}
 
 export const BUILTIN_PRESETS: AssistantPreset[] = [
   {
@@ -333,7 +383,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   autoGenerateTitle: true,
   autoCheckUpdates: true,
   defaultProviderId: 'deepseek',
-  defaultModelId: 'deepseek-chat',
+  defaultModelId: 'deepseek-flash',
   webSearch: {
     provider: 'duckduckgo',
     maxResults: 5,
