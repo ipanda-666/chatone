@@ -100,10 +100,17 @@ export async function corsSafeHttp(
     body?: string
     responseType?: 'text' | 'base64'
     timeoutMs?: number
+    maxResponseBytes?: number
+    signal?: AbortSignal
   } = {}
 ): Promise<SimpleHttpResult> {
   const method = (options.method || 'GET').toUpperCase()
   const timeoutMs = options.timeoutMs ?? 20000
+  const maxResponseBytes = options.maxResponseBytes
+
+  if (options.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
+  }
 
   if (hasChatOneNative()) {
     const res = await ChatOneNative.request({
@@ -118,8 +125,18 @@ export async function corsSafeHttp(
     for (const [k, v] of Object.entries(res.headers ?? {})) {
       lowerHeaders[k.toLowerCase()] = String(v)
     }
+    const contentLen = Number(lowerHeaders['content-length'])
+    if (maxResponseBytes && Number.isFinite(contentLen) && contentLen > maxResponseBytes) {
+      throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
+    }
     const bytes = res.base64 ? base64ToUint8(res.base64) : undefined
+    if (maxResponseBytes && bytes && bytes.byteLength > maxResponseBytes) {
+      throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
+    }
     const text = res.text || (bytes ? new TextDecoder('utf-8').decode(bytes) : '')
+    if (maxResponseBytes && !bytes && new TextEncoder().encode(text).byteLength > maxResponseBytes) {
+      throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
+    }
     return {
       status: res.status,
       ok: Boolean(res.ok),
@@ -151,10 +168,13 @@ export async function corsSafeHttp(
       readTimeout: timeoutMs,
       responseType: options.responseType === 'base64' ? 'arraybuffer' : 'text'
     })
-    const text = extractBodyString(res.data)
     const lowerHeaders: Record<string, string> = {}
     for (const [k, v] of Object.entries(res.headers ?? {})) {
       lowerHeaders[k.toLowerCase()] = String(v)
+    }
+    const text = extractBodyString(res.data)
+    if (maxResponseBytes && new TextEncoder().encode(text).byteLength > maxResponseBytes) {
+      throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
     }
     return {
       status: res.status,
@@ -165,19 +185,63 @@ export async function corsSafeHttp(
     }
   }
 
+  const fetchSignal = options.signal
+    ? AbortSignal.any([options.signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs)
   const res = await fetch(url, {
     method,
     headers: options.headers,
     body: options.body,
-    signal: AbortSignal.timeout(timeoutMs)
+    signal: fetchSignal
   })
   const lowerHeaders: Record<string, string> = {}
   res.headers.forEach((v, k) => {
     lowerHeaders[k.toLowerCase()] = v
   })
+  const contentLen = Number(lowerHeaders['content-length'])
+  if (maxResponseBytes && Number.isFinite(contentLen) && contentLen > maxResponseBytes) {
+    await res.body?.cancel().catch(() => {})
+    throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
+  }
+
+  const readBoundedBytes = async (): Promise<Uint8Array> => {
+    if (!maxResponseBytes || !res.body) {
+      const ab = await res.arrayBuffer()
+      const full = new Uint8Array(ab)
+      if (maxResponseBytes && full.byteLength > maxResponseBytes) {
+        throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
+      }
+      return full
+    }
+    const reader = res.body.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value) continue
+        total += value.byteLength
+        if (total > maxResponseBytes) {
+          await reader.cancel().catch(() => {})
+          throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const out = new Uint8Array(total)
+    let offset = 0
+    for (const c of chunks) {
+      out.set(c, offset)
+      offset += c.byteLength
+    }
+    return out
+  }
+
   if (options.responseType === 'base64') {
-    const ab = await res.arrayBuffer()
-    const bytes = new Uint8Array(ab)
+    const bytes = await readBoundedBytes()
     return {
       status: res.status,
       ok: res.ok,
@@ -187,7 +251,9 @@ export async function corsSafeHttp(
       bytes
     }
   }
-  const text = await res.text()
+  const text = maxResponseBytes
+    ? new TextDecoder('utf-8').decode(await readBoundedBytes())
+    : await res.text()
   return {
     status: res.status,
     ok: res.ok,

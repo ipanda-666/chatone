@@ -1,7 +1,60 @@
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig, externalizeDepsPlugin } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import type { Plugin } from 'vite'
+
+const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { version: string }
+
+const DESKTOP_PROD_CSP =
+  "default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https: http:; frame-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https: http: ws: wss:;"
+
+function tightenProdCspPlugin(csp: string): Plugin {
+  return {
+    name: 'chatone-tighten-prod-csp',
+    apply: 'build',
+    transformIndexHtml(html) {
+      return html.replace(
+        /<meta\s+http-equiv=["']Content-Security-Policy["']\s+content=(?:"[^"]*"|'[^']*')\s*\/?>/i,
+        `<meta http-equiv="Content-Security-Policy" content="${csp}" />`
+      )
+    }
+  }
+}
+
+function katexWoff2OnlyPlugin(): Plugin {
+  const stripFallbackFontSrc = (css: string): string =>
+    css.replace(
+      /@font-face\s*\{[^}]*KaTeX_[^}]*\}/gi,
+      (block) =>
+        block
+          .replace(/,\s*url\([^)]+\.(?:woff|ttf)(?:\?[^)]*)?\)\s*format\([^)]+\)/gi, '')
+          .replace(/url\([^)]+\.(?:woff|ttf)(?:\?[^)]*)?\)\s*format\([^)]+\)\s*,\s*/gi, '')
+    )
+
+  return {
+    name: 'chatone-katex-woff2-only',
+    apply: 'build',
+    enforce: 'pre',
+    transform(code, id) {
+      if (id.includes('katex') && id.endsWith('.css')) {
+        return { code: stripFallbackFontSrc(code), map: null }
+      }
+      return null
+    },
+    generateBundle(_options, bundle) {
+      for (const [fileName, item] of Object.entries(bundle)) {
+        if (item.type === 'asset' && fileName.endsWith('.css') && typeof item.source === 'string') {
+          item.source = stripFallbackFontSrc(item.source)
+        }
+        if (item.type === 'asset' && /KaTeX_.*\.(?:woff|ttf)$/i.test(fileName)) {
+          delete bundle[fileName]
+        }
+      }
+    }
+  }
+}
 
 export default defineConfig({
   main: {
@@ -21,12 +74,55 @@ export default defineConfig({
     }
   },
   renderer: {
-    resolve: {
-      alias: {
-        '@': resolve('src/renderer/src'),
-        '@shared': resolve('src/shared')
-      }
+    publicDir: false,
+    define: {
+      __CHATONE_APP_VERSION__: JSON.stringify(pkg.version),
+      __CHATONE_IS_WEB_BUILD__: 'false'
     },
-    plugins: [react(), tailwindcss()]
+    resolve: {
+      alias: [
+        {
+          find: /^\.\/mobileBridge(?:\.ts)?$/,
+          replacement: resolve('src/renderer/src/lib/desktopMobileBridgeStub.ts')
+        },
+        { find: '@', replacement: resolve('src/renderer/src') },
+        { find: '@shared', replacement: resolve('src/shared') }
+      ]
+    },
+    plugins: [
+      react(),
+      tailwindcss(),
+      tightenProdCspPlugin(DESKTOP_PROD_CSP),
+      katexWoff2OnlyPlugin()
+    ],
+    build: {
+      minify: 'esbuild',
+      target: 'es2022',
+      sourcemap: false,
+      rollupOptions: {
+        output: {
+          manualChunks(id) {
+            const norm = id.replace(/\\/g, '/')
+            if (!norm.includes('/node_modules/')) return undefined
+            if (
+              /\/node_modules\/(react|react-dom|scheduler|zustand|lucide-react)\//.test(norm)
+            ) {
+              return 'react-vendor'
+            }
+            if (/\/node_modules\/katex\//.test(norm)) {
+              return 'katex-vendor'
+            }
+            if (
+              /\/node_modules\/(react-markdown|remark-|rehype-|unified|mdast-|hast-|micromark|highlight\.js|property-information|vfile|unist-|decode-named-character-reference|character-entities|bail|trough|is-plain-obj|space-separated-tokens|comma-separated-tokens|html-void-elements|parse-entities|stringify-entities|devlop|zwitch|estree-util-|ccount|longest-streak|markdown-table|trim-lines)/.test(
+                norm
+              )
+            ) {
+              return 'markdown-vendor'
+            }
+            return undefined
+          }
+        }
+      }
+    }
   }
 })

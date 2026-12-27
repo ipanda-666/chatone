@@ -18,6 +18,7 @@ import {
   Loader2,
   Minimize2,
   MessageSquarePlus,
+  MoreHorizontal,
   Palette,
   PanelLeftOpen,
   Search,
@@ -52,6 +53,9 @@ export const ChatView: React.FC = () => {
   const promptPreviewOpen = useAppStore((s) => s.promptPreviewOpen)
   const memoryTableModalOpen = useAppStore((s) => s.memoryTableModalOpen)
   const turnNoteByConv = useAppStore((s) => s.turnNoteByConv)
+  const memoryTableStatus = useAppStore((s) =>
+    s.activeConversationId ? s.memoryTableStatusByConv[s.activeConversationId] : undefined
+  )
 
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const setSettingsTab = useAppStore((s) => s.setSettingsTab)
@@ -83,6 +87,7 @@ export const ChatView: React.FC = () => {
   const [modelSearch, setModelSearch] = useState('')
   const [paramsOpen, setParamsOpen] = useState(false)
   const [tokenPopoverOpen, setTokenPopoverOpen] = useState(false)
+  const [moreMenuOpen, setMoreMenuOpen] = useState(false)
   const [compactBusy, setCompactBusy] = useState(false)
   const [themeMenuOpen, setThemeMenuOpen] = useState(false)
   const [exportOpen, setExportOpen] = useState(false)
@@ -92,16 +97,34 @@ export const ChatView: React.FC = () => {
   const [findOpen, setFindOpen] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findIndex, setFindIndex] = useState(0)
+  const [wallpaperFailedUrl, setWallpaperFailedUrl] = useState<string | null>(null)
 
   const modelRef = useRef<HTMLDivElement>(null)
   const paramsRef = useRef<HTMLDivElement>(null)
   const tokenRef = useRef<HTMLDivElement>(null)
   const themeMenuRef = useRef<HTMLDivElement>(null)
   const exportRef = useRef<HTMLDivElement>(null)
+  const moreMenuRef = useRef<HTMLDivElement>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const autoScrollRef = useRef(true)
   const exportTimerRef = useRef<number | null>(null)
+  const lastTokenStatsRef = useRef<{
+    convId: string
+    sysTokens: number
+    memTokens: number
+    tableTokens: number
+    triggerTokens: number
+    histTokens: number
+    attachmentTokens: number
+    turnNoteTokens: number
+    matchedTriggerCount: number
+    truncatedMemCount: number
+    truncatedTableRowCount: number
+    total: number
+    limit: number
+    pct: number
+  } | null>(null)
 
   useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
@@ -119,6 +142,9 @@ export const ChatView: React.FC = () => {
       }
       if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
         setExportOpen(false)
+      }
+      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+        setMoreMenuOpen(false)
       }
     }
     document.addEventListener('mousedown', onDocClick)
@@ -217,6 +243,7 @@ export const ChatView: React.FC = () => {
   }, [memories, activeConv?.id, activeConv?.settings.disableGlobalMemory, settings.enableGlobalMemory])
 
   const activeTurnNote = activeConv ? (turnNoteByConv[activeConv.id] ?? '') : ''
+  const isActiveStreaming = Boolean(activeStreaming)
 
   const tokenStats = useMemo(() => {
     const limit = currentModelInfo?.contextLength || 64000
@@ -237,6 +264,17 @@ export const ChatView: React.FC = () => {
         pct: 0
       }
     }
+    // Skip expensive full prompt re-assembly on every streaming token unless popover/preview is open
+    if (
+      isActiveStreaming &&
+      !tokenPopoverOpen &&
+      !moreMenuOpen &&
+      !promptPreviewOpen &&
+      lastTokenStatsRef.current &&
+      lastTokenStatsRef.current.convId === activeConv.id
+    ) {
+      return lastTokenStatsRef.current
+    }
     const preview = assemblePromptPreview({
       conversationId: activeConv.id,
       messages: activeConv.messages,
@@ -250,7 +288,8 @@ export const ChatView: React.FC = () => {
       globalRegexRules: settings.regexRules,
       turnNote: activeTurnNote,
       osName: detectRuntimeOsName(),
-      modelId: currentModelId || ''
+      modelId: currentModelId || '',
+      assistantName: activePreset?.name
     })
     const {
       sysTokens,
@@ -263,7 +302,8 @@ export const ChatView: React.FC = () => {
       total
     } = preview.tokenBreakdown
     const pct = Math.min(100, Math.round((total / limit) * 100))
-    return {
+    const computed = {
+      convId: activeConv.id,
       sysTokens,
       memTokens,
       tableTokens,
@@ -278,14 +318,24 @@ export const ChatView: React.FC = () => {
       limit,
       pct
     }
+    lastTokenStatsRef.current = computed
+    return computed
   }, [
+    isActiveStreaming,
+    tokenPopoverOpen,
+    moreMenuOpen,
+    promptPreviewOpen,
     settings.useGlobalSystemPrompt,
     settings.globalSystemPrompt,
     settings.enableGlobalMemory,
     settings.memoryMaxCount,
     settings.memoryCharBudget,
     settings.regexRules,
-    activeConv,
+    activeConv?.id,
+    isActiveStreaming ? null : activeConv?.messages,
+    activeConv?.settings,
+    activeConv?.memoryTables,
+    activePreset?.name,
     memories,
     activeTurnNote,
     currentModelId,
@@ -303,6 +353,8 @@ export const ChatView: React.FC = () => {
       )
       .map((m) => m.id)
   }, [findQuery, activeConv?.messages])
+
+  const findMatchSet = useMemo(() => new Set(findMatches), [findMatches])
 
   const activeMatchMsgId =
     findMatches.length > 0 ? findMatches[((findIndex % findMatches.length) + findMatches.length) % findMatches.length] : null
@@ -441,10 +493,18 @@ export const ChatView: React.FC = () => {
 
   const handleCompactHistory = async () => {
     if (!activeConv || compactBusy) return
+    if (
+      !window.confirm(
+        '确定要将早期消息压缩为一条前情提要吗？原早期消息会被合并替换，且无法撤销。'
+      )
+    ) {
+      return
+    }
     setCompactBusy(true)
     try {
       const res = await compactConversationHistory(activeConv.id)
       setTokenPopoverOpen(false)
+      setMoreMenuOpen(false)
       showExportNotice(`已压缩 ${res.compactedCount} 条早期记录`)
     } catch (err) {
       showExportNotice(err instanceof Error ? err.message : '压缩失败')
@@ -453,14 +513,17 @@ export const ChatView: React.FC = () => {
     }
   }
 
+  const hasMemoryTableError = Boolean(memoryTableStatus?.failed || memoryTableStatus?.error)
+  const wallpaperImgBroken = Boolean(!isCssWallpaper && wallpaperUrl && wallpaperFailedUrl === wallpaperUrl)
+
   return (
     <div
       className={cn(
         'chatone-chat-view relative flex flex-1 flex-col min-w-0 h-full bg-[var(--bg-app)] overflow-hidden',
-        wallpaperUrl && 'chatone-has-wallpaper'
+        wallpaperUrl && !wallpaperImgBroken && 'chatone-has-wallpaper'
       )}
     >
-      {wallpaperUrl && (
+      {wallpaperUrl && !wallpaperImgBroken && (
         <div
           aria-hidden="true"
           className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
@@ -479,6 +542,7 @@ export const ChatView: React.FC = () => {
             <img
               src={wallpaperUrl}
               alt=""
+              onError={() => setWallpaperFailedUrl(wallpaperUrl)}
               className={cn('h-full w-full', wallpaperFit === 'contain' ? 'object-contain' : 'object-cover')}
               style={{
                 opacity: wallpaperOpacity,
@@ -499,8 +563,8 @@ export const ChatView: React.FC = () => {
       {/* Top Header */}
       <header
         className={cn(
-          'chatone-chat-header relative flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3 @md:px-4 py-2.5 backdrop-blur-md z-10',
-          wallpaperUrl ? 'bg-[var(--bg-app)]/70' : 'bg-[var(--bg-app)]/80'
+          'chatone-chat-header relative flex items-center justify-between gap-1.5 @md:gap-2 border-b border-[var(--border-subtle)] px-2.5 @md:px-4 py-2 @md:py-2.5 backdrop-blur-md z-10',
+          wallpaperUrl && !wallpaperImgBroken ? 'bg-[var(--bg-app)]/70' : 'bg-[var(--bg-app)]/80'
         )}
       >
         <div className="flex items-center gap-1.5 @md:gap-2 min-w-0 flex-1">
@@ -514,17 +578,17 @@ export const ChatView: React.FC = () => {
           </button>
 
           {/* Searchable Provider/Model Selector */}
-          <div className="relative min-w-0 shrink" ref={modelRef}>
+          <div className="relative min-w-0 flex-1 @md:flex-none @md:shrink" ref={modelRef}>
             <button
               type="button"
               onClick={() => {
                 setModelDropdownOpen((v) => !v)
                 setModelSearch('')
               }}
-              className="flex w-full items-center gap-1.5 @sm:gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-teal-600/40 dark:hover:border-teal-400/40 px-2.5 @sm:px-3.5 py-1.5 text-xs shadow-2xs transition-colors max-w-[240px] @lg:max-w-[280px] whitespace-nowrap"
+              className="flex w-full items-center gap-1.5 @sm:gap-2 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] hover:border-teal-600/40 dark:hover:border-teal-400/40 px-2.5 @sm:px-3.5 py-1.5 text-xs shadow-2xs transition-colors @md:max-w-[240px] @lg:max-w-[280px] whitespace-nowrap"
             >
               <span className="h-1.5 w-1.5 rounded-full bg-teal-600 dark:bg-teal-400 flex-shrink-0" />
-              <span className="truncate font-semibold text-[var(--text-primary)]">
+              <span className="min-w-0 flex-1 truncate text-left font-semibold text-[var(--text-primary)]">
                 {currentModelInfo?.name || currentModelId}
               </span>
               {currentProvider && (
@@ -536,7 +600,7 @@ export const ChatView: React.FC = () => {
             </button>
 
             {modelDropdownOpen && (
-              <div className="absolute left-0 top-10 z-30 w-[min(20rem,calc(100vw-5rem))] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden">
+              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:left-0 md:top-10 z-40 md:w-80 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden">
                 <div className="border-b border-[var(--border-subtle)] p-2">
                   <div className="relative">
                     <Search className="h-3.5 w-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
@@ -628,7 +692,7 @@ export const ChatView: React.FC = () => {
             onClick={() => setPresetDrawerOpen(!presetDrawerOpen)}
             title="打开/关闭预设与提示词工作台"
             className={cn(
-              'flex min-w-0 shrink items-center gap-1.5 rounded-full border px-2.5 @sm:px-3 py-1.5 text-xs transition-colors max-w-[180px] @lg:max-w-[240px] whitespace-nowrap',
+              'flex shrink-0 items-center gap-1 @sm:gap-1.5 rounded-full border px-2 @sm:px-3 py-1.5 text-xs transition-colors max-w-[112px] @sm:max-w-[160px] @lg:max-w-[240px] whitespace-nowrap',
               presetDrawerOpen ||
                 activeConv.settings.systemPrompt ||
                 activeEntryCount > 0 ||
@@ -661,8 +725,8 @@ export const ChatView: React.FC = () => {
             </span>
           )}
 
-          {/* Live Context Token Pill (accessible on both desktop & small screens) */}
-          <div className="relative" ref={tokenRef}>
+          {/* Live Context Token Pill */}
+          <div className="relative hidden @lg:block" ref={tokenRef}>
             <button
               type="button"
               onClick={() => setTokenPopoverOpen((v) => !v)}
@@ -686,7 +750,7 @@ export const ChatView: React.FC = () => {
             </button>
 
             {tokenPopoverOpen && (
-              <div className="absolute right-0 top-9 z-30 w-[min(17.5rem,calc(100vw-3rem))] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-xl space-y-2.5">
+              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:right-0 md:top-9 z-40 md:w-72 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-xl space-y-2.5">
                 <div className="flex items-center justify-between font-semibold text-[var(--text-primary)]">
                   <span>上下文用量估算</span>
                   <span className="font-mono text-[11px] text-[var(--text-muted)]">
@@ -793,7 +857,7 @@ export const ChatView: React.FC = () => {
             }}
             title="在当前对话中搜索消息 (Ctrl+F)"
             className={cn(
-              'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 py-1.5 text-xs transition-colors',
+              'hidden @lg:flex items-center gap-1 whitespace-nowrap shrink-0 rounded-lg px-2 py-1.5 text-xs transition-colors',
               findOpen
                 ? 'chatone-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
@@ -803,7 +867,7 @@ export const ChatView: React.FC = () => {
           </button>
 
           {/* Parameters Popover */}
-          <div className="relative" ref={paramsRef}>
+          <div className="relative hidden @lg:block" ref={paramsRef}>
             <button
               type="button"
               onClick={() => setParamsOpen((v) => !v)}
@@ -820,7 +884,7 @@ export const ChatView: React.FC = () => {
             </button>
 
             {paramsOpen && (
-              <div className="absolute right-0 top-10 z-30 w-[min(18rem,calc(100vw-5rem))] max-h-[min(26rem,75vh)] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-4 space-y-3.5 text-xs">
+              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:right-0 md:top-10 z-40 md:w-72 max-h-[min(26rem,75vh)] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-4 space-y-3.5 text-xs">
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[var(--text-primary)]">
                     对话推理参数
@@ -943,7 +1007,7 @@ export const ChatView: React.FC = () => {
           </div>
 
           {/* Quick Theme / Wallpaper Switcher */}
-          <div className="relative" ref={themeMenuRef}>
+          <div className="relative hidden @lg:block" ref={themeMenuRef}>
             <button
               type="button"
               onClick={() => setThemeMenuOpen((v) => !v)}
@@ -960,7 +1024,7 @@ export const ChatView: React.FC = () => {
             </button>
 
             {themeMenuOpen && (
-              <div className="absolute right-0 top-10 z-30 w-64 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl">
+              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:right-0 md:top-10 z-40 md:w-64 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl">
                 <div className="mb-1.5 flex items-center justify-between px-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                   <span>快速氛围换肤</span>
                   {wallpaperUrl && (
@@ -1017,7 +1081,7 @@ export const ChatView: React.FC = () => {
           </div>
 
           {/* Export Dropdown */}
-          <div className="relative" ref={exportRef}>
+          <div className="relative hidden @lg:block" ref={exportRef}>
             <button
               type="button"
               onClick={() => setExportOpen((v) => !v)}
@@ -1029,7 +1093,7 @@ export const ChatView: React.FC = () => {
             </button>
 
             {exportOpen && (
-              <div className="absolute right-0 top-10 z-30 w-36 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl py-1 text-xs">
+              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:right-0 md:top-10 z-40 md:w-36 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl py-1 text-xs">
                 {(
                   [
                     ['markdown', 'Markdown (.md)'],
@@ -1058,7 +1122,7 @@ export const ChatView: React.FC = () => {
             type="button"
             onClick={() => openSubagentModal(parentConv ? parentConv.id : activeConv.id)}
             title="开启隔离支线 / 子 Agent（不污染主窗口上下文）"
-            className="flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 @lg:px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-teal-600/35 hover:text-teal-800 dark:hover:text-teal-200 transition-colors"
+            className="hidden @lg:flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 @lg:px-2.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:border-teal-600/35 hover:text-teal-800 dark:hover:text-teal-200 transition-colors"
           >
             <GitBranch className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
             <span className="hidden @lg:inline">子 Agent</span>
@@ -1068,15 +1132,24 @@ export const ChatView: React.FC = () => {
           <button
             type="button"
             onClick={() => setMemoryDrawerOpen(!memoryDrawerOpen)}
-            title="打开/关闭全局跨对话共享记忆库"
+            title={
+              hasMemoryTableError
+                ? `记忆库（记忆表自动更新失败：${memoryTableStatus?.error || '请点击查看'}）`
+                : '打开/关闭全局跨对话共享记忆库'
+            }
             className={cn(
-              'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
+              'relative flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               memoryDrawerOpen
                 ? 'chatone-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
             )}
           >
-            <BrainCircuit className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+            <span className="relative">
+              <BrainCircuit className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+              {hasMemoryTableError && (
+                <span className="absolute -right-1 -top-1 h-2 w-2 rounded-full bg-rose-500 ring-2 ring-[var(--bg-app)]" />
+              )}
+            </span>
             <span className="hidden @xl:inline">记忆</span>
             {enabledMemoryCount > 0 && (
               <span className="chatone-accent-pill rounded-full border px-1.5 py-0.5 text-[10px] font-semibold">
@@ -1091,7 +1164,7 @@ export const ChatView: React.FC = () => {
             onClick={handleToggleArtifact}
             title="打开/关闭实时预览抽屉 (Artifacts)"
             className={cn(
-              'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
+              'hidden @lg:flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               artifact.open
                 ? 'chatone-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
@@ -1107,7 +1180,7 @@ export const ChatView: React.FC = () => {
             onClick={() => setWorkPanelOpen(!workPanelOpen)}
             title="打开/关闭工作区面板"
             className={cn(
-              'flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
+              'hidden @lg:flex items-center gap-1 whitespace-nowrap shrink-0 rounded-full px-2 @lg:px-2.5 py-1.5 text-xs font-medium transition-colors',
               workPanelOpen
                 ? 'chatone-accent-pill border'
                 : 'text-[var(--text-secondary)] hover:bg-stone-900/[0.05] dark:hover:bg-white/[0.06]'
@@ -1116,6 +1189,269 @@ export const ChatView: React.FC = () => {
             <FolderOpen className="h-3.5 w-3.5 shrink-0" />
             <span className="hidden @2xl:inline">工作区</span>
           </button>
+
+          {/* Compact Mobile / Narrow Overflow Menu (< @lg) */}
+          <div className="relative @lg:hidden" ref={moreMenuRef}>
+            <button
+              type="button"
+              onClick={() => setMoreMenuOpen((v) => !v)}
+              title="更多功能"
+              aria-label="更多功能"
+              className={cn(
+                'flex h-8 w-8 items-center justify-center rounded-full border transition-colors',
+                moreMenuOpen
+                  ? 'chatone-accent-pill border'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+              )}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+
+            {moreMenuOpen && (
+              <>
+                <div
+                  onClick={() => setMoreMenuOpen(false)}
+                  className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[1px]"
+                />
+                <div className="fixed inset-x-3 bottom-16 max-h-[75dvh] overflow-y-auto z-40 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-2xl space-y-3 text-xs">
+                  <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
+                    <span className="font-semibold text-[var(--text-primary)]">更多工具与对话设置</span>
+                    <button
+                      type="button"
+                      onClick={() => setMoreMenuOpen(false)}
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-muted)]"
+                    >
+                      <X className="h-4 w-4" />
+                    </button>
+                  </div>
+
+                  {/* Quick Actions Grid */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false)
+                        setFindOpen(true)
+                        requestAnimationFrame(() => findInputRef.current?.focus())
+                      }}
+                      className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-3 py-2 text-left font-medium text-[var(--text-primary)]"
+                    >
+                      <Search className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span>搜索消息</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false)
+                        setPromptPreviewOpen(true)
+                      }}
+                      className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-3 py-2 text-left font-medium text-[var(--text-primary)]"
+                    >
+                      <Eye className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                      <span>提示词预览</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false)
+                        openSubagentModal(parentConv ? parentConv.id : activeConv.id)
+                      }}
+                      className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-3 py-2 text-left font-medium text-[var(--text-primary)]"
+                    >
+                      <GitBranch className="h-3.5 w-3.5 shrink-0 text-teal-600 dark:text-teal-400" />
+                      <span>开启子 Agent</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false)
+                        setWorkPanelOpen(!workPanelOpen)
+                      }}
+                      className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-3 py-2 text-left font-medium text-[var(--text-primary)]"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span>工作区面板</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMoreMenuOpen(false)
+                        handleToggleArtifact()
+                      }}
+                      className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-3 py-2 text-left font-medium text-[var(--text-primary)]"
+                    >
+                      <Code2 className="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                      <span>实时预览</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={compactBusy || activeConv.messages.length <= 6}
+                      onClick={() => void handleCompactHistory()}
+                      className="flex items-center gap-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-3 py-2 text-left font-medium text-[var(--text-primary)] disabled:opacity-45"
+                    >
+                      {compactBusy ? (
+                        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
+                      ) : (
+                        <Minimize2 className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+                      )}
+                      <span>压缩早期前情</span>
+                    </button>
+                  </div>
+
+                  {/* Token Summary */}
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/30 p-2.5 text-[11px] space-y-1">
+                    <div className="flex items-center justify-between font-medium text-[var(--text-primary)]">
+                      <span>上下文估算</span>
+                      <span className="font-mono text-[var(--text-muted)]">
+                        ~{formatTokenCount(tokenStats.total)} / {formatTokenCount(tokenStats.limit)} ({tokenStats.pct}%)
+                      </span>
+                    </div>
+                    <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
+                      <div
+                        className={cn('h-full rounded-full', tokenStats.pct >= 80 ? 'bg-amber-500' : '')}
+                        style={{
+                          width: `${Math.max(4, tokenStats.pct)}%`,
+                          ...(tokenStats.pct < 80 ? { backgroundColor: 'var(--accent)' } : {})
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  {/* Parameters */}
+                  <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
+                    <div className="flex items-center justify-between">
+                      <span className="font-medium text-[var(--text-secondary)]">推理参数</span>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void updateConversationSettings(activeConv.id, {
+                            temperature: 0.7,
+                            topP: undefined,
+                            maxTokens: undefined,
+                            contextMessages: 16
+                          })
+                        }
+                        className="text-[11px] text-teal-700 hover:underline dark:text-teal-400"
+                      >
+                        恢复默认
+                      </button>
+                    </div>
+                    <div className="grid grid-cols-2 gap-3 text-[11px]">
+                      <label className="space-y-1">
+                        <div className="flex justify-between text-[var(--text-muted)]">
+                          <span>温度</span>
+                          <span className="font-mono">{(activeConv.settings.temperature ?? 0.7).toFixed(2)}</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={0}
+                          max={2}
+                          step={0.05}
+                          value={activeConv.settings.temperature ?? 0.7}
+                          onChange={(e) =>
+                            void updateConversationSettings(activeConv.id, {
+                              temperature: parseFloat(e.target.value)
+                            })
+                          }
+                          className="w-full accent-teal-600"
+                        />
+                      </label>
+                      <label className="space-y-1">
+                        <div className="flex justify-between text-[var(--text-muted)]">
+                          <span>上下文</span>
+                          <span className="font-mono">{activeConv.settings.contextMessages ?? 16} 条</span>
+                        </div>
+                        <input
+                          type="range"
+                          min={2}
+                          max={60}
+                          step={2}
+                          value={activeConv.settings.contextMessages ?? 16}
+                          onChange={(e) =>
+                            void updateConversationSettings(activeConv.id, {
+                              contextMessages: parseInt(e.target.value, 10)
+                            })
+                          }
+                          className="w-full accent-teal-600"
+                        />
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* Theme & Export */}
+                  <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2.5">
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-medium text-[var(--text-secondary)]">皮肤与壁纸</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setMoreMenuOpen(false)
+                          setSettingsTab('beautify')
+                          setActiveTab('settings')
+                        }}
+                        className="text-teal-700 hover:underline dark:text-teal-400"
+                      >
+                        更多美化 →
+                      </button>
+                    </div>
+                    <div className="flex gap-1.5 overflow-x-auto pb-0.5">
+                      {THEME_PACKS.map((pack) => {
+                        const selected = (settings.themePackId || 'default') === pack.id
+                        return (
+                          <button
+                            key={pack.id}
+                            type="button"
+                            onClick={() => {
+                              void updateSettings({ themePackId: pack.id })
+                              setMoreMenuOpen(false)
+                            }}
+                            className={cn(
+                              'shrink-0 flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px]',
+                              selected
+                                ? 'chatone-accent-pill font-semibold'
+                                : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/35'
+                            )}
+                          >
+                            <span
+                              className="h-2.5 w-2.5 rounded-full border border-black/15"
+                              style={{ backgroundColor: pack.swatches[1] }}
+                            />
+                            <span>{pack.name}</span>
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 border-t border-[var(--border-subtle)] pt-2.5">
+                    <div className="text-[11px] font-medium text-[var(--text-secondary)]">导出当前对话</div>
+                    <div className="grid grid-cols-4 gap-1.5">
+                      {(
+                        [
+                          ['markdown', 'MD'],
+                          ['html', 'HTML'],
+                          ['doc', 'Word'],
+                          ['json', 'JSON']
+                        ] as const
+                      ).map(([fmt, label]) => (
+                        <button
+                          key={fmt}
+                          type="button"
+                          onClick={() => {
+                            setMoreMenuOpen(false)
+                            void handleExport(fmt)
+                          }}
+                          className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 py-1.5 text-[11px] font-medium text-[var(--text-primary)]"
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </>
+            )}
+          </div>
         </div>
       </header>
 
@@ -1227,7 +1563,7 @@ export const ChatView: React.FC = () => {
               ) : (
                 <CornerUpLeft className="h-3 w-3 shrink-0" />
               )}
-              <span>{handoffBusy ? '总结回传中...' : '总结回传主对话'}</span>
+              <span>{handoffBusy ? '总结回传中...' : '回传主对话（存全局记忆）'}</span>
             </button>
           </div>
         </div>
@@ -1399,7 +1735,9 @@ export const ChatView: React.FC = () => {
                         setActiveTab('settings')
                         return
                       }
-                      void sendMessage(activeConv.id, starter.prompt)
+                      void sendMessage(activeConv.id, starter.prompt).then((res) => {
+                        if (!res.ok && res.error) showExportNotice(res.error)
+                      })
                     }}
                     className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)]/85 backdrop-blur-xs px-3 py-1.5 text-xs text-[var(--text-secondary)] shadow-2xs transition-all hover:-translate-y-0.5 hover:border-teal-600/40 hover:text-[var(--text-primary)]"
                   >
@@ -1411,7 +1749,7 @@ export const ChatView: React.FC = () => {
           ) : (
             <div className="mx-auto max-w-4xl space-y-6 pb-4">
               {activeConv.messages.map((msg, idx) => {
-                const isMatch = findOpen && findQuery.trim() && findMatches.includes(msg.id)
+                const isMatch = findOpen && findQuery.trim() && findMatchSet.has(msg.id)
                 const searchMatch = isMatch
                   ? activeMatchMsgId === msg.id
                     ? 'active'

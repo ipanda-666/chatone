@@ -10,13 +10,19 @@
     "url": "https://github.com/ipanda-666/chatone.git"
   },
   "homepage": "https://github.com/ipanda-666/chatone",
+  "packageManager": "pnpm@12.4.1",
+  "engines": {
+    "node": ">=22.0.0"
+  },
   "scripts": {
     "dev": "electron-vite dev",
     "build": "electron-vite build",
     "preview": "electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "build:mobile": "vite build --config vite.config.mobile.ts",
-    "cap:sync": "npx cap sync android",
+    "build:web": "node scripts/build-web.mjs",
+    "package:web": "node scripts/build-web.mjs --zip",
+    "cap:sync": "pnpm exec cap sync android",
     "package:apk": "node scripts/build-apk.mjs",
     "package:win": "electron-vite build && electron-builder --win",
     "package:mac": "electron-vite build && electron-builder --mac",
@@ -29,7 +35,7 @@
     "jszip": "^3.10.1",
     "mammoth": "^1.9.0",
     "pdfjs-dist": "^4.10.38",
-    "undici": "^8.14.1",
+    "undici": "^7.0.0",
     "webdav": "^5.8.0",
     "xlsx": "^0.18.5"
   },

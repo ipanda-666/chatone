@@ -1,11 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import { applyPromptVariables } from '@shared/presets'
 import {
-  applySafeRegexRules,
+  applySafeRegexRulesOutsideCode,
   buildUserTextWithAttachments,
   collectActiveInjections,
   compactOldHtmlBoilerplate,
   formatTurnNoteBlock,
+  sanitizeUserMessageForPrompt,
   selectMemoriesAndTablesForInjection,
   type ActiveInjection
 } from '@shared/promptAssembly'
@@ -103,6 +104,25 @@ function buildHeaders(provider: ProviderConfig, extra?: Record<string, string>):
 
 function sanitizeToolName(raw: string): string {
   return raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 44)
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function parseToolArgs(raw: string, toolName: string, prefix = '模型工具'): Record<string, unknown> {
+  const trimmed = raw.trim()
+  if (!trimmed) return {}
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(trimmed)
+  } catch {
+    throw new Error(`${prefix} "${toolName}" 返回的参数 JSON 解析失败`)
+  }
+  if (!isPlainObject(parsed)) {
+    throw new Error(`${prefix} "${toolName}" 返回的参数必须是 JSON 对象`)
+  }
+  return parsed
 }
 
 function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
@@ -681,14 +701,13 @@ export class StreamEngine {
 
       const baseLoopMessages: LoopMsg[] = filteredMessages.map((m, i) => {
         if (m.role === 'user') {
-          const transformed = applySafeRegexRules(m.content, combinedRegexRules, 'prompt').output
           return {
             role: 'user',
-            msg: transformed !== m.content ? { ...m, content: transformed } : m
+            msg: sanitizeUserMessageForPrompt(m, combinedRegexRules).msg
           }
         }
         const raw = compactedFlags[i] ? compactOldHtmlBoilerplate(m.content) : m.content
-        const transformed = applySafeRegexRules(raw, combinedRegexRules, 'prompt').output
+        const transformed = applySafeRegexRulesOutsideCode(raw, combinedRegexRules, 'prompt').output
         return { role: 'assistant', content: transformed }
       })
 
@@ -1086,17 +1105,11 @@ export class StreamEngine {
 
     const toolCalls: ParsedToolCall[] = Array.from(toolAcc.values())
       .sort((a, b) => a.order - b.order)
-      .map((t) => {
-        let args: Record<string, unknown> = {}
-        if (t.argsText.trim()) {
-          try {
-            args = JSON.parse(t.argsText) as Record<string, unknown>
-          } catch {
-            throw new Error(`模型工具 "${t.name}" 返回的参数 JSON 解析失败`)
-          }
-        }
-        return { id: t.id, apiName: t.name, args }
-      })
+      .map((t) => ({
+        id: t.id,
+        apiName: t.name,
+        args: parseToolArgs(t.argsText, t.name, '模型工具')
+      }))
 
     return { text: fullText, reasoning: fullReasoning, toolCalls }
   }
@@ -1212,14 +1225,7 @@ export class StreamEngine {
       } else if (type === 'response.output_item.done') {
         const item = json.item as { type?: string; call_id?: string; name?: string; arguments?: string } | undefined
         if (item?.type === 'function_call' && item.name) {
-          let args: Record<string, unknown> = {}
-          if (item.arguments?.trim()) {
-            try {
-              args = JSON.parse(item.arguments) as Record<string, unknown>
-            } catch {
-              throw new Error(`工具 "${item.name}" 参数 JSON 解析失败`)
-            }
-          }
+          const args = parseToolArgs(item.arguments ?? '', item.name, '工具')
           toolCalls.push({ id: item.call_id || randomUUID(), apiName: item.name, args })
         }
       }
@@ -1450,14 +1456,7 @@ export class StreamEngine {
           anthropicBlocks.push({ type: 'text', text: block.text })
         }
       } else if (block.kind === 'tool_use') {
-        let args: Record<string, unknown> = {}
-        if (block.inputJson.trim()) {
-          try {
-            args = JSON.parse(block.inputJson) as Record<string, unknown>
-          } catch {
-            throw new Error(`Claude 工具 "${block.name}" 参数 JSON 解析失败`)
-          }
-        }
+        const args = parseToolArgs(block.inputJson, block.name, 'Claude 工具')
         toolCalls.push({ id: block.id, apiName: block.name, args })
         anthropicBlocks.push({
           type: 'tool_use',
@@ -1637,7 +1636,7 @@ export class StreamEngine {
           toolCalls.push({
             id: randomUUID(),
             apiName: p.functionCall.name,
-            args: p.functionCall.args ?? {},
+            args: isPlainObject(p.functionCall.args) ? p.functionCall.args : {},
             ...(p.thoughtSignature ? { thoughtSignature: p.thoughtSignature } : {})
           })
         }
@@ -1777,7 +1776,7 @@ export class StreamEngine {
           toolCalls.push({
             id: randomUUID(),
             apiName: tc.function.name,
-            args: tc.function.arguments ?? {}
+            args: isPlainObject(tc.function.arguments) ? tc.function.arguments : {}
           })
         }
       }

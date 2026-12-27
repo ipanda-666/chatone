@@ -86,6 +86,7 @@ export interface RegexApplyResult {
   matched: boolean
   matchedRuleNames: string[]
   skippedRuleNames: string[]
+  truncated?: boolean
 }
 
 export interface MemorySelectionBlock {
@@ -180,14 +181,257 @@ export function sanitizeRegexFlags(raw?: string, forceGlobal = true): string {
   return Array.from(seen).join('')
 }
 
+interface ParsedQuantifier {
+  matched: boolean
+  isUnbounded: boolean
+  isVariable: boolean
+  isOptional: boolean
+  maxRepeat: number
+  varMax: number
+  endPos: number
+}
+
+function parseQuantifierAt(pattern: string, pos: number): ParsedQuantifier {
+  const ch = pattern[pos]
+  if (ch === '+' || ch === '*') {
+    let endPos = pos + 1
+    if (pattern[endPos] === '?' || pattern[endPos] === '+') endPos++
+    return {
+      matched: true,
+      isUnbounded: true,
+      isVariable: true,
+      isOptional: ch === '*',
+      maxRepeat: Infinity,
+      varMax: Infinity,
+      endPos
+    }
+  }
+  if (ch === '?') {
+    let endPos = pos + 1
+    if (pattern[endPos] === '?' || pattern[endPos] === '+') endPos++
+    return {
+      matched: true,
+      isUnbounded: false,
+      isVariable: false,
+      isOptional: true,
+      maxRepeat: 1,
+      varMax: 1,
+      endPos
+    }
+  }
+  if (ch === '{') {
+    const m = /^\{(\d+)(?:,(\d*))?\}/.exec(pattern.slice(pos))
+    if (m) {
+      let endPos = pos + m[0].length
+      if (pattern[endPos] === '?' || pattern[endPos] === '+') endPos++
+      const minVal = Number(m[1])
+      const hasComma = m[0].includes(',')
+      const maxStr = m[2]
+      if (hasComma && maxStr === '') {
+        return {
+          matched: true,
+          isUnbounded: true,
+          isVariable: true,
+          isOptional: minVal === 0,
+          maxRepeat: Infinity,
+          varMax: Infinity,
+          endPos
+        }
+      }
+      const maxVal = hasComma ? Number(maxStr) : minVal
+      const isVariable = hasComma && maxVal > minVal && maxVal >= 2
+      return {
+        matched: true,
+        isUnbounded: false,
+        isVariable,
+        isOptional: minVal === 0 && maxVal === 1,
+        maxRepeat: Number.isFinite(maxVal) ? maxVal : minVal,
+        varMax: isVariable && Number.isFinite(maxVal) ? maxVal : 1,
+        endPos
+      }
+    }
+  }
+  return {
+    matched: false,
+    isUnbounded: false,
+    isVariable: false,
+    isOptional: false,
+    maxRepeat: 1,
+    varMax: 1,
+    endPos: pos
+  }
+}
+
+function stripGroupPrefix(body: string): string {
+  if (!body.startsWith('?')) return body
+  if (body.startsWith('?:') || body.startsWith('?=') || body.startsWith('?!')) {
+    return body.slice(2)
+  }
+  if (body.startsWith('?<=') || body.startsWith('?<!')) {
+    return body.slice(3)
+  }
+  const named = /^\?<[^>]+>/.exec(body)
+  if (named) return body.slice(named[0].length)
+  return body
+}
+
+function splitTopLevelAlternation(body: string): string[] {
+  const parts: string[] = []
+  let start = 0
+  let depth = 0
+  let inCharClass = false
+  let escaped = false
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]
+    if (escaped) {
+      escaped = false
+      continue
+    }
+    if (ch === '\\') {
+      escaped = true
+      continue
+    }
+    if (inCharClass) {
+      if (ch === ']') inCharClass = false
+      continue
+    }
+    if (ch === '[') {
+      inCharClass = true
+      continue
+    }
+    if (ch === '(') {
+      depth++
+    } else if (ch === ')') {
+      if (depth > 0) depth--
+    } else if (ch === '|' && depth === 0) {
+      parts.push(body.slice(start, i))
+      start = i + 1
+    }
+  }
+  if (parts.length > 0) {
+    parts.push(body.slice(start))
+  }
+  return parts
+}
+
+function extractLeadingAtomMatcher(branch: string): ((ch: string) => boolean) | null {
+  if (!branch) return null
+  if (branch.startsWith('\\.')) {
+    return (ch) => ch === '.'
+  }
+  if (branch[0] === '.') {
+    return (ch) => ch !== '\n' && ch !== '\r'
+  }
+  if (branch[0] === '\\' && branch.length >= 2) {
+    const esc = branch[1]
+    if (esc === 'w') return (ch) => /[a-zA-Z0-9_]/.test(ch)
+    if (esc === 'W') return (ch) => !/[a-zA-Z0-9_]/.test(ch)
+    if (esc === 'd') return (ch) => /[0-9]/.test(ch)
+    if (esc === 'D') return (ch) => !/[0-9]/.test(ch)
+    if (esc === 's') return (ch) => /\s/.test(ch)
+    if (esc === 'S') return (ch) => !/\s/.test(ch)
+    if (esc === 'n') return (ch) => ch === '\n'
+    if (esc === 'r') return (ch) => ch === '\r'
+    if (esc === 't') return (ch) => ch === '\t'
+    return (ch) => ch === esc
+  }
+  if (branch[0] === '[') {
+    let escaped = false
+    for (let i = 1; i < branch.length; i++) {
+      const ch = branch[i]
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (ch === '\\') {
+        escaped = true
+        continue
+      }
+      if (ch === ']') {
+        const cls = branch.slice(0, i + 1)
+        try {
+          const re = new RegExp(`^${cls}$`)
+          return (c) => re.test(c)
+        } catch {
+          return null
+        }
+      }
+    }
+    return null
+  }
+  if ('()^$*+?{}|'.includes(branch[0])) return null
+  const first = branch[0]
+  return (ch) => ch === first
+}
+
+function hasOverlappingAlternation(rawGroupBody: string): boolean {
+  const body = stripGroupPrefix(rawGroupBody)
+  if (!body.includes('|')) return false
+  const branches = splitTopLevelAlternation(body)
+  if (branches.length < 2) return false
+
+  const seen = new Set<string>()
+  const matchers: Array<((ch: string) => boolean) | null> = []
+  const sampleChars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i))
+  sampleChars.push('\t', '\n', '\r')
+
+  for (const b of branches) {
+    if (!b) return true // Empty branch inside a repeated group `(a|)+`
+    if (seen.has(b)) return true // Exact duplicate `(a|a)+`
+    seen.add(b)
+    // Literal prefix overlap like `(a|ab)+` or `(ab|a)+`
+    if (/^[a-zA-Z0-9_\- ]+$/.test(b)) {
+      for (const prev of seen) {
+        if (prev === b) continue
+        if (/^[a-zA-Z0-9_\- ]+$/.test(prev) && (prev.startsWith(b) || b.startsWith(prev))) {
+          return true
+        }
+      }
+    }
+    matchers.push(extractLeadingAtomMatcher(b))
+  }
+
+  for (let i = 0; i < matchers.length; i++) {
+    const mi = matchers[i]
+    if (!mi) continue
+    for (let j = i + 1; j < matchers.length; j++) {
+      const mj = matchers[j]
+      if (!mj) continue
+      // Only treat as overlapping if branches share a matching leading char AND
+      // at least one branch is a wildcard/class/shorthand or exact single-char duplicate
+      const bi = branches[i]
+      const bj = branches[j]
+      if (bi === bj) return true
+      const isWild = (s: string) =>
+        s.startsWith('.') ||
+        s.startsWith('[') ||
+        /^\\[wWdDsS]/.test(s)
+      if (isWild(bi) || isWild(bj)) {
+        for (const ch of sampleChars) {
+          if (mi(ch) && mj(ch)) return true
+        }
+      }
+    }
+  }
+  return false
+}
+
 /**
- * Lightweight heuristic guard against nested unbounded quantifiers (e.g. `(a+)+`, `(.+)+`).
- * Prevents catastrophic backtracking on user-supplied patterns without blocking normal rules.
+ * Lightweight heuristic guard against nested unbounded/bounded quantifiers,
+ * wildcard repeating groups, and overlapping alternations (e.g. `(a+)+`, `((a+)b)+`,
+ * `(a{1,5}){20}`, `(a+){10}`, `(a|a)+`, `(.*a){10}`).
  */
 export function isSuspiciousRegexPattern(pattern: string): boolean {
   if (!pattern || pattern.length > 1000) return Boolean(pattern && pattern.length > 1000)
-  // Track per-group whether the group contains an unbounded quantifier (`+`, `*`, `{m,}`).
-  const stack: boolean[] = []
+  interface GroupFrame {
+    hasUnbounded: boolean
+    hasVariable: boolean
+    hasOptional: boolean
+    hasOverlappingAlt: boolean
+    varMax: number
+    startIdx: number
+  }
+  const stack: GroupFrame[] = []
   let inCharClass = false
   let escaped = false
   for (let i = 0; i < pattern.length; i++) {
@@ -209,30 +453,64 @@ export function isSuspiciousRegexPattern(pattern: string): boolean {
       continue
     }
     if (ch === '(') {
-      stack.push(false)
+      stack.push({
+        hasUnbounded: false,
+        hasVariable: false,
+        hasOptional: false,
+        hasOverlappingAlt: false,
+        varMax: 1,
+        startIdx: i + 1
+      })
       continue
     }
     if (ch === ')') {
-      const hadQuant = stack.pop() ?? false
-      const next = pattern[i + 1]
-      const outerQuant =
-        next === '+' ||
-        next === '*' ||
-        (next === '{' && /^\{\d+,\d*\}/.test(pattern.slice(i + 1)))
-      if (hadQuant && outerQuant) {
-        return true
+      const frame = stack.pop()
+      const outer = parseQuantifierAt(pattern, i + 1)
+      if (frame) {
+        const groupBody = pattern.slice(frame.startIdx, i)
+        const altOverlap = frame.hasOverlappingAlt || hasOverlappingAlternation(groupBody)
+        const outerRepeats = outer.isUnbounded || outer.maxRepeat >= 2
+        if (outerRepeats) {
+          if (frame.hasUnbounded) return true
+          if (
+            frame.hasVariable &&
+            (outer.isUnbounded ||
+              outer.maxRepeat >= 5 ||
+              Math.pow(Math.max(2, frame.varMax), outer.maxRepeat) > 1024)
+          ) {
+            return true
+          }
+          if (frame.hasOptional && (outer.isUnbounded || outer.maxRepeat >= 15)) {
+            return true
+          }
+          if (altOverlap) return true
+        }
+        if (stack.length > 0) {
+          const parent = stack[stack.length - 1]
+          parent.hasUnbounded = parent.hasUnbounded || frame.hasUnbounded || outer.isUnbounded
+          parent.hasVariable = parent.hasVariable || frame.hasVariable || outer.isVariable
+          parent.hasOptional = parent.hasOptional || frame.hasOptional || outer.isOptional
+          parent.hasOverlappingAlt = parent.hasOverlappingAlt || altOverlap
+          parent.varMax = Math.max(parent.varMax, frame.varMax, outer.varMax)
+        }
       }
-      if (outerQuant && stack.length > 0) {
-        stack[stack.length - 1] = true
+      if (outer.matched) {
+        i = outer.endPos - 1
       }
       continue
     }
-    const isUnbounded =
-      ch === '+' ||
-      ch === '*' ||
-      (ch === '{' && /^\{\d+,\d*\}/.test(pattern.slice(i)))
-    if (isUnbounded && stack.length > 0) {
-      stack[stack.length - 1] = true
+    const q = parseQuantifierAt(pattern, i)
+    if (q.matched) {
+      if (stack.length > 0) {
+        const cur = stack[stack.length - 1]
+        if (q.isUnbounded) cur.hasUnbounded = true
+        if (q.isVariable) {
+          cur.hasVariable = true
+          cur.varMax = Math.max(cur.varMax, q.varMax)
+        }
+        if (q.isOptional) cur.hasOptional = true
+      }
+      i = q.endPos - 1
     }
   }
   return false
@@ -274,18 +552,25 @@ export function applySafeRegexRules(
       output: text,
       matched: false,
       matchedRuleNames: [],
-      skippedRuleNames: ['文本过长已跳过正则']
+      skippedRuleNames: ['文本过长已跳过正则'],
+      truncated: true
     }
   }
 
   let current = text
   let matched = false
+  let truncated = false
   const matchedRuleNames: string[] = []
   const skippedRuleNames: string[] = []
 
   for (const rule of rules) {
     if (!rule.enabled || !rule.pattern) continue
     if (!isRuleActiveForScope(rule, channel)) continue
+    if (current.length > MAX_REGEX_INPUT_CHARS) {
+      skippedRuleNames.push(`${rule.name || '规则'} (文本超长已跳过)`)
+      truncated = true
+      break
+    }
     if (isSuspiciousRegexPattern(rule.pattern)) {
       skippedRuleNames.push(rule.name || rule.pattern.slice(0, 20))
       continue
@@ -301,21 +586,260 @@ export function applySafeRegexRules(
         continue
       }
       if (next !== current) {
+        if (next.length > MAX_REGEX_INPUT_CHARS * 2) {
+          skippedRuleNames.push(`${rule.name || '规则'} (输出超长已跳过)`)
+          truncated = true
+          continue
+        }
         matched = true
         matchedRuleNames.push(rule.name || '未命名规则')
         current = next
-        if (current.length > MAX_REGEX_INPUT_CHARS * 2) {
-          skippedRuleNames.push(`${rule.name || '规则'} (输出超长截断)`)
-          current = current.slice(0, MAX_REGEX_INPUT_CHARS * 2)
-          break
-        }
       }
     } catch {
       skippedRuleNames.push(rule.name || '语法错误规则')
     }
   }
 
-  return { output: current, matched, matchedRuleNames, skippedRuleNames }
+  return {
+    output: current,
+    matched,
+    matchedRuleNames,
+    skippedRuleNames,
+    ...(truncated ? { truncated: true } : {})
+  }
+}
+
+interface TextCodeSegment {
+  text: string
+  isCode: boolean
+}
+
+function splitMarkdownFences(raw: string): TextCodeSegment[] {
+  if (!raw) return []
+  const out: TextCodeSegment[] = []
+  const lines = raw.match(/[^\n]*\n|[^\n]+/g) ?? [raw]
+  let buf = ''
+  let inFence = false
+  let fenceChar = ''
+  let fenceLen = 0
+
+  const flush = (isCode: boolean) => {
+    if (buf) {
+      out.push({ text: buf, isCode })
+      buf = ''
+    }
+  }
+
+  for (const line of lines) {
+    const trimmedLine = line.replace(/\r?\n$/, '')
+    if (!inFence) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})/.exec(trimmedLine)
+      if (openMatch) {
+        const marker = openMatch[1]
+        const ch = marker[0]
+        const after = trimmedLine.slice(openMatch[0].length)
+        // Backtick info strings cannot contain backticks (CommonMark)
+        if (ch === '~' || !after.includes('`')) {
+          flush(false)
+          inFence = true
+          fenceChar = ch
+          fenceLen = marker.length
+          buf += line
+          continue
+        }
+      }
+      buf += line
+    } else {
+      buf += line
+      const closeMatch = new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`).exec(trimmedLine)
+      if (closeMatch) {
+        flush(true)
+        inFence = false
+        fenceChar = ''
+        fenceLen = 0
+      }
+    }
+  }
+  flush(inFence)
+  return out
+}
+
+function splitInlineBackticks(chunk: string): TextCodeSegment[] {
+  if (!chunk || !chunk.includes('`')) return chunk ? [{ text: chunk, isCode: false }] : []
+  const out: TextCodeSegment[] = []
+  let cursor = 0
+  let plainStart = 0
+  const len = chunk.length
+
+  while (cursor < len) {
+    const tickIdx = chunk.indexOf('`', cursor)
+    if (tickIdx === -1) break
+    let runEnd = tickIdx
+    while (runEnd < len && chunk[runEnd] === '`') runEnd++
+    const runLen = runEnd - tickIdx
+
+    // Find matching closing run of exact same length
+    let search = runEnd
+    let closeStart = -1
+    let closeEnd = -1
+    while (search < len) {
+      const nextTick = chunk.indexOf('`', search)
+      if (nextTick === -1) break
+      let nextEnd = nextTick
+      while (nextEnd < len && chunk[nextEnd] === '`') nextEnd++
+      if (nextEnd - nextTick === runLen) {
+        closeStart = nextTick
+        closeEnd = nextEnd
+        break
+      }
+      search = nextEnd
+    }
+
+    if (closeStart !== -1) {
+      if (tickIdx > plainStart) {
+        out.push({ text: chunk.slice(plainStart, tickIdx), isCode: false })
+      }
+      out.push({ text: chunk.slice(tickIdx, closeEnd), isCode: true })
+      cursor = closeEnd
+      plainStart = closeEnd
+    } else {
+      cursor = runEnd
+    }
+  }
+
+  if (plainStart < len) {
+    out.push({ text: chunk.slice(plainStart), isCode: false })
+  }
+  return out
+}
+
+function splitMarkdownCodeSegments(text: string): TextCodeSegment[] {
+  const out: TextCodeSegment[] = []
+  for (const seg of splitMarkdownFences(text)) {
+    if (seg.isCode) out.push(seg)
+    else out.push(...splitInlineBackticks(seg.text))
+  }
+  return out
+}
+
+/**
+ * Applies regex replacement rules only to non-code portions of Markdown text,
+ * preserving fenced code blocks (``` / ~~~) and inline backtick code spans verbatim.
+ */
+export function applySafeRegexRulesOutsideCode(
+  text: string,
+  rules: RegexRule[],
+  channel: 'display' | 'prompt'
+): RegexApplyResult {
+  if (!text || !rules.length) {
+    return { output: text, matched: false, matchedRuleNames: [], skippedRuleNames: [] }
+  }
+  const hasActiveRule = rules.some((r) => r.enabled && r.pattern && isRuleActiveForScope(r, channel))
+  if (!hasActiveRule) {
+    return { output: text, matched: false, matchedRuleNames: [], skippedRuleNames: [] }
+  }
+  if (text.length > MAX_REGEX_INPUT_CHARS) {
+    return {
+      output: text,
+      matched: false,
+      matchedRuleNames: [],
+      skippedRuleNames: ['文本过长已跳过正则'],
+      truncated: true
+    }
+  }
+
+  const segments = splitMarkdownCodeSegments(text)
+  const parts: string[] = []
+  let matched = false
+  let truncated = false
+  const matchedSet = new Set<string>()
+  const skippedSet = new Set<string>()
+  let cumulativeLength = 0
+
+  for (const seg of segments) {
+    if (seg.isCode || truncated) {
+      parts.push(seg.text)
+      cumulativeLength += seg.text.length
+      continue
+    }
+    if (cumulativeLength > MAX_REGEX_INPUT_CHARS) {
+      skippedSet.add('文本过长已跳过后续正则')
+      truncated = true
+      parts.push(seg.text)
+      cumulativeLength += seg.text.length
+      continue
+    }
+    const res = applySafeRegexRules(seg.text, rules, channel)
+    if (res.matched) {
+      matched = true
+      for (const name of res.matchedRuleNames) matchedSet.add(name)
+    }
+    for (const s of res.skippedRuleNames) skippedSet.add(s)
+    if (res.truncated) truncated = true
+    if (cumulativeLength + res.output.length > MAX_REGEX_INPUT_CHARS * 2) {
+      skippedSet.add('输出超长已跳过后续正则')
+      truncated = true
+      parts.push(seg.text)
+      cumulativeLength += seg.text.length
+    } else {
+      parts.push(res.output)
+      cumulativeLength += res.output.length
+    }
+  }
+
+  return {
+    output: parts.join(''),
+    matched,
+    matchedRuleNames: Array.from(matchedSet),
+    skippedRuleNames: Array.from(skippedSet),
+    ...(truncated ? { truncated: true } : {})
+  }
+}
+
+export function sanitizeUserMessageForPrompt(
+  msg: ChatMessage,
+  rules: RegexRule[]
+): { msg: ChatMessage; regexRes: RegexApplyResult } {
+  const baseRes = applySafeRegexRulesOutsideCode(msg.content, rules, 'prompt')
+  let matched = baseRes.matched
+  let truncated = Boolean(baseRes.truncated)
+  const matchedSet = new Set<string>(baseRes.matchedRuleNames)
+  const skippedSet = new Set<string>(baseRes.skippedRuleNames)
+  let attachmentsChanged = false
+
+  const nextAttachments = msg.attachments?.map((att) => {
+    if (att.type !== 'file' || !att.extractedText) return att
+    const attRes = applySafeRegexRulesOutsideCode(att.extractedText, rules, 'prompt')
+    if (attRes.matched) {
+      matched = true
+      for (const name of attRes.matchedRuleNames) matchedSet.add(name)
+    }
+    for (const s of attRes.skippedRuleNames) skippedSet.add(s)
+    if (attRes.truncated) truncated = true
+    if (attRes.output !== att.extractedText) {
+      attachmentsChanged = true
+      return { ...att, extractedText: attRes.output }
+    }
+    return att
+  })
+
+  const changed = baseRes.output !== msg.content || attachmentsChanged
+  return {
+    msg: changed
+      ? {
+          ...msg,
+          content: baseRes.output,
+          ...(attachmentsChanged ? { attachments: nextAttachments } : {})
+        }
+      : msg,
+    regexRes: {
+      output: baseRes.output,
+      matched,
+      matchedRuleNames: Array.from(matchedSet),
+      skippedRuleNames: Array.from(skippedSet),
+      ...(truncated ? { truncated: true } : {})
+    }
+  }
 }
 
 export function buildUserTextWithAttachments(msg: ChatMessage): string {
@@ -336,9 +860,11 @@ export function matchesTriggerKeyword(keyword: string, haystack: string): boolea
   if (regexMatch) {
     const body = regexMatch[1]
     if (isSuspiciousRegexPattern(body)) return false
+    const target =
+      haystack.length > MAX_REGEX_INPUT_CHARS ? haystack.slice(0, MAX_REGEX_INPUT_CHARS) : haystack
     try {
       const flags = sanitizeRegexFlags(regexMatch[2], false)
-      return new RegExp(body, flags).test(haystack)
+      return new RegExp(body, flags).test(target)
     } catch {
       return false
     }
@@ -375,8 +901,15 @@ export function evaluateTriggerMatch(
     return { triggerId: trig.id, name: baseName, enabled: true, matched: false, reason: '暂无消息' }
   }
 
+  const scannableMessages = nonSystemMessages.filter(
+    (m) => !(m.role === 'assistant' && (Boolean(m.error) || !m.content?.trim()))
+  )
+  if (scannableMessages.length === 0) {
+    return { triggerId: trig.id, name: baseName, enabled: true, matched: false, reason: '暂无有效消息' }
+  }
+
   const scanDepth = Math.max(1, Math.round(trig.scanDepth ?? 4))
-  const recentText = nonSystemMessages
+  const recentText = scannableMessages
     .slice(-scanDepth)
     .map(buildUserTextWithAttachments)
     .join('\n')
@@ -407,18 +940,21 @@ export function evaluateTriggerMatch(
 
   const stickyTurns = Math.max(0, Math.round(trig.stickyTurns ?? 0))
   if (stickyTurns > 0) {
-    // Partition conversation into user-initiated turns to evaluate sticky retention deterministically.
+    // Partition conversation into turns (including an opening assistant greeting if present).
     const turnStarts: number[] = []
-    for (let i = 0; i < nonSystemMessages.length; i++) {
-      if (nonSystemMessages[i].role === 'user') turnStarts.push(i)
+    if (scannableMessages[0].role !== 'user') {
+      turnStarts.push(0)
+    }
+    for (let i = 0; i < scannableMessages.length; i++) {
+      if (scannableMessages[i].role === 'user') turnStarts.push(i)
     }
     const lastTurnIdx = turnStarts.length - 1
     for (let k = 1; k <= stickyTurns; k++) {
       const turnIdx = lastTurnIdx - k
       if (turnIdx < 0) break
       const start = turnStarts[turnIdx]
-      const end = turnIdx + 1 < turnStarts.length ? turnStarts[turnIdx + 1] : nonSystemMessages.length
-      const turnText = nonSystemMessages
+      const end = turnIdx + 1 < turnStarts.length ? turnStarts[turnIdx + 1] : scannableMessages.length
+      const turnText = scannableMessages
         .slice(start, end)
         .map(buildUserTextWithAttachments)
         .join('\n')
@@ -454,11 +990,16 @@ export function collectActiveInjections(
   settings: ConversationSettings,
   nonSystemMessages: ChatMessage[],
   osName: string,
-  modelId: string
+  modelId: string,
+  assistantName?: string
 ): { injections: ActiveInjection[]; triggerHits: TriggerHitResult[] } {
   const injections: ActiveInjection[] = []
   const triggerHits: TriggerHitResult[] = []
-  const varExtra = { model: modelId, user: '用户' }
+  const varExtra = {
+    model: modelId,
+    user: '用户',
+    ...(assistantName ? { assistant: assistantName } : {})
+  }
 
   for (const entry of settings.entries ?? []) {
     if (!entry.enabled || !entry.content?.trim()) continue
@@ -510,32 +1051,31 @@ function formatMemoryBlock(
 
   const isUnlimitedCount = maxCount === Infinity
   const isUnlimitedChars = charBudget === Infinity
+  const headerText = `[${headerTitle}]\n${headerDesc}`
   const entries: MemoryEntry[] = []
   const lines: string[] = []
   const truncatedIds: string[] = []
   let remaining = isUnlimitedChars ? Infinity : Math.max(0, charBudget)
-  let usedChars = 0
 
   for (let i = 0; i < sorted.length; i++) {
     const mem = sorted[i]
     const cat = CATEGORY_LABELS[mem.category] ?? '记忆'
     const pinTag = mem.pinned ? '·置顶' : ''
     const line = `- [${cat}${pinTag}] ${mem.title ? `${mem.title}：` : ''}${mem.content.trim()}`
-    const overCount = !isUnlimitedCount && (i >= maxCount || maxCount <= 0)
+    const overCount = !isUnlimitedCount && (entries.length >= maxCount || maxCount <= 0)
     const mustAllowFirst = allowFirstOverflow && lines.length === 0
-    const overBudget = !isUnlimitedChars && !mustAllowFirst && remaining - line.length < 0
+    const addCost = lines.length === 0 ? headerText.length + 1 + line.length : 1 + line.length
+    const overBudget = !isUnlimitedChars && !mustAllowFirst && remaining - addCost < 0
     if (overCount || overBudget) {
       truncatedIds.push(mem.id)
       continue
     }
     entries.push(mem)
     lines.push(line)
-    if (!isUnlimitedChars) remaining -= line.length
-    usedChars += line.length
+    if (!isUnlimitedChars) remaining -= addCost
   }
 
-  const promptText =
-    lines.length > 0 ? `[${headerTitle}]\n${headerDesc}\n${lines.join('\n')}` : ''
+  const promptText = lines.length > 0 ? `${headerText}\n${lines.join('\n')}` : ''
 
   return {
     entries,
@@ -545,7 +1085,7 @@ function formatMemoryBlock(
     totalEnabled: sorted.length,
     truncatedCount: truncatedIds.length,
     truncatedIds,
-    usedChars,
+    usedChars: promptText.length,
     charBudget: isUnlimitedChars ? 0 : Math.max(0, charBudget)
   }
 }
@@ -587,7 +1127,7 @@ export function selectMemoriesForInjection(
     budget.charBudget === Infinity
       ? Infinity
       : Math.max(0, budget.charBudget - local.usedChars - Math.max(0, reservedChars))
-  const canOverflowGlobal = local.usedChars === 0 && reservedChars <= 0
+  const canOverflowGlobal = local.usedChars === 0 && local.truncatedCount === 0 && reservedChars <= 0
 
   const global = formatMemoryBlock(
     globalCandidates,
@@ -650,7 +1190,12 @@ export function selectMemoriesAndTablesForInjection(
       : []
 
   const remainingCount = budget.maxCount === Infinity ? Infinity : Math.max(0, budget.maxCount - local.injectedCount)
-  const allowGlobalOverflow = local.usedChars === 0 && tableStats.usedChars === 0
+  const allowGlobalOverflow =
+    local.usedChars === 0 &&
+    local.truncatedCount === 0 &&
+    tableStats.usedChars === 0 &&
+    tableStats.totalRows === 0 &&
+    !tableStats.truncated
 
   const global = formatMemoryBlock(
     globalCandidates,
@@ -677,19 +1222,127 @@ export function selectMemoriesAndTablesForInjection(
   }
 }
 
+function findScriptCloseTagEnd(src: string, contentStart: number): number {
+  const len = src.length
+  let inStr: string | null = null
+  let escaped = false
+  let inLineComment = false
+  let inBlockComment = false
+
+  for (let i = contentStart; i < len; i++) {
+    const ch = src[i]
+    const next = src[i + 1]
+    if (inLineComment) {
+      if (ch === '\n' || ch === '\r') inLineComment = false
+      continue
+    }
+    if (inBlockComment) {
+      if (ch === '*' && next === '/') {
+        inBlockComment = false
+        i++
+      }
+      continue
+    }
+    if (inStr) {
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (ch === '\\') {
+        escaped = true
+        continue
+      }
+      if (ch === inStr) {
+        inStr = null
+      }
+      continue
+    }
+    if (ch === '/' && next === '/') {
+      inLineComment = true
+      i++
+      continue
+    }
+    if (ch === '/' && next === '*') {
+      inBlockComment = true
+      i++
+      continue
+    }
+    if (ch === '"' || ch === '\'' || ch === '`') {
+      inStr = ch
+      continue
+    }
+    if (ch === '<' && next === '/') {
+      const m = /^<\/script\s*>/i.exec(src.slice(i, i + 16))
+      if (m) {
+        return i
+      }
+    }
+  }
+  return -1
+}
+
+function compactHtmlChunk(chunk: string): string {
+  if (!/<(?:style|script)[\s>]/i.test(chunk)) return chunk
+  const tagRe = /<(style|script)\b[^>]*>/gi
+  let out = ''
+  let cursor = 0
+  let match: RegExpExecArray | null
+
+  while ((match = tagRe.exec(chunk)) !== null) {
+    if (match.index < cursor) continue
+    const tag = match[1].toLowerCase()
+    const contentStart = match.index + match[0].length
+    let closeStart = -1
+    let closeEnd = -1
+
+    if (tag === 'script') {
+      closeStart = findScriptCloseTagEnd(chunk, contentStart)
+      if (closeStart !== -1) {
+        const cm = /^<\/script\s*>/i.exec(chunk.slice(closeStart, closeStart + 16))
+        if (cm) closeEnd = closeStart + cm[0].length
+      }
+    } else {
+      const rest = chunk.slice(contentStart)
+      const cm = /<\/style\s*>/i.exec(rest)
+      if (cm) {
+        closeStart = contentStart + cm.index
+        closeEnd = closeStart + cm[0].length
+      }
+    }
+
+    if (closeStart === -1 || closeEnd === -1) {
+      // Unclosed tag: keep as-is and advance past opening tag
+      continue
+    }
+
+    const innerLen = closeStart - contentStart
+    out += chunk.slice(cursor, match.index)
+    if (innerLen > 400) {
+      out +=
+        tag === 'style'
+          ? '<style>/* CSS样式已省略 */</style>'
+          : '<script>/* JS脚本已省略 */</script>'
+    } else {
+      out += chunk.slice(match.index, closeEnd)
+    }
+    cursor = closeEnd
+    tagRe.lastIndex = closeEnd
+  }
+
+  out += chunk.slice(cursor)
+  return out
+}
+
 /**
  * Keep the latest 2 assistant messages verbatim so active H5 cards stay intact;
- * in older assistant messages, trim bulky `<style>`/`<script>` boilerplate (>400 chars).
+ * in older assistant messages, trim bulky `<style>`/`<script>` boilerplate (>400 chars),
+ * skipping fenced code blocks, inline code spans, and literals inside `<script>`.
  */
 export function compactOldHtmlBoilerplate(raw: string): string {
   if (!/<(?:style|script)[\s>]/i.test(raw)) return raw
-  return raw
-    .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (m, inner: string) =>
-      inner.length > 400 ? '<style>/* CSS样式已省略 */</style>' : m
-    )
-    .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (m, inner: string) =>
-      inner.length > 400 ? '<script>/* JS脚本已省略 */</script>' : m
-    )
+  return splitMarkdownCodeSegments(raw)
+    .map((seg) => (seg.isCode ? seg.text : compactHtmlChunk(seg.text)))
+    .join('')
 }
 
 export function formatTurnNoteBlock(turnNote?: string): string {
@@ -712,13 +1365,20 @@ export function assemblePromptPreview(params: {
   turnNote?: string
   osName: string
   modelId: string
+  assistantName?: string
 }): PromptPreviewResult {
+  const varExtra = {
+    model: params.modelId,
+    user: '用户',
+    ...(params.assistantName ? { assistant: params.assistantName } : {})
+  }
   const nonSystemMessages = params.messages.filter((m) => m.role !== 'system')
   const { injections, triggerHits } = collectActiveInjections(
     params.settings,
     nonSystemMessages,
     params.osName,
-    params.modelId
+    params.modelId,
+    params.assistantName
   )
   const { memoryStats, tableStats } = selectMemoriesAndTablesForInjection(
     params.memories,
@@ -744,20 +1404,14 @@ export function assemblePromptPreview(params: {
   let turnNoteTokens = 0
 
   if (params.globalSystemPrompt?.trim()) {
-    const text = applyPromptVariables(params.globalSystemPrompt.trim(), params.osName, {
-      model: params.modelId,
-      user: '用户'
-    })
+    const text = applyPromptVariables(params.globalSystemPrompt.trim(), params.osName, varExtra)
     const tokens = estimateTokens(text)
     sysTokens += tokens
     systemSections.push({ id: 'global-sys', label: '全局系统提示词', content: text, tokens })
   }
 
   if (params.settings.systemPrompt?.trim()) {
-    const text = applyPromptVariables(params.settings.systemPrompt.trim(), params.osName, {
-      model: params.modelId,
-      user: '用户'
-    })
+    const text = applyPromptVariables(params.settings.systemPrompt.trim(), params.osName, varExtra)
     const tokens = estimateTokens(text)
     sysTokens += tokens
     systemSections.push({ id: 'conv-sys', label: '当前预设 / 对话系统提示词', content: text, tokens })
@@ -859,8 +1513,32 @@ export function assemblePromptPreview(params: {
   const skippedRulesSet = new Set<string>()
 
   const baseMessages: PromptPreviewMessage[] = filtered.map((m, i) => {
-    const raw = m.role === 'assistant' && compactFlags[i] ? compactOldHtmlBoilerplate(m.content) : m.content
-    const regexRes = applySafeRegexRules(raw, combinedRules, 'prompt')
+    if (m.role === 'user') {
+      const { msg: sanitizedMsg, regexRes } = sanitizeUserMessageForPrompt(m, combinedRules)
+      if (regexRes.matched) promptRegexAppliedCount++
+      for (const s of regexRes.skippedRuleNames) skippedRulesSet.add(s)
+
+      const wrappedText = buildUserTextWithAttachments(sanitizedMsg)
+      const contentOnlyTokens = estimateTokens(sanitizedMsg.content)
+      const bodyTokens = contentOnlyTokens + 12
+      histTokens += bodyTokens
+
+      const imageCount = (sanitizedMsg.attachments ?? []).filter((a) => a.type === 'image').length
+      const attTok = Math.max(0, estimateTokens(wrappedText) - contentOnlyTokens) + imageCount * 256
+      attachmentTokens += attTok
+
+      return {
+        role: 'user',
+        content: wrappedText,
+        source: 'history',
+        compacted: false,
+        promptRegexApplied: regexRes.matched,
+        tokens: bodyTokens + attTok
+      }
+    }
+
+    const raw = compactFlags[i] ? compactOldHtmlBoilerplate(m.content) : m.content
+    const regexRes = applySafeRegexRulesOutsideCode(raw, combinedRules, 'prompt')
     if (regexRes.matched) promptRegexAppliedCount++
     for (const s of regexRes.skippedRuleNames) skippedRulesSet.add(s)
 
@@ -878,7 +1556,7 @@ export function assemblePromptPreview(params: {
     attachmentTokens += attTok
 
     return {
-      role: m.role === 'user' ? 'user' : 'assistant',
+      role: 'assistant',
       content: regexRes.output,
       source: 'history',
       compacted: compactFlags[i] && raw !== m.content,

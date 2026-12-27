@@ -44,11 +44,55 @@ function normalizePosition(raw: unknown): PromptPosition {
   return raw === 'top' || raw === 'bottom' || raw === 'depth' ? raw : 'top'
 }
 
+function normalizeKeywordArray(raw: unknown): string[] {
+  if (Array.isArray(raw)) {
+    return raw
+      .filter((k): k is string | number => typeof k === 'string' || typeof k === 'number')
+      .map((k) => String(k).trim())
+      .filter(Boolean)
+  }
+  if (typeof raw === 'string') {
+    return raw
+      .split(/[,，\n]/)
+      .map((k) => k.trim())
+      .filter(Boolean)
+  }
+  return []
+}
+
+function splitRegexLiteral(
+  rawPattern: string,
+  fallbackFlags: unknown
+): { pattern: string; flags: string } {
+  const trimmed = rawPattern
+  if (trimmed.startsWith('/') && trimmed.length >= 2) {
+    const lastSlash = trimmed.lastIndexOf('/')
+    if (lastSlash > 0) {
+      let backslashes = 0
+      for (let i = lastSlash - 1; i >= 0 && trimmed[i] === '\\'; i--) {
+        backslashes++
+      }
+      const tail = trimmed.slice(lastSlash + 1)
+      if (backslashes % 2 === 0 && /^[gimsuy]*$/.test(tail)) {
+        const body = trimmed.slice(1, lastSlash)
+        if (body) {
+          const flags = tail || (typeof fallbackFlags === 'string' ? fallbackFlags : 'gs')
+          return { pattern: body, flags }
+        }
+      }
+    }
+  }
+  return {
+    pattern: rawPattern,
+    flags: typeof fallbackFlags === 'string' ? fallbackFlags : 'gs'
+  }
+}
+
 function sanitizeEntries(raw: unknown): PromptEntry[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const list: PromptEntry[] = []
   for (const item of raw) {
-    if (!item || typeof item !== 'object') continue
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
     if (typeof rec.content !== 'string') continue
     list.push({
@@ -71,25 +115,11 @@ function sanitizeTriggers(raw: unknown): KeywordTrigger[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const list: KeywordTrigger[] = []
   for (const item of raw) {
-    if (!item || typeof item !== 'object') continue
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
     if (typeof rec.content !== 'string') continue
-    const rawKeywords = Array.isArray(rec.keywords)
-      ? rec.keywords.map((k) => String(k).trim()).filter(Boolean)
-      : typeof rec.keywords === 'string'
-        ? rec.keywords
-            .split(/[,，\n]/)
-            .map((k) => k.trim())
-            .filter(Boolean)
-        : []
-    const rawExclude = Array.isArray(rec.excludeKeywords)
-      ? rec.excludeKeywords.map((k) => String(k).trim()).filter(Boolean)
-      : typeof rec.excludeKeywords === 'string'
-        ? rec.excludeKeywords
-            .split(/[,，\n]/)
-            .map((k) => k.trim())
-            .filter(Boolean)
-        : []
+    const rawKeywords = normalizeKeywordArray(rec.keywords)
+    const rawExclude = normalizeKeywordArray(rec.excludeKeywords)
     const stickyTurns =
       typeof rec.stickyTurns === 'number' && Number.isFinite(rec.stickyTurns)
         ? Math.max(0, Math.round(rec.stickyTurns))
@@ -121,9 +151,9 @@ function sanitizeRegexRules(raw: unknown): RegexRule[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const list: RegexRule[] = []
   for (const item of raw) {
-    if (!item || typeof item !== 'object') continue
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
-    const pattern =
+    const rawPattern =
       typeof rec.pattern === 'string'
         ? rec.pattern
         : typeof rec.findRegex === 'string'
@@ -135,7 +165,9 @@ function sanitizeRegexRules(raw: unknown): RegexRule[] | undefined {
         : typeof rec.replaceString === 'string'
           ? rec.replaceString
           : null
-    if (!pattern || replacement === null) continue
+    if (!rawPattern || replacement === null) continue
+    const { pattern, flags } = splitRegexLiteral(rawPattern, rec.flags)
+    if (!pattern) continue
     const name =
       typeof rec.name === 'string' && rec.name.trim()
         ? rec.name.trim()
@@ -148,7 +180,7 @@ function sanitizeRegexRules(raw: unknown): RegexRule[] | undefined {
       id: typeof rec.id === 'string' && rec.id.trim() ? rec.id : uid(),
       name,
       pattern,
-      flags: typeof rec.flags === 'string' ? rec.flags : 'gs',
+      flags,
       replacement,
       enabled,
       ...(scope ? { scope } : {})
@@ -159,11 +191,12 @@ function sanitizeRegexRules(raw: unknown): RegexRule[] | undefined {
 
 export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
   const parsed = JSON.parse(jsonText) as unknown
+  if (!parsed || typeof parsed !== 'object') return []
   const arr = Array.isArray(parsed) ? parsed : [parsed]
   const out: AssistantPreset[] = []
 
   for (const item of arr) {
-    if (!item || typeof item !== 'object') continue
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const rawItem = item as Record<string, unknown>
     const rec =
       rawItem.data && typeof rawItem.data === 'object' && !Array.isArray(rawItem.data)
@@ -173,22 +206,27 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
 
     let entries = sanitizeEntries(rec.entries)
     let triggers = sanitizeTriggers(rec.triggers)
-    const lorebookRaw =
-      (rec.character_book as Record<string, unknown> | undefined)?.entries ??
-      (rec.lorebook as Record<string, unknown> | undefined)?.entries ??
-      rec.lorebook
+    const charBook =
+      rec.character_book && typeof rec.character_book === 'object' && !Array.isArray(rec.character_book)
+        ? (rec.character_book as Record<string, unknown>)
+        : undefined
+    const loreBookObj =
+      rec.lorebook && typeof rec.lorebook === 'object' && !Array.isArray(rec.lorebook)
+        ? (rec.lorebook as Record<string, unknown>)
+        : undefined
+    const lorebookRaw = charBook?.entries ?? loreBookObj?.entries ?? rec.lorebook
     if (!entries && !triggers && Array.isArray(lorebookRaw)) {
       const extraEntries: PromptEntry[] = []
       const extraTriggers: KeywordTrigger[] = []
       for (const lb of lorebookRaw) {
-        if (!lb || typeof lb !== 'object') continue
+        if (!lb || typeof lb !== 'object' || Array.isArray(lb)) continue
         const lbr = lb as Record<string, unknown>
         const content = typeof lbr.content === 'string' ? lbr.content : ''
         if (!content.trim()) continue
         const keysRaw = Array.isArray(lbr.keys)
-          ? lbr.keys.map((k) => String(k).trim()).filter(Boolean)
+          ? normalizeKeywordArray(lbr.keys)
           : Array.isArray(lbr.keywords)
-            ? lbr.keywords.map((k) => String(k).trim()).filter(Boolean)
+            ? normalizeKeywordArray(lbr.keywords)
             : []
         const isConstant = Boolean(lbr.constant) || keysRaw.length === 0
         if (isConstant) {
@@ -204,7 +242,10 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
             enabled: lbr.enabled !== false,
             role: normalizeRole(lbr.role),
             position: normalizePosition(lbr.position),
-            depth: typeof lbr.depth === 'number' ? Math.max(0, Math.round(lbr.depth)) : 1
+            depth:
+              typeof lbr.depth === 'number' && Number.isFinite(lbr.depth)
+                ? Math.max(0, Math.round(lbr.depth))
+                : 1
           })
         } else {
           extraTriggers.push({
@@ -220,9 +261,14 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
             enabled: lbr.enabled !== false,
             role: normalizeRole(lbr.role),
             position: normalizePosition(lbr.position),
-            depth: typeof lbr.depth === 'number' ? Math.max(0, Math.round(lbr.depth)) : 1,
+            depth:
+              typeof lbr.depth === 'number' && Number.isFinite(lbr.depth)
+                ? Math.max(0, Math.round(lbr.depth))
+                : 1,
             scanDepth:
-              typeof lbr.scanDepth === 'number' ? Math.max(1, Math.round(lbr.scanDepth)) : 4
+              typeof lbr.scanDepth === 'number' && Number.isFinite(lbr.scanDepth)
+                ? Math.max(1, Math.round(lbr.scanDepth))
+                : 4
           })
         }
       }
@@ -263,10 +309,21 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
       }
     }
     const systemPrompt = promptSegments.join('\n\n')
-    if (!systemPrompt && !entries?.length && typeof firstMessage !== 'string') continue
+    if (
+      !systemPrompt &&
+      !entries?.length &&
+      !triggers?.length &&
+      !regexRules?.length &&
+      typeof firstMessage !== 'string'
+    ) {
+      continue
+    }
 
     const quickReplies = Array.isArray(rec.quickReplies)
-      ? rec.quickReplies.map((q) => String(q).trim()).filter(Boolean)
+      ? rec.quickReplies
+          .filter((q): q is string | number => typeof q === 'string' || typeof q === 'number')
+          .map((q) => String(q).trim())
+          .filter(Boolean)
       : undefined
 
     out.push({
@@ -306,7 +363,10 @@ export function parsePresetsJsonText(jsonText: string): AssistantPreset[] {
       enableSearch: Boolean(rec.enableSearch),
       enableThinking: rec.enableThinking !== false,
       isBuiltin: false,
-      createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : Date.now()
+      createdAt:
+        typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt)
+          ? rec.createdAt
+          : Date.now()
     })
   }
 

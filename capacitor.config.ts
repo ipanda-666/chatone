@@ -5,7 +5,8 @@ const config: CapacitorConfig = {
   appName: 'ChatOne',
   webDir: 'dist-mobile',
   android: {
-    allowMixedContent: true
+    // Disallow HTTP subresources inside the HTTPS WebView origin; native OkHttp handles LAN HTTP providers.
+    allowMixedContent: false
   },
   plugins: {
     // Keep global fetch unpatched so SSE ReadableStream works natively in browser;

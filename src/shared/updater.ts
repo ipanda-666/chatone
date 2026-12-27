@@ -4,6 +4,58 @@ export const GITHUB_LATEST_API = `https://api.github.com/repos/${GITHUB_OWNER}/$
 export const GITHUB_RELEASES_PAGE = `https://github.com/${GITHUB_OWNER}/${GITHUB_REPO}/releases`
 export const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
 export const UPDATE_CHECK_POLL_MS = 60 * 60 * 1000
+export const TRUSTED_GITHUB_RELEASE_HOSTS: ReadonlySet<string> = new Set([
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com'
+])
+
+export function isTrustedReleaseDownloadUrl(rawUrl: string): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    return TRUSTED_GITHUB_RELEASE_HOSTS.has(parsed.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+export function parseSha256Sums(text: string): Map<string, string> {
+  const map = new Map<string, string>()
+  if (!text || typeof text !== 'string') return map
+  for (const line of text.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    const m = trimmed.match(/^([0-9a-fA-F]{64})\s+\*?(.+)$/)
+    if (!m) continue
+    const hash = m[1].toLowerCase()
+    const rawName = m[2].trim().replace(/\\/g, '/')
+    const fileName = rawName.split('/').pop()?.trim().toLowerCase()
+    if (fileName) {
+      map.set(fileName, hash)
+    }
+  }
+  return map
+}
+
+export function pickMatchingAssetHash(
+  sums: Map<string, string>,
+  fileName: string
+): string | undefined {
+  if (!fileName || typeof fileName !== 'string') return undefined
+  const key = fileName.trim().replace(/\\/g, '/').split('/').pop()?.trim().toLowerCase()
+  if (!key) return undefined
+  return sums.get(key)
+}
+
+export function isDebugApkAsset(name: string): boolean {
+  if (!name || typeof name !== 'string') return false
+  const lower = name.trim().toLowerCase()
+  if (!lower.endsWith('.apk')) return false
+  return /(?:^|[-_.\s])debug(?:[-_.\s]|$)|debug\.apk$/i.test(lower)
+}
 
 export interface GitHubAsset {
   name: string

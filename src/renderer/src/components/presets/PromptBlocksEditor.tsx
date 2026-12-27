@@ -44,6 +44,32 @@ function positionBadge(position: PromptPosition, depth?: number): string {
 
 export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEditorProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const [depthDrafts, setDepthDrafts] = useState<Record<string, string>>({})
+
+  useEffect(() => {
+    setDepthDrafts((prev) => {
+      const next: Record<string, string> = {}
+      let changed = false
+      for (const e of entries) {
+        if (e.id in prev) {
+          const parsed = Number(prev[e.id])
+          const normalized = prev[e.id].trim() !== '' && Number.isFinite(parsed)
+            ? Math.max(0, Math.round(parsed))
+            : null
+          if (normalized !== null && normalized === (e.depth ?? 1)) {
+            next[e.id] = prev[e.id]
+          } else if (prev[e.id].trim() === '') {
+            next[e.id] = prev[e.id]
+          } else {
+            next[e.id] = String(e.depth ?? 1)
+            changed = true
+          }
+        }
+      }
+      if (Object.keys(prev).length !== Object.keys(next).length) changed = true
+      return changed ? next : prev
+    })
+  }, [entries])
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -78,6 +104,11 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
 
   const removeEntry = (id: string) => {
     onChange(entries.filter((e) => e.id !== id))
+    setDepthDrafts((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
   }
 
   return (
@@ -162,27 +193,27 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                       type="button"
                       disabled={idx === 0}
                       onClick={() => moveEntry(idx, -1)}
-                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-30 dark:hover:bg-zinc-800"
                       title="上移"
                     >
-                      <ArrowUp className="h-3 w-3" />
+                      <ArrowUp className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       disabled={idx === entries.length - 1}
                       onClick={() => moveEntry(idx, 1)}
-                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 disabled:opacity-30 dark:hover:bg-zinc-800"
                       title="下移"
                     >
-                      <ArrowDown className="h-3 w-3" />
+                      <ArrowDown className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => removeEntry(entry.id)}
-                      className="rounded p-0.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
                       title="删除条目"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -246,12 +277,36 @@ export function PromptEntriesEditor({ entries, onChange, compact }: EntriesEdito
                               type="number"
                               min={0}
                               max={50}
-                              value={entry.depth ?? 1}
-                              onChange={(e) =>
-                                updateEntry(entry.id, {
-                                  depth: Math.max(0, Math.round(Number(e.target.value) || 0))
+                              value={depthDrafts[entry.id] ?? String(entry.depth ?? 1)}
+                              onChange={(e) => {
+                                const raw = e.target.value
+                                setDepthDrafts((prev) => ({ ...prev, [entry.id]: raw }))
+                                if (raw.trim() === '') return
+                                const parsed = Number(raw)
+                                if (Number.isFinite(parsed)) {
+                                  updateEntry(entry.id, {
+                                    depth: Math.max(0, Math.min(50, Math.round(parsed)))
+                                  })
+                                }
+                              }}
+                              onBlur={() => {
+                                const raw = depthDrafts[entry.id]
+                                setDepthDrafts((prev) => {
+                                  const next = { ...prev }
+                                  delete next[entry.id]
+                                  return next
                                 })
-                              }
+                                if (raw !== undefined) {
+                                  const parsed = Number(raw)
+                                  const nextDepth =
+                                    raw.trim() !== '' && Number.isFinite(parsed)
+                                      ? Math.max(0, Math.min(50, Math.round(parsed)))
+                                      : 0
+                                  if (nextDepth !== (entry.depth ?? 1)) {
+                                    updateEntry(entry.id, { depth: nextDepth })
+                                  }
+                                }
+                              }}
                               title="0 = 末尾，1 = 最新一条消息之前，数值越大越靠前"
                               className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
                             />
@@ -304,6 +359,9 @@ export function KeywordTriggersEditor({
   const [advancedIds, setAdvancedIds] = useState<Record<string, boolean>>({})
   const [keywordDrafts, setKeywordDrafts] = useState<Record<string, string>>({})
   const [excludeDrafts, setExcludeDrafts] = useState<Record<string, string>>({})
+  const [scanDepthDrafts, setScanDepthDrafts] = useState<Record<string, string>>({})
+  const [depthDrafts, setDepthDrafts] = useState<Record<string, string>>({})
+  const [stickyDrafts, setStickyDrafts] = useState<Record<string, string>>({})
 
   // Sync drafts when triggers are replaced externally (e.g. switching conversation/preset)
   useEffect(() => {
@@ -336,6 +394,31 @@ export function KeywordTriggersEditor({
       if (Object.keys(prev).length !== Object.keys(next).length) changed = true
       return changed ? next : prev
     })
+    const syncNumDraft = (
+      prev: Record<string, string>,
+      getVal: (t: KeywordTrigger) => number
+    ): Record<string, string> => {
+      const next: Record<string, string> = {}
+      let changed = false
+      for (const t of triggers) {
+        if (t.id in prev) {
+          const propVal = getVal(t)
+          const raw = prev[t.id]
+          const parsed = Number(raw)
+          if (raw.trim() === '' || (Number.isFinite(parsed) && Math.round(parsed) === propVal)) {
+            next[t.id] = raw
+          } else {
+            next[t.id] = String(propVal)
+            changed = true
+          }
+        }
+      }
+      if (Object.keys(prev).length !== Object.keys(next).length) changed = true
+      return changed ? next : prev
+    }
+    setScanDepthDrafts((prev) => syncNumDraft(prev, (t) => t.scanDepth ?? 4))
+    setDepthDrafts((prev) => syncNumDraft(prev, (t) => t.depth ?? 1))
+    setStickyDrafts((prev) => syncNumDraft(prev, (t) => t.stickyTurns ?? 0))
   }, [triggers])
 
   const toggleExpand = (id: string) => {
@@ -377,16 +460,16 @@ export function KeywordTriggersEditor({
 
   const removeTrigger = (id: string) => {
     onChange(triggers.filter((t) => t.id !== id))
-    setKeywordDrafts((prev) => {
+    const dropKey = (prev: Record<string, string>) => {
       const next = { ...prev }
       delete next[id]
       return next
-    })
-    setExcludeDrafts((prev) => {
-      const next = { ...prev }
-      delete next[id]
-      return next
-    })
+    }
+    setKeywordDrafts(dropKey)
+    setExcludeDrafts(dropKey)
+    setScanDepthDrafts(dropKey)
+    setDepthDrafts(dropKey)
+    setStickyDrafts(dropKey)
   }
 
   const hitCount = hitResults
@@ -521,27 +604,27 @@ export function KeywordTriggersEditor({
                       type="button"
                       disabled={idx === 0}
                       onClick={() => moveTrigger(idx, -1)}
-                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-zinc-400 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
                       title="上移"
                     >
-                      <ArrowUp className="h-3 w-3" />
+                      <ArrowUp className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       disabled={idx === triggers.length - 1}
                       onClick={() => moveTrigger(idx, 1)}
-                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-zinc-400 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
                       title="下移"
                     >
-                      <ArrowDown className="h-3 w-3" />
+                      <ArrowDown className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => removeTrigger(trig.id)}
-                      className="rounded p-0.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
                       title="删除规则"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -617,12 +700,36 @@ export function KeywordTriggersEditor({
                           type="number"
                           min={1}
                           max={30}
-                          value={trig.scanDepth ?? 4}
-                          onChange={(e) =>
-                            updateTrigger(trig.id, {
-                              scanDepth: Math.max(1, Math.round(Number(e.target.value) || 4))
+                          value={scanDepthDrafts[trig.id] ?? String(trig.scanDepth ?? 4)}
+                          onChange={(e) => {
+                            const raw = e.target.value
+                            setScanDepthDrafts((prev) => ({ ...prev, [trig.id]: raw }))
+                            if (raw.trim() === '') return
+                            const parsed = Number(raw)
+                            if (Number.isFinite(parsed)) {
+                              updateTrigger(trig.id, {
+                                scanDepth: Math.max(1, Math.min(30, Math.round(parsed)))
+                              })
+                            }
+                          }}
+                          onBlur={() => {
+                            const raw = scanDepthDrafts[trig.id]
+                            setScanDepthDrafts((prev) => {
+                              const next = { ...prev }
+                              delete next[trig.id]
+                              return next
                             })
-                          }
+                            if (raw !== undefined) {
+                              const parsed = Number(raw)
+                              const nextScan =
+                                raw.trim() !== '' && Number.isFinite(parsed)
+                                  ? Math.max(1, Math.min(30, Math.round(parsed)))
+                                  : 4
+                              if (nextScan !== (trig.scanDepth ?? 4)) {
+                                updateTrigger(trig.id, { scanDepth: nextScan })
+                              }
+                            }
+                          }}
                           className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
                         />
                       </div>
@@ -671,12 +778,36 @@ export function KeywordTriggersEditor({
                             type="number"
                             min={0}
                             max={50}
-                            value={trig.depth ?? 1}
-                            onChange={(e) =>
-                              updateTrigger(trig.id, {
-                                depth: Math.max(0, Math.round(Number(e.target.value) || 0))
+                            value={depthDrafts[trig.id] ?? String(trig.depth ?? 1)}
+                            onChange={(e) => {
+                              const raw = e.target.value
+                              setDepthDrafts((prev) => ({ ...prev, [trig.id]: raw }))
+                              if (raw.trim() === '') return
+                              const parsed = Number(raw)
+                              if (Number.isFinite(parsed)) {
+                                updateTrigger(trig.id, {
+                                  depth: Math.max(0, Math.min(50, Math.round(parsed)))
+                                })
+                              }
+                            }}
+                            onBlur={() => {
+                              const raw = depthDrafts[trig.id]
+                              setDepthDrafts((prev) => {
+                                const next = { ...prev }
+                                delete next[trig.id]
+                                return next
                               })
-                            }
+                              if (raw !== undefined) {
+                                const parsed = Number(raw)
+                                const nextDepth =
+                                  raw.trim() !== '' && Number.isFinite(parsed)
+                                    ? Math.max(0, Math.min(50, Math.round(parsed)))
+                                    : 0
+                                if (nextDepth !== (trig.depth ?? 1)) {
+                                  updateTrigger(trig.id, { depth: nextDepth })
+                                }
+                              }
+                            }}
                             className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
                           />
                         </div>
@@ -734,10 +865,35 @@ export function KeywordTriggersEditor({
                               type="number"
                               min={0}
                               max={20}
-                              value={trig.stickyTurns ?? 0}
+                              value={stickyDrafts[trig.id] ?? String(trig.stickyTurns ?? 0)}
                               onChange={(e) => {
-                                const val = Math.max(0, Math.round(Number(e.target.value) || 0))
-                                updateTrigger(trig.id, { stickyTurns: val > 0 ? val : undefined })
+                                const raw = e.target.value
+                                setStickyDrafts((prev) => ({ ...prev, [trig.id]: raw }))
+                                if (raw.trim() === '') return
+                                const parsed = Number(raw)
+                                if (Number.isFinite(parsed)) {
+                                  const val = Math.max(0, Math.min(20, Math.round(parsed)))
+                                  updateTrigger(trig.id, { stickyTurns: val > 0 ? val : undefined })
+                                }
+                              }}
+                              onBlur={() => {
+                                const raw = stickyDrafts[trig.id]
+                                setStickyDrafts((prev) => {
+                                  const next = { ...prev }
+                                  delete next[trig.id]
+                                  return next
+                                })
+                                if (raw !== undefined) {
+                                  const parsed = Number(raw)
+                                  const val =
+                                    raw.trim() !== '' && Number.isFinite(parsed)
+                                      ? Math.max(0, Math.min(20, Math.round(parsed)))
+                                      : 0
+                                  const normalized = val > 0 ? val : undefined
+                                  if (normalized !== trig.stickyTurns) {
+                                    updateTrigger(trig.id, { stickyTurns: normalized })
+                                  }
+                                }
                               }}
                               className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
                             />

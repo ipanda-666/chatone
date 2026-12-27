@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import { AlertTriangle, Check, Copy, Eye, Sparkles, X, Zap } from 'lucide-react'
 import {
   assemblePromptPreview,
@@ -26,16 +26,26 @@ export const PromptPreviewModal: React.FC<PromptPreviewModalProps> = ({
 }) => {
   const settings = useAppStore((s) => s.settings)
   const memories = useAppStore((s) => s.memories)
+  const presets = useAppStore((s) => s.presets)
   const turnNote = useAppStore((s) => s.turnNoteByConv[conversation.id] ?? '')
   const [tab, setTab] = useState<'overview' | 'messages' | 'raw'>('overview')
   const [copied, setCopied] = useState(false)
+  const copyTimerRef = useRef<number | null>(null)
+
+  const assistantName = useMemo(
+    () => presets.find((p) => p.id === conversation.settings.presetId)?.name,
+    [presets, conversation.settings.presetId]
+  )
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose()
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+    }
   }, [onClose])
 
   const preview = useMemo(
@@ -55,7 +65,8 @@ export const PromptPreviewModal: React.FC<PromptPreviewModalProps> = ({
         globalRegexRules: settings.regexRules,
         turnNote,
         osName: detectRuntimeOsName(),
-        modelId
+        modelId,
+        assistantName
       }),
     [
       conversation.id,
@@ -70,7 +81,8 @@ export const PromptPreviewModal: React.FC<PromptPreviewModalProps> = ({
       settings.regexRules,
       memories,
       turnNote,
-      modelId
+      modelId,
+      assistantName
     ]
   )
 
@@ -95,7 +107,8 @@ export const PromptPreviewModal: React.FC<PromptPreviewModalProps> = ({
     try {
       await navigator.clipboard.writeText(rawPayloadText)
       setCopied(true)
-      window.setTimeout(() => setCopied(false), 1800)
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 1800)
     } catch {
       // ignore clipboard errors
     }
@@ -106,15 +119,15 @@ export const PromptPreviewModal: React.FC<PromptPreviewModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-4 backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/45 p-2 sm:p-4 backdrop-blur-xs"
       onClick={onClose}
     >
       <div
-        className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
+        className="flex max-h-[90vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="flex items-center justify-between gap-3 border-b border-[var(--border-subtle)] px-5 py-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 sm:px-5 py-3">
           <div className="flex items-center gap-2 min-w-0">
             <Eye className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
             <div className="min-w-0">
@@ -214,7 +227,7 @@ export const PromptPreviewModal: React.FC<PromptPreviewModalProps> = ({
         </div>
 
         {/* Body */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4 text-xs">
+        <div className="flex-1 overflow-y-auto p-3.5 sm:p-5 space-y-4 text-xs">
           {(memoryStats.truncatedCount > 0 || tableStats.truncatedRowCount > 0) && (
             <div className="flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-800 dark:text-amber-300">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0" />

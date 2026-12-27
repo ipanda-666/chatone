@@ -52,6 +52,17 @@ function fileToBase64(file: File): Promise<string> {
   })
 }
 
+function formatFileParseError(fileName: string, err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err)
+  if (/symlink|symbolic link|符号链接/i.test(raw)) {
+    return `${fileName}: 出于安全原因不支持读取符号链接文件`
+  }
+  if (/25\s*MB|too large|exceed|大小超过|过大/i.test(raw)) {
+    return `${fileName}: 文件超过 25MB 大小限制`
+  }
+  return `${fileName}: ${raw}`
+}
+
 export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const settings = useAppStore((s) => s.settings)
   const snippets = useAppStore((s) => s.snippets)
@@ -59,9 +70,9 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const knowledgeBases = useAppStore((s) => s.knowledgeBases)
   const mcpServers = useAppStore((s) => s.mcpServers)
   const mcpStatuses = useAppStore((s) => s.mcpStatuses)
-  const streamingByConv = useAppStore((s) => s.streamingByConv)
+  const isStreaming = useAppStore((s) => Boolean(s.streamingByConv[conversation.id]))
   const workPanelOpen = useAppStore((s) => s.workPanelOpen)
-  const quotedText = useAppStore((s) => s.quotedText)
+  const quotedText = useAppStore((s) => s.quotedTextByConv[conversation.id] ?? null)
   const composerInsertRequest = useAppStore((s) => s.composerInsertRequest)
 
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
@@ -88,6 +99,9 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const [presetNotice, setPresetNotice] = useState<string | null>(null)
   const [composerError, setComposerError] = useState<string | null>(null)
   const [parsingFiles, setParsingFiles] = useState(false)
+  const [isCompactScreen, setIsCompactScreen] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 640 : false
+  )
   const [longPasteUndo, setLongPasteUndo] = useState<{
     attachmentId: string
     text: string
@@ -95,6 +109,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   } | null>(null)
 
   const draftsRef = useRef<Map<string, string>>(new Map())
+  const attachmentsByConvRef = useRef<Map<string, Attachment[]>>(new Map())
   const prevConvIdRef = useRef<string>(conversation.id)
   const noticeTimerRef = useRef<number | null>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -102,29 +117,44 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const mcpPopoverRef = useRef<HTMLDivElement>(null)
   const turnNoteRef = useRef<HTMLDivElement>(null)
 
-  const isStreaming = Boolean(streamingByConv[conversation.id])
   const convSettings = conversation.settings
   const selectedKbIds = convSettings.kbIds ?? []
   const selectedMcpIds = convSettings.mcpServerIds ?? []
 
   useEffect(() => {
+    if (typeof window === 'undefined') return
+    const onResize = () => setIsCompactScreen(window.innerWidth < 640)
+    window.addEventListener('resize', onResize)
+    return () => window.removeEventListener('resize', onResize)
+  }, [])
+
+  useEffect(() => {
     const prevId = prevConvIdRef.current
     if (prevId !== conversation.id) {
       draftsRef.current.set(prevId, text)
+      attachmentsByConvRef.current.set(prevId, attachments)
       prevConvIdRef.current = conversation.id
       const restored = draftsRef.current.get(conversation.id) ?? ''
+      const restoredAtts = attachmentsByConvRef.current.get(conversation.id) ?? []
       setText(restored)
       setCaretPos(restored.length)
+      setAttachments(restoredAtts)
       setTurnNoteOpen(false)
-      setAttachments([])
+      setKbPopoverOpen(false)
+      setMcpPopoverOpen(false)
       setLongPasteUndo(null)
       setComposerError(null)
+      setParsingFiles(false)
     }
   }, [conversation.id])
 
   useEffect(() => {
     draftsRef.current.set(conversation.id, text)
   }, [conversation.id, text])
+
+  useEffect(() => {
+    attachmentsByConvRef.current.set(conversation.id, attachments)
+  }, [conversation.id, attachments])
 
   useEffect(() => {
     if (!composerInsertRequest) return
@@ -215,31 +245,39 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     )
   }, [snippets, slashQuery])
 
-  // @ preset detection: '@query' at start or preceded by whitespace
+  // @ preset & file detection: matches `@query` at start or after whitespace before cursor
   const atMatch = useMemo(() => {
-    const match = /(?:^|\s)@([^\s@]*)$/.exec(text)
-    if (!match) return null
-    return match[1].toLowerCase()
-  }, [text])
+    const safeCaret = Math.min(Math.max(0, caretPos), text.length)
+    const before = text.slice(0, safeCaret)
+    const m = /(^|\s)@([^\s@]*)$/.exec(before)
+    if (!m) return null
+    const start = m.index + m[1].length
+    return {
+      query: m[2].toLowerCase(),
+      start,
+      end: safeCaret
+    }
+  }, [text, caretPos])
+  const atQuery = atMatch?.query ?? null
 
   const filteredPresets = useMemo(() => {
-    if (atMatch === null) return []
+    if (atQuery === null) return []
     return [...presets]
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
       .filter(
         (p) =>
-          p.name.toLowerCase().includes(atMatch) ||
-          p.category.toLowerCase().includes(atMatch) ||
-          p.description.toLowerCase().includes(atMatch)
+          p.name.toLowerCase().includes(atQuery) ||
+          p.category.toLowerCase().includes(atQuery) ||
+          p.description.toLowerCase().includes(atQuery)
       )
-  }, [presets, atMatch])
+  }, [presets, atQuery])
 
   const filteredWorkFiles = useMemo(() => {
-    if (atMatch === null || workFiles.length === 0) return []
+    if (atQuery === null || workFiles.length === 0) return []
     return workFiles
-      .filter((f) => !atMatch || f.path.toLowerCase().includes(atMatch) || f.name.toLowerCase().includes(atMatch))
+      .filter((f) => !atQuery || f.path.toLowerCase().includes(atQuery) || f.name.toLowerCase().includes(atQuery))
       .slice(0, 8)
-  }, [workFiles, atMatch])
+  }, [workFiles, atQuery])
 
   type AtOption =
     | { kind: 'file'; file: { name: string; path: string; size?: number } }
@@ -254,11 +292,25 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   }, [filteredWorkFiles, filteredPresets])
 
   const showSlashMenu = slashQuery !== null && filteredSnippets.length > 0
-  const showAtMenu = !showSlashMenu && atMatch !== null && atOptions.length > 0
+  const showAtMenu = !showSlashMenu && atQuery !== null && atOptions.length > 0
 
   useEffect(() => {
     setActiveMenuIndex(0)
-  }, [slashQuery, atMatch])
+  }, [slashQuery, atQuery])
+
+  const stripAtToken = () => {
+    if (!atMatch) return
+    const next = text.slice(0, atMatch.start) + text.slice(atMatch.end)
+    setText(next)
+    setCaretPos(atMatch.start)
+    requestAnimationFrame(() => {
+      const el = textareaRef.current
+      if (el) {
+        el.focus()
+        el.setSelectionRange(atMatch.start, atMatch.start)
+      }
+    })
+  }
 
   const applySnippet = (snippet: SlashSnippet) => {
     if (slashMatch) {
@@ -280,28 +332,28 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   }
 
   const applyPreset = async (preset: AssistantPreset) => {
+    const reqConvId = conversation.id
     setComposerError(null)
     try {
-      setText((prev) =>
-        prev.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : '')).trimStart()
-      )
-      await applyPresetToConversation(conversation.id, preset, 'all')
+      stripAtToken()
+      await applyPresetToConversation(reqConvId, preset, 'all')
+      if (prevConvIdRef.current !== reqConvId) return
       setPresetNotice(`已应用预设：${preset.icon} ${preset.name}`)
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
       noticeTimerRef.current = window.setTimeout(() => setPresetNotice(null), 2200)
       textareaRef.current?.focus()
     } catch (err) {
+      if (prevConvIdRef.current !== reqConvId) return
       setComposerError(err instanceof Error ? err.message : String(err))
     }
   }
 
   const applyWorkFile = async (relPath: string) => {
+    const reqConvId = conversation.id
     const dir = convSettings.workDir?.trim()
     if (!dir) return
     setComposerError(null)
-    setText((prev) =>
-      prev.replace(/(?:^|\s)@[^\s@]*$/, (m) => (m.startsWith(' ') ? ' ' : '')).trimStart()
-    )
+    stripAtToken()
     try {
       const res = await getBridge().readWorkspaceFile(dir, relPath)
       const att: Attachment = {
@@ -312,19 +364,26 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
         size: res.size,
         extractedText: res.content
       }
+      if (prevConvIdRef.current !== reqConvId) {
+        const existing = attachmentsByConvRef.current.get(reqConvId) ?? []
+        attachmentsByConvRef.current.set(reqConvId, [...existing, att])
+        return
+      }
       setAttachments((prev) => [...prev, att])
       setPresetNotice(`已引用工作区文件：${res.path}`)
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
       noticeTimerRef.current = window.setTimeout(() => setPresetNotice(null), 2200)
       textareaRef.current?.focus()
     } catch (err) {
-      setComposerError(err instanceof Error ? err.message : String(err))
+      if (prevConvIdRef.current !== reqConvId) return
+      setComposerError(formatFileParseError(relPath, err))
     }
   }
 
   const parseFiles = async (files: FileList | File[]) => {
     const arr = Array.from(files)
     if (arr.length === 0) return
+    const reqConvId = conversation.id
     setParsingFiles(true)
     setComposerError(null)
     try {
@@ -347,8 +406,15 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
             parsed.push(att)
           }
         } catch (err) {
-          errors.push(`${file.name || '附件'}: ${err instanceof Error ? err.message : String(err)}`)
+          errors.push(formatFileParseError(file.name || '附件', err))
         }
+      }
+      if (prevConvIdRef.current !== reqConvId) {
+        if (parsed.length > 0) {
+          const existing = attachmentsByConvRef.current.get(reqConvId) ?? []
+          attachmentsByConvRef.current.set(reqConvId, [...existing, ...parsed])
+        }
+        return
       }
       if (parsed.length > 0) {
         setAttachments((prev) => [...prev, ...parsed])
@@ -357,22 +423,32 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
         setComposerError(errors.join('；'))
       }
     } finally {
-      setParsingFiles(false)
+      if (prevConvIdRef.current === reqConvId) {
+        setParsingFiles(false)
+      }
     }
   }
 
   const handlePickAttachments = async () => {
+    const reqConvId = conversation.id
     setParsingFiles(true)
     setComposerError(null)
     try {
       const picked = await getBridge().pickAndParseAttachments()
-      if (picked && picked.length > 0) {
-        setAttachments((prev) => [...prev, ...picked])
+      if (!picked || picked.length === 0) return
+      if (prevConvIdRef.current !== reqConvId) {
+        const existing = attachmentsByConvRef.current.get(reqConvId) ?? []
+        attachmentsByConvRef.current.set(reqConvId, [...existing, ...picked])
+        return
       }
+      setAttachments((prev) => [...prev, ...picked])
     } catch (err) {
-      setComposerError(err instanceof Error ? err.message : String(err))
+      if (prevConvIdRef.current !== reqConvId) return
+      setComposerError(formatFileParseError('附件', err))
     } finally {
-      setParsingFiles(false)
+      if (prevConvIdRef.current === reqConvId) {
+        setParsingFiles(false)
+      }
     }
   }
 
@@ -439,6 +515,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     if (!trimmed && attachments.length === 0) return
 
     setComposerError(null)
+    const sentConvId = conversation.id
     const finalContent = quotedText
       ? `${quotedText
           .split('\n')
@@ -449,21 +526,34 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     const currentAttachments = [...attachments]
     const currentTurnNote = turnNote.trim()
     try {
-      await sendMessage(conversation.id, finalContent, currentAttachments, {
+      const res = await sendMessage(sentConvId, finalContent, currentAttachments, {
         turnNote: currentTurnNote || undefined
       })
-      setText('')
-      setCaretPos(0)
-      draftsRef.current.set(conversation.id, '')
-      setAttachments([])
-      setLongPasteUndo(null)
-      setQuotedText(null)
+      if (!res.ok) {
+        if (prevConvIdRef.current === sentConvId) {
+          setComposerError(res.error || '发送失败，请检查模型服务商配置与网络后重试')
+        }
+        return
+      }
+      draftsRef.current.set(sentConvId, '')
+      attachmentsByConvRef.current.set(sentConvId, [])
       if (currentTurnNote) {
-        setTurnNote(conversation.id, '')
-        setTurnNoteOpen(false)
+        setTurnNote(sentConvId, '')
+      }
+      setQuotedText(null, sentConvId)
+      if (prevConvIdRef.current === sentConvId) {
+        setText('')
+        setCaretPos(0)
+        setAttachments([])
+        setLongPasteUndo(null)
+        if (currentTurnNote) {
+          setTurnNoteOpen(false)
+        }
       }
     } catch (err) {
-      setComposerError(err instanceof Error ? err.message : String(err))
+      if (prevConvIdRef.current === sentConvId) {
+        setComposerError(err instanceof Error ? err.message : String(err))
+      }
     }
   }
 
@@ -518,7 +608,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       }
       if (e.key === 'Escape') {
         e.preventDefault()
-        setText((prev) => prev.replace(/(?:^|\s)@[^\s@]*$/, ''))
+        stripAtToken()
         return
       }
     }
@@ -722,7 +812,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 onClick={() =>
                   void updateSettings({ quickReplyDirectSend: !settings.quickReplyDirectSend })
                 }
-                title="切换点击快捷胶囊后的行为"
+                title="全局开关：切换点击快捷胶囊后的行为（对所有对话生效）"
                 className={cn(
                   'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors',
                   settings.quickReplyDirectSend
@@ -731,7 +821,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                 )}
               >
                 <Send className="h-2.5 w-2.5" />
-                <span>{settings.quickReplyDirectSend ? '点击直接发送' : '点击填入输入框'}</span>
+                <span>{settings.quickReplyDirectSend ? '点击直接发送（全局）' : '点击填入输入框（全局）'}</span>
               </button>
             )}
           </div>
@@ -745,18 +835,29 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                   onClick={() => {
                     if (settings.quickReplyDirectSend) {
                       if (isStreaming || parsingFiles) return
+                      const sentConvId = conversation.id
                       const currentTurnNote = turnNote.trim()
-                      void sendMessage(conversation.id, reply, [], {
+                      void sendMessage(sentConvId, reply, [], {
                         turnNote: currentTurnNote || undefined
                       })
-                        .then(() => {
+                        .then((res) => {
+                          if (!res.ok) {
+                            if (prevConvIdRef.current === sentConvId) {
+                              setComposerError(res.error || '发送失败')
+                            }
+                            return
+                          }
                           if (currentTurnNote) {
-                            setTurnNote(conversation.id, '')
-                            setTurnNoteOpen(false)
+                            setTurnNote(sentConvId, '')
+                            if (prevConvIdRef.current === sentConvId) {
+                              setTurnNoteOpen(false)
+                            }
                           }
                         })
                         .catch((err) => {
-                          setComposerError(err instanceof Error ? err.message : String(err))
+                          if (prevConvIdRef.current === sentConvId) {
+                            setComposerError(err instanceof Error ? err.message : String(err))
+                          }
                         })
                       return
                     }
@@ -820,7 +921,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
             </div>
             <button
               type="button"
-              onClick={() => setQuotedText(null)}
+              onClick={() => setQuotedText(null, conversation.id)}
               className="rounded p-0.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200"
               title="取消引用"
             >
@@ -884,9 +985,11 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
           onKeyDown={handleKeyDown}
           onPaste={(e) => void handlePaste(e)}
           placeholder={
-            settings.sendWithEnter
-              ? '输入消息... (Enter 发送，Shift+Enter 换行，/ 指令，@ 预设，支持粘贴或拖拽文件)'
-              : '输入消息... (Ctrl+Enter 发送，/ 指令，@ 预设，支持粘贴或拖拽文件)'
+            isCompactScreen
+              ? '输入消息... (/ 指令，@ 文件/预设)'
+              : settings.sendWithEnter
+                ? '输入消息... (Enter 发送，Shift+Enter 换行，/ 指令，@ 预设，支持粘贴或拖拽文件)'
+                : '输入消息... (Ctrl+Enter 发送，/ 指令，@ 预设，支持粘贴或拖拽文件)'
           }
           className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[14px] leading-relaxed text-[var(--text-primary)] placeholder:text-[var(--text-muted)] focus:outline-none max-h-[min(220px,28vh)]"
         />
@@ -963,7 +1066,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               </button>
 
               {kbPopoverOpen && (
-                <div className="absolute bottom-9 left-0 z-40 w-[min(16rem,calc(100vw-6rem))] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
+                <div className="max-md:fixed max-md:inset-x-3 max-md:bottom-36 md:absolute md:bottom-9 md:left-0 z-40 md:w-64 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
                   <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
                     选择要检索的知识库
                   </div>
@@ -1027,7 +1130,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               </button>
 
               {mcpPopoverOpen && (
-                <div className="absolute bottom-9 left-0 z-40 w-[min(16rem,calc(100vw-6rem))] rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
+                <div className="max-md:fixed max-md:inset-x-3 max-md:bottom-36 md:absolute md:bottom-9 md:left-0 z-40 md:w-64 rounded-xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 shadow-xl p-1.5">
                   <div className="px-2.5 py-1 text-[11px] font-medium text-zinc-400">
                     选择本次对话可用的 MCP 服务
                   </div>
@@ -1102,7 +1205,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
               </button>
 
               {turnNoteOpen && (
-                <div className="absolute bottom-9 left-0 z-40 w-[min(19rem,calc(100vw-4rem))] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl space-y-2.5">
+                <div className="max-md:fixed max-md:inset-x-3 max-md:bottom-36 md:absolute md:bottom-9 md:left-0 z-40 md:w-[19rem] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl space-y-2.5">
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-[var(--text-primary)]">
                       本轮临时叮嘱（阅后即焚）

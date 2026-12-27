@@ -24,12 +24,15 @@ concurrency:
   group: release-${{ github.ref }}
   cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
 
-env:
-  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+# Note: Removed FORCE_JAVASCRIPT_ACTIONS_TO_NODE24 so verified action major versions
+# (actions/*@v4, pnpm/action-setup@v4, softprops/action-gh-release@v2) run on their
+# declared Node runtime without forced opt-in breakage. Upgrade action majors together
+# once Node 24 releases are verified across all actions.
 
 jobs:
   prepare:
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.meta.outputs.version }}
       tag: ${{ steps.meta.outputs.tag }}
@@ -39,49 +42,47 @@ jobs:
       - name: Resolve release metadata
         id: meta
         shell: bash
+        env:
+          INPUT_PUBLISH_RELEASE: ${{ inputs.publish_release }}
         run: |
+          set -euo pipefail
           PKG_VERSION=$(node -p "require('./package.json').version")
+          SEMVER_RE='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$'
           if [[ "${GITHUB_REF_TYPE}" == "tag" ]]; then
             TAG_NAME="${GITHUB_REF_NAME}"
             CLEAN_VER="${TAG_NAME#v}"
+            if [[ ! "${CLEAN_VER}" =~ ${SEMVER_RE} ]]; then
+              echo "::error::Invalid SemVer tag: ${TAG_NAME}"
+              exit 1
+            fi
             echo "version=${CLEAN_VER}" >> "$GITHUB_OUTPUT"
             echo "tag=${TAG_NAME}" >> "$GITHUB_OUTPUT"
             echo "should_publish=true" >> "$GITHUB_OUTPUT"
           else
+            if [[ ! "${PKG_VERSION}" =~ ${SEMVER_RE} ]]; then
+              echo "::error::Invalid SemVer version in package.json: ${PKG_VERSION}"
+              exit 1
+            fi
             echo "version=${PKG_VERSION}" >> "$GITHUB_OUTPUT"
             echo "tag=v${PKG_VERSION}" >> "$GITHUB_OUTPUT"
-            if [[ "${{ inputs.publish_release }}" == "true" ]]; then
+            if [[ "${INPUT_PUBLISH_RELEASE}" == "true" ]]; then
               echo "should_publish=true" >> "$GITHUB_OUTPUT"
             else
               echo "should_publish=false" >> "$GITHUB_OUTPUT"
             fi
           fi
 
-  build-desktop:
+  check:
     needs: prepare
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: windows
-            os: windows-latest
-            cmd: pnpm exec electron-builder --win --publish never
-          - name: macos
-            os: macos-latest
-            cmd: pnpm exec electron-builder --mac --publish never
-          - name: linux
-            os: ubuntu-latest
-            cmd: pnpm exec electron-builder --linux --publish never
-    runs-on: ${{ matrix.os }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
     env:
-      npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
-      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
     steps:
       - uses: actions/checkout@v4
 
+      # Automatically uses packageManager (pnpm@12.4.1) from package.json
       - uses: pnpm/action-setup@v4
-        with:
-          version: 12
 
       - uses: actions/setup-node@v4
         with:
@@ -91,47 +92,234 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
+      - name: Typecheck
+        run: pnpm run typecheck
+
+  build-windows:
+    needs: [prepare, check]
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Cache Electron & electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ runner.os == 'Windows' && '~/AppData/Local/electron/Cache' || '~/.cache/electron' }}
+            ${{ runner.os == 'Windows' && '~/AppData/Local/electron-builder/Cache' || '~/.cache/electron-builder' }}
+          key: windows-electron-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            windows-electron-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
       - name: Sync version with release tag
         if: github.ref_type == 'tag'
         shell: bash
+        env:
+          TARGET_VER: ${{ needs.prepare.outputs.version }}
         run: |
-          node -e "
-          const fs = require('fs');
-          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          const targetVer = '${{ needs.prepare.outputs.version }}';
-          if (/^\d+\.\d+\.\d+/.test(targetVer) && pkg.version !== targetVer) {
-            pkg.version = targetVer;
-            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
-          }
-          "
+          node -e '
+            const fs = require("node:fs");
+            const targetVer = process.env.TARGET_VER || "";
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+            if (!semverRe.test(targetVer)) {
+              console.error("Invalid target version:", targetVer);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.version !== targetVer) {
+              pkg.version = targetVer;
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            }
+          '
 
-      - name: Typecheck & build Electron bundles
-        run: |
-          pnpm run typecheck
-          pnpm run build
+      - name: Build Electron bundles
+        run: pnpm run build
 
-      - name: Package ${{ matrix.name }}
-        run: ${{ matrix.cmd }}
+      - name: Package Windows
+        run: pnpm exec electron-builder --win --publish never
 
       - name: Collect release assets
         shell: bash
         run: |
           mkdir -p release-assets
           shopt -s nullglob
-          for f in dist/*.exe dist/*.dmg dist/*.zip dist/*.AppImage dist/*.deb dist/*.blockmap dist/latest*.yml; do
+          for f in dist/*.exe dist/*.blockmap dist/latest*.yml; do
             cp "$f" release-assets/
           done
           ls -lh release-assets
 
       - uses: actions/upload-artifact@v4
         with:
-          name: desktop-${{ matrix.name }}
+          name: desktop-windows
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-linux:
+    needs: [prepare, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Cache Electron & electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+          key: linux-electron-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            linux-electron-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync version with release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          TARGET_VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const targetVer = process.env.TARGET_VER || "";
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+            if (!semverRe.test(targetVer)) {
+              console.error("Invalid target version:", targetVer);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.version !== targetVer) {
+              pkg.version = targetVer;
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            }
+          '
+
+      - name: Build Electron bundles
+        run: pnpm run build
+
+      - name: Package Linux
+        run: pnpm exec electron-builder --linux --publish never
+
+      - name: Collect release assets
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          shopt -s nullglob
+          for f in dist/*.AppImage dist/*.deb dist/*.blockmap dist/latest*.yml; do
+            cp "$f" release-assets/
+          done
+          ls -lh release-assets
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-linux
+          path: release-assets/*
+          if-no-files-found: error
+
+  build-macos:
+    needs: [prepare, check]
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
+      CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Cache Electron & electron-builder
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+          key: macos-electron-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            macos-electron-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync version with release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          TARGET_VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const targetVer = process.env.TARGET_VER || "";
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+            if (!semverRe.test(targetVer)) {
+              console.error("Invalid target version:", targetVer);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.version !== targetVer) {
+              pkg.version = targetVer;
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            }
+          '
+
+      - name: Build Electron bundles
+        run: pnpm run build
+
+      - name: Package macOS
+        run: pnpm exec electron-builder --mac --publish never
+
+      - name: Collect release assets
+        shell: bash
+        run: |
+          mkdir -p release-assets
+          shopt -s nullglob
+          for f in dist/*.dmg dist/*.zip dist/*.blockmap dist/latest*.yml; do
+            cp "$f" release-assets/
+          done
+          ls -lh release-assets
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: desktop-macos
           path: release-assets/*
           if-no-files-found: error
 
   build-android:
-    needs: prepare
+    needs: [prepare, check]
     runs-on: ubuntu-latest
+    timeout-minutes: 40
     env:
       ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
       CHATONE_VERSION_NAME: ${{ needs.prepare.outputs.version }}
@@ -139,8 +327,6 @@ jobs:
       - uses: actions/checkout@v4
 
       - uses: pnpm/action-setup@v4
-        with:
-          version: 12
 
       - uses: actions/setup-node@v4
         with:
@@ -177,33 +363,54 @@ jobs:
       - name: Sync version with release tag
         if: github.ref_type == 'tag'
         shell: bash
+        env:
+          TARGET_VER: ${{ needs.prepare.outputs.version }}
         run: |
-          node -e "
-          const fs = require('fs');
-          const pkg = JSON.parse(fs.readFileSync('package.json', 'utf8'));
-          const targetVer = '${{ needs.prepare.outputs.version }}';
-          if (/^\d+\.\d+\.\d+/.test(targetVer) && pkg.version !== targetVer) {
-            pkg.version = targetVer;
-            fs.writeFileSync('package.json', JSON.stringify(pkg, null, 2) + '\n');
-          }
-          "
+          node -e '
+            const fs = require("node:fs");
+            const targetVer = process.env.TARGET_VER || "";
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+            if (!semverRe.test(targetVer)) {
+              console.error("Invalid target version:", targetVer);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.version !== targetVer) {
+              pkg.version = targetVer;
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            }
+          '
 
-      - name: Build signed Android Release APK (or Debug fallback if secrets unset)
+      - name: Build Android APK
         id: apk
         shell: bash
         env:
+          SHOULD_PUBLISH: ${{ needs.prepare.outputs.should_publish }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
+          set -euo pipefail
+          KS_FILE="${RUNNER_TEMP}/chatone-release.jks"
+          trap 'rm -f "$KS_FILE"' EXIT
           mkdir -p release-assets
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$ANDROID_KEYSTORE_PASSWORD" ] && [ -n "$ANDROID_KEY_ALIAS" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "${RUNNER_TEMP}/chatone-release.jks"
-            export ANDROID_KEYSTORE_PATH="${RUNNER_TEMP}/chatone-release.jks"
+
+          MISSING=()
+          [ -n "$KEYSTORE_B64" ] || MISSING+=("ANDROID_KEYSTORE_BASE64")
+          [ -n "$ANDROID_KEYSTORE_PASSWORD" ] || MISSING+=("ANDROID_KEYSTORE_PASSWORD")
+          [ -n "$ANDROID_KEY_ALIAS" ] || MISSING+=("ANDROID_KEY_ALIAS")
+          [ -n "$ANDROID_KEY_PASSWORD" ] || MISSING+=("ANDROID_KEY_PASSWORD")
+
+          if [ ${#MISSING[@]} -eq 0 ]; then
+            printf '%s' "$KEYSTORE_B64" | base64 -d > "$KS_FILE"
+            export ANDROID_KEYSTORE_PATH="$KS_FILE"
             node scripts/build-apk.mjs
+          elif [ "$SHOULD_PUBLISH" = "true" ] || [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            echo "::error::Refusing to publish unsigned/debug APK. Missing secrets: ${MISSING[*]}"
+            exit 1
           else
-            echo "::warning::Android signing secrets not configured; building debug APK."
+            echo "::warning::Android signing secrets missing (${MISSING[*]}); building debug APK for non-release manual test."
             node scripts/build-apk.mjs --debug
           fi
           cp dist/*.apk release-assets/
@@ -215,25 +422,96 @@ jobs:
           path: release-assets/*.apk
           if-no-files-found: error
 
+  build-web:
+    needs: [prepare, check]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+      CHATONE_VERSION_NAME: ${{ needs.prepare.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'pnpm'
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Sync version with release tag
+        if: github.ref_type == 'tag'
+        shell: bash
+        env:
+          TARGET_VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          node -e '
+            const fs = require("node:fs");
+            const targetVer = process.env.TARGET_VER || "";
+            const semverRe = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$/;
+            if (!semverRe.test(targetVer)) {
+              console.error("Invalid target version:", targetVer);
+              process.exit(1);
+            }
+            const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+            if (pkg.version !== targetVer) {
+              pkg.version = targetVer;
+              fs.writeFileSync("package.json", JSON.stringify(pkg, null, 2) + "\n");
+            }
+          '
+
+      - name: Build Web / PWA package
+        run: node scripts/build-web.mjs --zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: web-pwa
+          path: dist/ChatOne-*-Web.zip
+          if-no-files-found: error
+
   publish-release:
-    needs: [prepare, build-desktop, build-android]
+    needs: [prepare, check, build-windows, build-linux, build-android, build-web]
     if: needs.prepare.outputs.should_publish == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: write
     steps:
-      - name: Download all platform artifacts
+      - name: Download Windows artifacts
         uses: actions/download-artifact@v4
         with:
+          name: desktop-windows
           path: artifacts
-          merge-multiple: true
+
+      - name: Download Linux artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-linux
+          path: artifacts
+
+      - name: Download Android APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: android-apk
+          path: artifacts
+
+      - name: Download Web / PWA artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: web-pwa
+          path: artifacts
 
       - name: Generate SHA256SUMS
         shell: bash
         run: |
+          set -euo pipefail
           cd artifacts
-          sha256sum * > SHA256SUMS.txt
+          find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum -b > SHA256SUMS.txt
           ls -lh
+          cat SHA256SUMS.txt
 
       - name: Create & publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -241,5 +519,40 @@ jobs:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ChatOne ${{ needs.prepare.outputs.tag }}
           generate_release_notes: true
-          prerelease: ${{ github.event_name == 'workflow_dispatch' && inputs.prerelease == true }}
+          prerelease: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease == true) || contains(needs.prepare.outputs.tag, '-') }}
           files: artifacts/*
+
+  publish-macos:
+    needs: [prepare, publish-release, build-macos]
+    if: always() && needs.prepare.outputs.should_publish == 'true' && needs.publish-release.result == 'success' && needs.build-macos.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Download all release artifacts to refresh SHA256SUMS
+        uses: actions/download-artifact@v4
+        with:
+          path: all-artifacts
+          merge-multiple: true
+
+      - name: Download macOS artifacts for upload
+        uses: actions/download-artifact@v4
+        with:
+          name: desktop-macos
+          path: macos-upload
+
+      - name: Refresh SHA256SUMS & append macOS assets to Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd all-artifacts
+            find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum -b > SHA256SUMS.txt
+          )
+          cp all-artifacts/SHA256SUMS.txt macos-upload/SHA256SUMS.txt
+          ls -lh macos-upload
+          gh release upload "$RELEASE_TAG" macos-upload/* --clobber

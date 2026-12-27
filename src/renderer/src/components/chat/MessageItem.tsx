@@ -27,9 +27,10 @@ import {
   Wrench,
   X
 } from 'lucide-react'
-import type { ChatMessage, KBCitation, ToolCallRecord } from '@shared/types'
+import type { ChatMessage, ToolCallRecord } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
+import { pushBackHandler } from '@/lib/backStack'
 import { applyDisplayRegexRules } from '@/lib/displayPipeline'
 import { cn, formatBytes, formatTime } from '@/lib/utils'
 import { MarkdownRenderer } from './MarkdownRenderer'
@@ -112,7 +113,7 @@ const ToolCallPill: React.FC<{ tool: ToolCallRecord }> = ({ tool }) => {
   )
 }
 
-export const MessageItem: React.FC<MessageItemProps> = ({
+const MessageItemInner: React.FC<MessageItemProps> = ({
   conversationId,
   message,
   isStreaming = false,
@@ -122,10 +123,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const providers = useAppStore((s) => s.providers)
   const globalRegexRules = useAppStore((s) => s.settings.regexRules)
   const maxInlineCardDepth = useAppStore((s) => s.settings.maxInlineCardDepth ?? 10)
-  const activeConv = useAppStore((s) =>
-    s.conversations.find((c) => c.id === conversationId)
+  const convRegexRules = useAppStore(
+    (s) => s.conversations.find((c) => c.id === conversationId)?.settings.regexRules
   )
-  const convRegexRules = activeConv?.settings.regexRules
+  const parentConversationId = useAppStore(
+    (s) => s.conversations.find((c) => c.id === conversationId)?.parentConversationId
+  )
   const setQuotedText = useAppStore((s) => s.setQuotedText)
   const regenerateMessage = useAppStore((s) => s.regenerateMessage)
   const editAndResendMessage = useAppStore((s) => s.editAndResendMessage)
@@ -143,11 +146,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const [editValue, setEditValue] = useState(message.content)
   const [modelPickerOpen, setModelPickerOpen] = useState(false)
   const [previewImage, setPreviewImage] = useState<string | null>(null)
-  const [expandedKB, setExpandedKB] = useState<KBCitation | null>(null)
+  const [expandedKBKey, setExpandedKBKey] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
 
   const modelMenuRef = useRef<HTMLDivElement>(null)
   const copyTimerRef = useRef<number | null>(null)
+  const savedMemTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     setEditValue(message.content)
@@ -162,7 +166,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     document.addEventListener('mousedown', onDocClick)
     return () => {
       document.removeEventListener('mousedown', onDocClick)
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+      if (copyTimerRef.current !== null) clearTimeout(copyTimerRef.current)
+      if (savedMemTimerRef.current !== null) clearTimeout(savedMemTimerRef.current)
     }
   }, [])
 
@@ -171,8 +176,15 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') setPreviewImage(null)
     }
+    const removeBack = pushBackHandler(() => {
+      setPreviewImage(null)
+      return true
+    })
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
+    return () => {
+      removeBack()
+      window.removeEventListener('keydown', onKeyDown)
+    }
   }, [previewImage])
 
   const isUser = message.role === 'user'
@@ -210,19 +222,25 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     if (!clean) return
     const now = Date.now()
     const firstLine = clean.split(/\r?\n/)[0].replace(/[#>*`]/g, '').trim()
-    await upsertMemory({
-      id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
-      title: (firstLine || (isUser ? '用户记忆' : '助手结论')).slice(0, 32),
-      content: clean.slice(0, 1500),
-      category: 'fact',
-      enabled: true,
-      pinned: false,
-      sourceConversationId: conversationId,
-      createdAt: now,
-      updatedAt: now
-    })
-    setSavedMemory(true)
-    window.setTimeout(() => setSavedMemory(false), 1800)
+    setActionError(null)
+    try {
+      await upsertMemory({
+        id: `${now}-${Math.random().toString(36).slice(2, 8)}`,
+        title: (firstLine || (isUser ? '用户记忆' : '助手结论')).slice(0, 32),
+        content: clean.slice(0, 1500),
+        category: 'fact',
+        enabled: true,
+        pinned: false,
+        sourceConversationId: conversationId,
+        createdAt: now,
+        updatedAt: now
+      })
+      setSavedMemory(true)
+      if (savedMemTimerRef.current !== null) clearTimeout(savedMemTimerRef.current)
+      savedMemTimerRef.current = window.setTimeout(() => setSavedMemory(false), 1800)
+    } catch (err) {
+      setActionError(err instanceof Error ? err.message : '存入记忆失败')
+    }
   }
 
   const handleOpenUrl = (url: string) => {
@@ -234,6 +252,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   const handleSaveEdit = async () => {
     const trimmed = editValue.trim()
     if (!trimmed) return
+    if (
+      messagesFromEnd > 0 &&
+      !window.confirm(`保存并重发将会截断此消息之后的 ${messagesFromEnd} 条回复记录，确定继续吗？`)
+    ) {
+      return
+    }
     setActionError(null)
     try {
       await editAndResendMessage(conversationId, message.id, trimmed)
@@ -241,6 +265,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     } catch (err) {
       setActionError(err instanceof Error ? err.message : String(err))
     }
+  }
+
+  const handleDelete = () => {
+    if (!window.confirm('确定删除这条消息吗？删除后无法恢复。')) return
+    setActionError(null)
+    void deleteMessage(conversationId, message.id).catch((err) => {
+      setActionError(err instanceof Error ? err.message : '删除消息失败')
+    })
   }
 
   const handleRegenerate = async (overrideModel?: { providerId: string; modelId: string }) => {
@@ -251,6 +283,14 @@ export const MessageItem: React.FC<MessageItemProps> = ({
       setActionError(err instanceof Error ? err.message : String(err))
     }
   }
+
+  const expandedKB = useMemo(() => {
+    if (!expandedKBKey || !message.kbCitations) return null
+    return (
+      message.kbCitations.find((kb, idx) => `${kb.kbId}-${kb.docName}-${idx}` === expandedKBKey) ??
+      null
+    )
+  }, [expandedKBKey, message.kbCitations])
 
   if (isUser) {
     return (
@@ -374,7 +414,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => setQuotedText(message.content)}
+              onClick={() => setQuotedText(message.content, conversationId)}
               title="引用到输入框"
               className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
             >
@@ -407,7 +447,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
               type="button"
               onClick={() =>
                 openSubagentModal(
-                  activeConv?.parentConversationId || conversationId,
+                  parentConversationId || conversationId,
                   message.id
                 )
               }
@@ -418,7 +458,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => void deleteMessage(conversationId, message.id)}
+              onClick={handleDelete}
               title="删除消息"
               className="rounded-md p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/15 dark:hover:text-red-400"
             >
@@ -590,12 +630,13 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             </div>
             <div className="flex flex-wrap gap-1.5">
               {message.kbCitations.map((kb, idx) => {
-                const isSelected = expandedKB === kb
+                const kbKey = `${kb.kbId}-${kb.docName}-${idx}`
+                const isSelected = expandedKBKey === kbKey
                 return (
                   <button
-                    key={`${kb.kbId}-${kb.docName}-${idx}`}
+                    key={kbKey}
                     type="button"
-                    onClick={() => setExpandedKB(isSelected ? null : kb)}
+                    onClick={() => setExpandedKBKey(isSelected ? null : kbKey)}
                     className={cn(
                       'inline-flex max-w-[280px] items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] transition-colors',
                       isSelected
@@ -621,7 +662,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   </span>
                   <button
                     type="button"
-                    onClick={() => setExpandedKB(null)}
+                    onClick={() => setExpandedKBKey(null)}
                     className="hover:opacity-75"
                   >
                     <X className="h-3.5 w-3.5" />
@@ -661,7 +702,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
               <button
                 type="button"
-                onClick={() => setQuotedText(message.content)}
+                onClick={() => setQuotedText(message.content, conversationId)}
                 title="引用到输入框"
                 className="flex shrink-0 whitespace-nowrap items-center gap-1 rounded-md px-1.5 py-1 text-xs text-zinc-500 hover:bg-zinc-100 hover:text-zinc-800 dark:text-zinc-400 dark:hover:bg-white/[0.06] dark:hover:text-zinc-200"
               >
@@ -727,7 +768,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
 
               <button
                 type="button"
-                onClick={() => void deleteMessage(conversationId, message.id)}
+                onClick={handleDelete}
                 title="删除消息"
                 className="shrink-0 rounded-md p-1 text-zinc-400 hover:bg-red-50 hover:text-red-600 dark:hover:bg-red-500/15 dark:hover:text-red-400"
               >
@@ -752,7 +793,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 type="button"
                 onClick={() =>
                   openSubagentModal(
-                    activeConv?.parentConversationId || conversationId,
+                    parentConversationId || conversationId,
                     message.id
                   )
                 }
@@ -763,7 +804,7 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                 <span className="text-[11px]">分叉子Agent</span>
               </button>
 
-              {activeConv?.parentConversationId && (
+              {parentConversationId && (
                 <button
                   type="button"
                   onClick={() =>
@@ -772,6 +813,8 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                       mode: 'raw',
                       customContent: message.content,
                       alsoSaveMemory: false
+                    }).catch((err) => {
+                      setActionError(err instanceof Error ? err.message : '回传主对话失败')
                     })
                   }
                   title="将此条回答直接回传给主对话"
@@ -807,7 +850,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   type="button"
                   disabled={activeVariantIdx <= 0}
                   onClick={() =>
-                    void switchMessageVariant(conversationId, message.id, activeVariantIdx - 1)
+                    void switchMessageVariant(conversationId, message.id, activeVariantIdx - 1).catch(
+                      (err) => setActionError(err instanceof Error ? err.message : '切换版本失败')
+                    )
                   }
                   className="p-0.5 hover:text-zinc-900 dark:hover:text-white disabled:opacity-30"
                   title="上一版本"
@@ -821,7 +866,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
                   type="button"
                   disabled={activeVariantIdx >= variantsCount - 1}
                   onClick={() =>
-                    void switchMessageVariant(conversationId, message.id, activeVariantIdx + 1)
+                    void switchMessageVariant(conversationId, message.id, activeVariantIdx + 1).catch(
+                      (err) => setActionError(err instanceof Error ? err.message : '切换版本失败')
+                    )
                   }
                   className="p-0.5 hover:text-zinc-900 dark:hover:text-white disabled:opacity-30"
                   title="下一版本"
@@ -836,3 +883,5 @@ export const MessageItem: React.FC<MessageItemProps> = ({
     </div>
   )
 }
+
+export const MessageItem = React.memo(MessageItemInner)

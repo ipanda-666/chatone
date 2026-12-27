@@ -17,6 +17,9 @@
   },
   "include": [
     "electron.vite.config.ts",
+    "vite.config.mobile.ts",
+    "vite.config.web.ts",
+    "capacitor.config.ts",
     "src/main/**/*",
     "src/preload/**/*",
     "src/shared/**/*"

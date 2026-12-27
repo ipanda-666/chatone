@@ -1,10 +1,11 @@
 import { applyPromptVariables } from '@shared/presets'
 import {
-  applySafeRegexRules,
+  applySafeRegexRulesOutsideCode,
   buildUserTextWithAttachments,
   collectActiveInjections,
   compactOldHtmlBoilerplate,
   formatTurnNoteBlock,
+  sanitizeUserMessageForPrompt,
   selectMemoriesAndTablesForInjection
 } from '@shared/promptAssembly'
 import type {
@@ -56,6 +57,64 @@ type LoopMsg =
       anthropicBlocks?: Array<Record<string, unknown>>
     }
   | { role: 'tool'; toolCallId: string; apiName: string; content: string }
+
+const STREAM_REQUEST_TIMEOUT_MS = 180_000
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value)
+}
+
+function createTimedSignal(
+  parent: AbortSignal,
+  timeoutMs: number
+): { signal: AbortSignal; didTimeout: () => boolean; dispose: () => void } {
+  const ctrl = new AbortController()
+  let timedOut = false
+  const onParentAbort = () => {
+    ctrl.abort(parent.reason ?? new DOMException('Aborted', 'AbortError'))
+  }
+  if (parent.aborted) {
+    ctrl.abort(parent.reason ?? new DOMException('Aborted', 'AbortError'))
+  } else {
+    parent.addEventListener('abort', onParentAbort, { once: true })
+  }
+  const timer = setTimeout(() => {
+    if (!ctrl.signal.aborted) {
+      timedOut = true
+      ctrl.abort(new DOMException(`请求超时 (${Math.round(timeoutMs / 1000)}s)`, 'TimeoutError'))
+    }
+  }, timeoutMs)
+  return {
+    signal: ctrl.signal,
+    didTimeout: () => timedOut,
+    dispose: () => {
+      clearTimeout(timer)
+      parent.removeEventListener('abort', onParentAbort)
+    }
+  }
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (val) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(val)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      }
+    )
+  })
+}
 
 function parseToolArgs(raw: string, toolName: string): Record<string, unknown> {
   const trimmed = raw.trim()
@@ -458,14 +517,13 @@ export class MobileStreamEngine {
 
       const baseLoop: LoopMsg[] = filtered.map((m, i) => {
         if (m.role === 'user') {
-          const transformed = applySafeRegexRules(m.content, combinedRegexRules, 'prompt').output
           return {
             role: 'user',
-            msg: transformed !== m.content ? { ...m, content: transformed } : m
+            msg: sanitizeUserMessageForPrompt(m, combinedRegexRules).msg
           }
         }
         const raw = compactFlags[i] ? compactOldHtmlBoilerplate(m.content) : m.content
-        const transformed = applySafeRegexRules(raw, combinedRegexRules, 'prompt').output
+        const transformed = applySafeRegexRulesOutsideCode(raw, combinedRegexRules, 'prompt').output
         return { role: 'assistant', content: transformed }
       })
 
@@ -536,12 +594,18 @@ export class MobileStreamEngine {
           let resultStr = ''
           try {
             if (!toolDef) throw new Error(`未找到工具: ${call.apiName}`)
-            resultStr = await deps.mcpManager.callTool(toolDef.serverId, toolDef.originalName, call.args)
+            resultStr = await raceWithAbort(
+              deps.mcpManager.callTool(toolDef.serverId, toolDef.originalName, call.args, ctrl.signal),
+              ctrl.signal
+            )
+            if (ctrl.signal.aborted) break
             emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: { ...tcRec, status: 'success', durationMs: Date.now() - t0, result: resultStr.slice(0, 4000) } })
           } catch (err) {
+            if (ctrl.signal.aborted) break
             resultStr = `错误: ${err instanceof Error ? err.message : String(err)}`
             emitEvent({ requestId: req.requestId, type: 'tool-call', toolCall: { ...tcRec, status: 'error', durationMs: Date.now() - t0, result: resultStr } })
           }
+          if (ctrl.signal.aborted) break
           loopMessages.push({ role: 'tool', toolCallId: call.id, apiName: call.apiName, content: resultStr.slice(0, 32000) })
         }
       }
@@ -610,55 +674,71 @@ export class MobileStreamEngine {
     }
     if (p.tools.length) body.tools = p.tools.map((t) => ({ type: 'function', function: { name: t.apiName, description: t.description, parameters: t.parameters } }))
 
-    const res = await streamFetchWithCorsFallback(`${p.base}/chat/completions`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
-    if (!res.ok) throw new Error(`OpenAI 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+    const timed = createTimedSignal(p.signal, STREAM_REQUEST_TIMEOUT_MS)
+    try {
+      const res = await streamFetchWithCorsFallback(`${p.base}/chat/completions`, {
+        method: 'POST',
+        headers: buildHeaders(p.provider),
+        body: JSON.stringify(body),
+        signal: timed.signal,
+        timeoutMs: STREAM_REQUEST_TIMEOUT_MS
+      })
+      if (!res.ok) throw new Error(`OpenAI 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
 
-    let fullText = '', fullReasoning = ''
-    const splitter = new ThinkTagSplitter()
-    const toolAcc = new Map<string, { order: number; id: string; name: string; argsText: string }>()
-    let nextSlot = 0
-    let lastAutoKey: string | null = null
-    await readSSEStream(res, (_, data) => {
-      if (data === '[DONE]') return
-      let json: { error?: { message?: string } | string; choices?: Array<{ delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }> }
-      try { json = JSON.parse(data) } catch { return }
-      if (json.error) throw new Error(typeof json.error === 'string' ? json.error : json.error.message || '流式错误')
-      const delta = json.choices?.[0]?.delta
-      if (!delta) return
-      const r = delta.reasoning_content || delta.reasoning
-      if (r) { fullReasoning += r; p.onReasoning(r) }
-      if (delta.content) splitter.push(delta.content, (t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
-      for (const tc of delta.tool_calls ?? []) {
-        let key: string
-        let order: number
-        if (tc.index !== undefined) {
-          key = `i_${tc.index}`
-          order = tc.index
-          lastAutoKey = key
-        } else if (tc.id) {
-          key = `id_${tc.id}`
-          order = toolAcc.get(key)?.order ?? nextSlot++
-          lastAutoKey = key
-        } else if (lastAutoKey && !tc.function?.name) {
-          key = lastAutoKey
-          order = toolAcc.get(key)?.order ?? nextSlot
-        } else {
-          order = nextSlot++
-          key = `a_${order}`
-          lastAutoKey = key
+      let fullText = '', fullReasoning = ''
+      const splitter = new ThinkTagSplitter()
+      const toolAcc = new Map<string, { order: number; id: string; name: string; argsText: string }>()
+      let nextSlot = 0
+      let lastAutoKey: string | null = null
+      await readSSEStream(res, (_, data) => {
+        if (data === '[DONE]') return
+        let json: { error?: { message?: string } | string; choices?: Array<{ delta?: { content?: string | null; reasoning_content?: string | null; reasoning?: string | null; tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }> } }> }
+        try { json = JSON.parse(data) } catch { return }
+        if (json.error) throw new Error(typeof json.error === 'string' ? json.error : json.error.message || '流式错误')
+        const delta = json.choices?.[0]?.delta
+        if (!delta) return
+        const r = delta.reasoning_content || delta.reasoning
+        if (r) { fullReasoning += r; p.onReasoning(r) }
+        if (delta.content) splitter.push(delta.content, (t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
+        for (const tc of delta.tool_calls ?? []) {
+          let key: string
+          let order: number
+          if (tc.index !== undefined) {
+            key = `i_${tc.index}`
+            order = tc.index
+            lastAutoKey = key
+          } else if (tc.id) {
+            key = `id_${tc.id}`
+            order = toolAcc.get(key)?.order ?? nextSlot++
+            lastAutoKey = key
+          } else if (lastAutoKey && !tc.function?.name) {
+            key = lastAutoKey
+            order = toolAcc.get(key)?.order ?? nextSlot
+          } else {
+            order = nextSlot++
+            key = `a_${order}`
+            lastAutoKey = key
+          }
+          const prev = toolAcc.get(key) ?? { order, id: tc.id || uid(), name: '', argsText: '' }
+          if (tc.id) prev.id = tc.id
+          if (tc.function?.name) prev.name += tc.function.name
+          if (tc.function?.arguments) prev.argsText += tc.function.arguments
+          toolAcc.set(key, prev)
         }
-        const prev = toolAcc.get(key) ?? { order, id: tc.id || uid(), name: '', argsText: '' }
-        if (tc.id) prev.id = tc.id
-        if (tc.function?.name) prev.name += tc.function.name
-        if (tc.function?.arguments) prev.argsText += tc.function.arguments
-        toolAcc.set(key, prev)
+      })
+      splitter.flush((t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
+      const toolCalls: ParsedToolCall[] = Array.from(toolAcc.values())
+        .sort((a, b) => a.order - b.order)
+        .map((t) => ({ id: t.id, apiName: t.name, args: parseToolArgs(t.argsText, t.name) }))
+      return { text: fullText, reasoning: fullReasoning, toolCalls }
+    } catch (err) {
+      if (timed.didTimeout() && !p.signal.aborted) {
+        throw new Error(`OpenAI 请求超时 (${STREAM_REQUEST_TIMEOUT_MS / 1000}s)`)
       }
-    })
-    splitter.flush((t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
-    const toolCalls: ParsedToolCall[] = Array.from(toolAcc.values())
-      .sort((a, b) => a.order - b.order)
-      .map((t) => ({ id: t.id, apiName: t.name, args: parseToolArgs(t.argsText, t.name) }))
-    return { text: fullText, reasoning: fullReasoning, toolCalls }
+      throw err
+    } finally {
+      timed.dispose()
+    }
   }
 
   private async streamOpenAIResponses(p: {
@@ -684,26 +764,51 @@ export class MobileStreamEngine {
     }
     if (p.settings.maxTokens && p.settings.maxTokens > 0) body.max_output_tokens = p.settings.maxTokens
     if (p.tools.length) body.tools = p.tools.map((t) => ({ type: 'function', name: t.apiName, description: t.description, parameters: t.parameters }))
-    const res = await streamFetchWithCorsFallback(`${p.base}/responses`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
-    if (!res.ok) throw new Error(`Responses 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
-    let fullText = '', fullReasoning = ''
-    const toolCalls: ParsedToolCall[] = []
-    await readSSEStream(res, (ev, data) => {
-      if (data === '[DONE]') return
-      let json: Record<string, unknown>
-      try { json = JSON.parse(data) } catch { return }
-      const type = String(json.type || ev)
-      if (type === 'error' || type === 'response.failed' || json.error) throw new Error('Responses 请求失败')
-      if (type === 'response.output_text.delta' && typeof json.delta === 'string') { fullText += json.delta; p.onDelta(json.delta) }
-      else if (type === 'response.reasoning_summary_text.delta' && typeof json.delta === 'string') { fullReasoning += json.delta; p.onReasoning(json.delta) }
-      else if (type === 'response.output_item.done') {
-        const item = json.item as { type?: string; call_id?: string; name?: string; arguments?: string } | undefined
-        if (item?.type === 'function_call' && item.name) {
-          toolCalls.push({ id: item.call_id || uid(), apiName: item.name, args: parseToolArgs(item.arguments ?? '', item.name) })
+    const timed = createTimedSignal(p.signal, STREAM_REQUEST_TIMEOUT_MS)
+    try {
+      const res = await streamFetchWithCorsFallback(`${p.base}/responses`, {
+        method: 'POST',
+        headers: buildHeaders(p.provider),
+        body: JSON.stringify(body),
+        signal: timed.signal,
+        timeoutMs: STREAM_REQUEST_TIMEOUT_MS
+      })
+      if (!res.ok) throw new Error(`Responses 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+      let fullText = '', fullReasoning = ''
+      const toolCalls: ParsedToolCall[] = []
+      await readSSEStream(res, (ev, data) => {
+        if (data === '[DONE]') return
+        let json: Record<string, unknown>
+        try { json = JSON.parse(data) } catch { return }
+        const type = String(json.type || ev)
+        if (type === 'error' || type === 'response.failed' || json.error) {
+          const errObj = json.error as { message?: string } | string | undefined
+          const respErr = (json.response as { error?: { message?: string } } | undefined)?.error
+          const msg =
+            (typeof errObj === 'string' ? errObj : errObj?.message) ||
+            respErr?.message ||
+            (typeof json.message === 'string' && json.message) ||
+            'Responses 请求失败'
+          throw new Error(msg)
         }
+        if (type === 'response.output_text.delta' && typeof json.delta === 'string') { fullText += json.delta; p.onDelta(json.delta) }
+        else if (type === 'response.reasoning_summary_text.delta' && typeof json.delta === 'string') { fullReasoning += json.delta; p.onReasoning(json.delta) }
+        else if (type === 'response.output_item.done') {
+          const item = json.item as { type?: string; call_id?: string; name?: string; arguments?: string } | undefined
+          if (item?.type === 'function_call' && item.name) {
+            toolCalls.push({ id: item.call_id || uid(), apiName: item.name, args: parseToolArgs(item.arguments ?? '', item.name) })
+          }
+        }
+      })
+      return { text: fullText, reasoning: fullReasoning, toolCalls }
+    } catch (err) {
+      if (timed.didTimeout() && !p.signal.aborted) {
+        throw new Error(`Responses 请求超时 (${STREAM_REQUEST_TIMEOUT_MS / 1000}s)`)
       }
-    })
-    return { text: fullText, reasoning: fullReasoning, toolCalls }
+      throw err
+    } finally {
+      timed.dispose()
+    }
   }
 
   private async streamAnthropic(p: {
@@ -754,84 +859,100 @@ export class MobileStreamEngine {
       if (p.settings.topP !== undefined) body.top_p = p.settings.topP
     }
     if (p.tools.length) body.tools = p.tools.map((t) => ({ name: t.apiName, description: t.description, input_schema: t.parameters }))
-    const res = await streamFetchWithCorsFallback(`${p.base}/messages`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
-    if (!res.ok) throw new Error(`Claude 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+    const timed = createTimedSignal(p.signal, STREAM_REQUEST_TIMEOUT_MS)
+    try {
+      const res = await streamFetchWithCorsFallback(`${p.base}/messages`, {
+        method: 'POST',
+        headers: buildHeaders(p.provider),
+        body: JSON.stringify(body),
+        signal: timed.signal,
+        timeoutMs: STREAM_REQUEST_TIMEOUT_MS
+      })
+      if (!res.ok) throw new Error(`Claude 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
 
-    let fullText = '', fullReasoning = ''
-    const blockAcc = new Map<
-      number,
-      | { kind: 'text'; text: string }
-      | { kind: 'thinking'; thinking: string; signature: string }
-      | { kind: 'redacted_thinking'; data: string }
-      | { kind: 'tool_use'; id: string; name: string; inputJson: string }
-    >()
+      let fullText = '', fullReasoning = ''
+      const blockAcc = new Map<
+        number,
+        | { kind: 'text'; text: string }
+        | { kind: 'thinking'; thinking: string; signature: string }
+        | { kind: 'redacted_thinking'; data: string }
+        | { kind: 'tool_use'; id: string; name: string; inputJson: string }
+      >()
 
-    await readSSEStream(res, (_, data) => {
-      let json: {
-        type?: string
-        error?: { message?: string }
-        index?: number
-        content_block?: { type?: string; id?: string; name?: string; text?: string; thinking?: string; signature?: string; data?: string }
-        delta?: { type?: string; text?: string; thinking?: string; signature?: string; partial_json?: string }
-      }
-      try { json = JSON.parse(data) } catch { return }
-      if (json.type === 'error' || json.error) throw new Error(json.error?.message || 'Claude 流式报错')
-      const idx = json.index ?? 0
-      if (json.type === 'content_block_start' && json.content_block) {
-        const cb = json.content_block
-        if (cb.type === 'tool_use') {
-          blockAcc.set(idx, { kind: 'tool_use', id: cb.id || uid(), name: cb.name || '', inputJson: '' })
-        } else if (cb.type === 'thinking') {
-          blockAcc.set(idx, { kind: 'thinking', thinking: cb.thinking || '', signature: cb.signature || '' })
-          if (cb.thinking) { fullReasoning += cb.thinking; p.onReasoning(cb.thinking) }
-        } else if (cb.type === 'redacted_thinking') {
-          blockAcc.set(idx, { kind: 'redacted_thinking', data: cb.data || '' })
-        } else if (cb.type === 'text') {
-          blockAcc.set(idx, { kind: 'text', text: cb.text || '' })
-          if (cb.text) { fullText += cb.text; p.onDelta(cb.text) }
+      await readSSEStream(res, (_, data) => {
+        let json: {
+          type?: string
+          error?: { message?: string }
+          index?: number
+          content_block?: { type?: string; id?: string; name?: string; text?: string; thinking?: string; signature?: string; data?: string }
+          delta?: { type?: string; text?: string; thinking?: string; signature?: string; partial_json?: string }
         }
-      } else if (json.type === 'content_block_delta' && json.delta) {
-        const acc = blockAcc.get(idx)
-        if (json.delta.type === 'text_delta' && json.delta.text) {
-          fullText += json.delta.text
-          p.onDelta(json.delta.text)
-          if (acc?.kind === 'text') acc.text += json.delta.text
-          else if (!acc) blockAcc.set(idx, { kind: 'text', text: json.delta.text })
-        } else if (json.delta.type === 'thinking_delta' && json.delta.thinking) {
-          fullReasoning += json.delta.thinking
-          p.onReasoning(json.delta.thinking)
-          if (acc?.kind === 'thinking') acc.thinking += json.delta.thinking
-          else if (!acc) blockAcc.set(idx, { kind: 'thinking', thinking: json.delta.thinking, signature: '' })
-        } else if (json.delta.type === 'signature_delta' && json.delta.signature) {
-          if (acc?.kind === 'thinking') acc.signature += json.delta.signature
-        } else if (json.delta.type === 'input_json_delta' && json.delta.partial_json) {
-          if (acc?.kind === 'tool_use') acc.inputJson += json.delta.partial_json
+        try { json = JSON.parse(data) } catch { return }
+        if (json.type === 'error' || json.error) throw new Error(json.error?.message || 'Claude 流式报错')
+        const idx = json.index ?? 0
+        if (json.type === 'content_block_start' && json.content_block) {
+          const cb = json.content_block
+          if (cb.type === 'tool_use') {
+            blockAcc.set(idx, { kind: 'tool_use', id: cb.id || uid(), name: cb.name || '', inputJson: '' })
+          } else if (cb.type === 'thinking') {
+            blockAcc.set(idx, { kind: 'thinking', thinking: cb.thinking || '', signature: cb.signature || '' })
+            if (cb.thinking) { fullReasoning += cb.thinking; p.onReasoning(cb.thinking) }
+          } else if (cb.type === 'redacted_thinking') {
+            blockAcc.set(idx, { kind: 'redacted_thinking', data: cb.data || '' })
+          } else if (cb.type === 'text') {
+            blockAcc.set(idx, { kind: 'text', text: cb.text || '' })
+            if (cb.text) { fullText += cb.text; p.onDelta(cb.text) }
+          }
+        } else if (json.type === 'content_block_delta' && json.delta) {
+          const acc = blockAcc.get(idx)
+          if (json.delta.type === 'text_delta' && json.delta.text) {
+            fullText += json.delta.text
+            p.onDelta(json.delta.text)
+            if (acc?.kind === 'text') acc.text += json.delta.text
+            else if (!acc) blockAcc.set(idx, { kind: 'text', text: json.delta.text })
+          } else if (json.delta.type === 'thinking_delta' && json.delta.thinking) {
+            fullReasoning += json.delta.thinking
+            p.onReasoning(json.delta.thinking)
+            if (acc?.kind === 'thinking') acc.thinking += json.delta.thinking
+            else if (!acc) blockAcc.set(idx, { kind: 'thinking', thinking: json.delta.thinking, signature: '' })
+          } else if (json.delta.type === 'signature_delta' && json.delta.signature) {
+            if (acc?.kind === 'thinking') acc.signature += json.delta.signature
+          } else if (json.delta.type === 'input_json_delta' && json.delta.partial_json) {
+            if (acc?.kind === 'tool_use') acc.inputJson += json.delta.partial_json
+          }
         }
-      }
-    })
+      })
 
-    const toolCalls: ParsedToolCall[] = []
-    const anthropicBlocks: Array<Record<string, unknown>> = []
-    for (const [, block] of Array.from(blockAcc.entries()).sort(([a], [b]) => a - b)) {
-      if (block.kind === 'thinking') {
-        if (block.thinking || block.signature) {
-          anthropicBlocks.push({ type: 'thinking', thinking: block.thinking, ...(block.signature ? { signature: block.signature } : {}) })
+      const toolCalls: ParsedToolCall[] = []
+      const anthropicBlocks: Array<Record<string, unknown>> = []
+      for (const [, block] of Array.from(blockAcc.entries()).sort(([a], [b]) => a - b)) {
+        if (block.kind === 'thinking') {
+          if (block.thinking || block.signature) {
+            anthropicBlocks.push({ type: 'thinking', thinking: block.thinking, ...(block.signature ? { signature: block.signature } : {}) })
+          }
+        } else if (block.kind === 'redacted_thinking') {
+          if (block.data) anthropicBlocks.push({ type: 'redacted_thinking', data: block.data })
+        } else if (block.kind === 'text') {
+          if (block.text) anthropicBlocks.push({ type: 'text', text: block.text })
+        } else if (block.kind === 'tool_use') {
+          const args = parseToolArgs(block.inputJson, block.name)
+          toolCalls.push({ id: block.id, apiName: block.name, args })
+          anthropicBlocks.push({ type: 'tool_use', id: block.id, name: block.name, input: args })
         }
-      } else if (block.kind === 'redacted_thinking') {
-        if (block.data) anthropicBlocks.push({ type: 'redacted_thinking', data: block.data })
-      } else if (block.kind === 'text') {
-        if (block.text) anthropicBlocks.push({ type: 'text', text: block.text })
-      } else if (block.kind === 'tool_use') {
-        const args = parseToolArgs(block.inputJson, block.name)
-        toolCalls.push({ id: block.id, apiName: block.name, args })
-        anthropicBlocks.push({ type: 'tool_use', id: block.id, name: block.name, input: args })
       }
-    }
-    return {
-      text: fullText,
-      reasoning: fullReasoning,
-      toolCalls,
-      ...(anthropicBlocks.length > 0 ? { anthropicBlocks } : {})
+      return {
+        text: fullText,
+        reasoning: fullReasoning,
+        toolCalls,
+        ...(anthropicBlocks.length > 0 ? { anthropicBlocks } : {})
+      }
+    } catch (err) {
+      if (timed.didTimeout() && !p.signal.aborted) {
+        throw new Error(`Claude 请求超时 (${STREAM_REQUEST_TIMEOUT_MS / 1000}s)`)
+      }
+      throw err
+    } finally {
+      timed.dispose()
     }
   }
 
@@ -880,20 +1001,64 @@ export class MobileStreamEngine {
     if (Object.keys(genCfg).length) body.generationConfig = genCfg
     if (p.tools.length) body.tools = [{ functionDeclarations: p.tools.map((t) => ({ name: t.apiName, description: t.description, ...(sanitizeGeminiSchema(t.parameters) ? { parameters: sanitizeGeminiSchema(t.parameters) } : {}) })) }]
 
-    const res = await streamFetchWithCorsFallback(`${p.base}/models/${encodeURIComponent(p.modelId)}:streamGenerateContent?alt=sse`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
-    if (!res.ok) throw new Error(`Gemini 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
-    let fullText = '', fullReasoning = ''
-    const toolCalls: ParsedToolCall[] = []
-    await readSSEStream(res, (_, data) => {
-      let json: { error?: { message?: string }; candidates?: Array<{ content?: { parts?: Array<{ text?: string; thought?: boolean; thoughtSignature?: string; functionCall?: { name: string; args?: Record<string, unknown> } }> } }> }
-      try { json = JSON.parse(data) } catch { return }
-      if (json.error) throw new Error(json.error.message || 'Gemini 流式报错')
-      for (const part of json.candidates?.[0]?.content?.parts ?? []) {
-        if (part.text) { if (part.thought) { fullReasoning += part.text; p.onReasoning(part.text) } else { fullText += part.text; p.onDelta(part.text) } }
-        if (part.functionCall?.name) toolCalls.push({ id: uid(), apiName: part.functionCall.name, args: part.functionCall.args ?? {}, ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {}) })
+    const timed = createTimedSignal(p.signal, STREAM_REQUEST_TIMEOUT_MS)
+    try {
+      const res = await streamFetchWithCorsFallback(`${p.base}/models/${encodeURIComponent(p.modelId)}:streamGenerateContent?alt=sse`, {
+        method: 'POST',
+        headers: buildHeaders(p.provider),
+        body: JSON.stringify(body),
+        signal: timed.signal,
+        timeoutMs: STREAM_REQUEST_TIMEOUT_MS
+      })
+      if (!res.ok) throw new Error(`Gemini 接口错误 HTTP ${res.status}: ${(await res.text().catch(() => '')).slice(0, 300)}`)
+      let fullText = '', fullReasoning = ''
+      const toolCalls: ParsedToolCall[] = []
+      await readSSEStream(res, (_, data) => {
+        let json: {
+          error?: { message?: string }
+          promptFeedback?: { blockReason?: string }
+          candidates?: Array<{
+            finishReason?: string
+            content?: {
+              parts?: Array<{
+                text?: string
+                thought?: boolean
+                thoughtSignature?: string
+                functionCall?: { name: string; args?: Record<string, unknown> }
+              }>
+            }
+          }>
+        }
+        try { json = JSON.parse(data) } catch { return }
+        if (json.error) throw new Error(json.error.message || 'Gemini 流式报错')
+        if (json.promptFeedback?.blockReason) {
+          throw new Error(`Gemini 请求被安全策略拦截: ${json.promptFeedback.blockReason}`)
+        }
+        const cand = json.candidates?.[0]
+        if (cand?.finishReason === 'SAFETY' || cand?.finishReason === 'RECITATION') {
+          throw new Error(`Gemini 生成中止 (${cand.finishReason})`)
+        }
+        for (const part of cand?.content?.parts ?? []) {
+          if (part.text) { if (part.thought) { fullReasoning += part.text; p.onReasoning(part.text) } else { fullText += part.text; p.onDelta(part.text) } }
+          if (part.functionCall?.name) {
+            toolCalls.push({
+              id: uid(),
+              apiName: part.functionCall.name,
+              args: isPlainObject(part.functionCall.args) ? part.functionCall.args : {},
+              ...(part.thoughtSignature ? { thoughtSignature: part.thoughtSignature } : {})
+            })
+          }
+        }
+      })
+      return { text: fullText, reasoning: fullReasoning, toolCalls }
+    } catch (err) {
+      if (timed.didTimeout() && !p.signal.aborted) {
+        throw new Error(`Gemini 请求超时 (${STREAM_REQUEST_TIMEOUT_MS / 1000}s)`)
       }
-    })
-    return { text: fullText, reasoning: fullReasoning, toolCalls }
+      throw err
+    } finally {
+      timed.dispose()
+    }
   }
 
   private async streamOllama(p: {
@@ -921,38 +1086,62 @@ export class MobileStreamEngine {
       }
     }
     if (p.tools.length) body.tools = p.tools.map((t) => ({ type: 'function', function: { name: t.apiName, description: t.description, parameters: t.parameters } }))
-    const res = await streamFetchWithCorsFallback(`${p.base}/api/chat`, { method: 'POST', headers: buildHeaders(p.provider), body: JSON.stringify(body), signal: p.signal })
-    if (!res.ok || !res.body) throw new Error(`Ollama 接口错误 HTTP ${res.status}`)
-    let fullText = '', fullReasoning = ''
-    const toolCalls: ParsedToolCall[] = []
-    const splitter = new ThinkTagSplitter()
-    const reader = res.body.getReader()
-    const decoder = new TextDecoder('utf-8')
-    let buf = ''
-    const handleLine = (line: string) => {
-      if (!line.trim()) return
-      let json: { error?: string; message?: { content?: string; thinking?: string; tool_calls?: Array<{ function?: { name: string; arguments?: Record<string, unknown> } }> } }
-      try { json = JSON.parse(line) } catch { return }
-      if (json.error) throw new Error(json.error)
-      if (json.message?.thinking) { fullReasoning += json.message.thinking; p.onReasoning(json.message.thinking) }
-      if (json.message?.content) splitter.push(json.message.content, (t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
-      for (const tc of json.message?.tool_calls ?? []) if (tc.function?.name) toolCalls.push({ id: uid(), apiName: tc.function.name, args: tc.function.arguments ?? {} })
-    }
+    const timed = createTimedSignal(p.signal, STREAM_REQUEST_TIMEOUT_MS)
     try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) { buf += decoder.decode(); break }
-        buf += decoder.decode(value, { stream: true })
-        const lines = buf.split(/\r?\n/)
-        buf = lines.pop() ?? ''
-        for (const l of lines) handleLine(l)
+      const res = await streamFetchWithCorsFallback(`${p.base}/api/chat`, {
+        method: 'POST',
+        headers: buildHeaders(p.provider),
+        body: JSON.stringify(body),
+        signal: timed.signal,
+        timeoutMs: STREAM_REQUEST_TIMEOUT_MS
+      })
+      if (!res.ok || !res.body) throw new Error(`Ollama 接口错误 HTTP ${res.status}`)
+      let fullText = '', fullReasoning = ''
+      const toolCalls: ParsedToolCall[] = []
+      const splitter = new ThinkTagSplitter()
+      const reader = res.body.getReader()
+      const decoder = new TextDecoder('utf-8')
+      let buf = ''
+      const handleLine = (line: string) => {
+        if (!line.trim()) return
+        let json: { error?: string; message?: { content?: string; thinking?: string; tool_calls?: Array<{ function?: { name: string; arguments?: Record<string, unknown> } }> } }
+        try { json = JSON.parse(line) } catch { return }
+        if (json.error) throw new Error(json.error)
+        if (json.message?.thinking) { fullReasoning += json.message.thinking; p.onReasoning(json.message.thinking) }
+        if (json.message?.content) splitter.push(json.message.content, (t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
+        for (const tc of json.message?.tool_calls ?? []) {
+          if (tc.function?.name) {
+            toolCalls.push({
+              id: uid(),
+              apiName: tc.function.name,
+              args: isPlainObject(tc.function.arguments) ? tc.function.arguments : {}
+            })
+          }
+        }
       }
-      if (buf) handleLine(buf)
+      try {
+        while (true) {
+          const { done, value } = await reader.read()
+          if (done) { buf += decoder.decode(); break }
+          buf += decoder.decode(value, { stream: true })
+          const lines = buf.split(/\r?\n/)
+          buf = lines.pop() ?? ''
+          for (const l of lines) handleLine(l)
+        }
+        if (buf) handleLine(buf)
+      } finally {
+        await reader.cancel().catch(() => {})
+        reader.releaseLock()
+      }
+      splitter.flush((t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
+      return { text: fullText, reasoning: fullReasoning, toolCalls }
+    } catch (err) {
+      if (timed.didTimeout() && !p.signal.aborted) {
+        throw new Error(`Ollama 请求超时 (${STREAM_REQUEST_TIMEOUT_MS / 1000}s)`)
+      }
+      throw err
     } finally {
-      await reader.cancel().catch(() => {})
-      reader.releaseLock()
+      timed.dispose()
     }
-    splitter.flush((t) => { fullText += t; p.onDelta(t) }, (th) => { fullReasoning += th; p.onReasoning(th) })
-    return { text: fullText, reasoning: fullReasoning, toolCalls }
   }
 }

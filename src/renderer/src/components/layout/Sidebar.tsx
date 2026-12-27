@@ -8,6 +8,7 @@ import {
   MessageSquare,
   Monitor,
   Moon,
+  MoreHorizontal,
   Palette,
   PanelLeftClose,
   PanelLeftOpen,
@@ -23,12 +24,17 @@ import {
   Trash2,
   X
 } from 'lucide-react'
-import type { AssistantPreset, Conversation } from '@shared/types'
+import type { AssistantPreset, ConversationKind } from '@shared/types'
 import { useAppStore, type NavTab } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
 import { cn, formatDateGroup } from '@/lib/utils'
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: React.ComponentType<{ className?: string }> }> = [
+const NAV_ITEMS: Array<{
+  id: NavTab
+  label: string
+  shortLabel: string
+  icon: React.ComponentType<{ className?: string }>
+}> = [
   { id: 'chat', label: '对话工作台', shortLabel: '对话', icon: MessageSquare },
   { id: 'presets', label: '提示词与助手预设中心', shortLabel: '预设', icon: Sparkles },
   { id: 'knowledge', label: '本地知识库', shortLabel: '知识库', icon: BookOpen },
@@ -37,8 +43,18 @@ const NAV_ITEMS: Array<{ id: NavTab; label: string; shortLabel: string; icon: Re
 ]
 
 const DATE_GROUP_ORDER = ['今天', '昨天', '最近 7 天', '更早'] as const
+type DateBucket = (typeof DATE_GROUP_ORDER)[number]
 
-function normalizeDateBucket(ts: number): (typeof DATE_GROUP_ORDER)[number] {
+interface SidebarConvMeta {
+  id: string
+  title: string
+  pinned: boolean
+  kind?: ConversationKind
+  parentConversationId?: string
+  dateBucket: DateBucket
+}
+
+function normalizeDateBucket(ts: number): DateBucket {
   const g = formatDateGroup(ts)
   if (g === '今天' || g === '昨天' || g === '最近 7 天') return g
   return '更早'
@@ -51,28 +67,61 @@ export const Sidebar: React.FC = () => {
   const setSettingsTab = useAppStore((s) => s.setSettingsTab)
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed)
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
-  const settings = useAppStore((s) => s.settings)
+  const theme = useAppStore((s) => s.settings.theme)
   const updateSettings = useAppStore((s) => s.updateSettings)
-  const conversations = useAppStore((s) => s.conversations)
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const presets = useAppStore((s) => s.presets)
-  const streamingByConv = useAppStore((s) => s.streamingByConv)
-  const appUpdate = useAppStore((s) => s.appUpdate)
+  const appUpdateStage = useAppStore((s) => s.appUpdate.stage)
+  const appUpdateVersion = useAppStore((s) => s.appUpdate.latestVersion)
   const createConversation = useAppStore((s) => s.createConversation)
   const selectConversation = useAppStore((s) => s.selectConversation)
   const renameConversation = useAppStore((s) => s.renameConversation)
   const togglePinConversation = useAppStore((s) => s.togglePinConversation)
   const deleteConversation = useAppStore((s) => s.deleteConversation)
 
+  // Subscribe only to sorted metadata signature so streaming chunks do not re-render the sidebar
+  const convListKey = useAppStore((s) => {
+    const sorted = [...s.conversations].sort((a, b) => b.updatedAt - a.updatedAt)
+    return sorted
+      .map(
+        (c) =>
+          `${c.id}\x00${c.title}\x00${c.pinned ? 1 : 0}\x00${c.kind ?? ''}\x00${c.parentConversationId ?? ''}\x00${normalizeDateBucket(c.updatedAt)}`
+      )
+      .join('\x01')
+  })
+  const streamingIdsKey = useAppStore((s) => Object.keys(s.streamingByConv).sort().join('\x00'))
+
+  const convMetas = useMemo<SidebarConvMeta[]>(() => {
+    if (!convListKey) return []
+    return convListKey.split('\x01').map((row) => {
+      const [id, title, pinnedStr, kindStr, parentId, bucket] = row.split('\x00')
+      return {
+        id,
+        title,
+        pinned: pinnedStr === '1',
+        kind: (kindStr || undefined) as ConversationKind | undefined,
+        parentConversationId: parentId || undefined,
+        dateBucket: (bucket as DateBucket) || '更早'
+      }
+    })
+  }, [convListKey])
+
+  const streamingIdSet = useMemo(
+    () => new Set(streamingIdsKey ? streamingIdsKey.split('\x00') : []),
+    [streamingIdsKey]
+  )
+
   const [searchQuery, setSearchQuery] = useState('')
   const [presetMenuOpen, setPresetMenuOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editingTitle, setEditingTitle] = useState('')
   const [exportMenuId, setExportMenuId] = useState<string | null>(null)
+  const [mobileMenuId, setMobileMenuId] = useState<string | null>(null)
   const [exportNotice, setExportNotice] = useState<string | null>(null)
 
   const presetMenuRef = useRef<HTMLDivElement>(null)
   const exportMenuRef = useRef<HTMLDivElement>(null)
+  const mobileMenuRef = useRef<HTMLDivElement>(null)
   const renameCancelledRef = useRef(false)
   const exportTimerRef = useRef<number | null>(null)
 
@@ -83,6 +132,9 @@ export const Sidebar: React.FC = () => {
       }
       if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
         setExportMenuId(null)
+      }
+      if (mobileMenuRef.current && !mobileMenuRef.current.contains(e.target as Node)) {
+        setMobileMenuId(null)
       }
     }
     document.addEventListener('mousedown', onDocClick)
@@ -100,26 +152,24 @@ export const Sidebar: React.FC = () => {
 
   const cycleTheme = () => {
     const order: Array<'light' | 'dark' | 'system'> = ['light', 'dark', 'system']
-    const idx = order.indexOf(settings.theme)
+    const idx = order.indexOf(theme)
     const nextTheme = order[(idx + 1) % order.length]
     void updateSettings({ theme: nextTheme })
   }
 
-  const ThemeIcon =
-    settings.theme === 'light' ? Sun : settings.theme === 'dark' ? Moon : Monitor
+  const ThemeIcon = theme === 'light' ? Sun : theme === 'dark' ? Moon : Monitor
   const themeLabel =
-    settings.theme === 'light'
+    theme === 'light'
       ? '主题：浅色（点击切换）'
-      : settings.theme === 'dark'
+      : theme === 'dark'
         ? '主题：深色（点击切换）'
         : '主题：跟随系统（点击切换）'
 
-  const convIdSet = useMemo(() => new Set(conversations.map((c) => c.id)), [conversations])
+  const convIdSet = useMemo(() => new Set(convMetas.map((c) => c.id)), [convMetas])
 
   const childrenByParent = useMemo(() => {
-    const map = new Map<string, Conversation[]>()
-    const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)
-    for (const c of sorted) {
+    const map = new Map<string, SidebarConvMeta[]>()
+    for (const c of convMetas) {
       if (c.parentConversationId && convIdSet.has(c.parentConversationId)) {
         const arr = map.get(c.parentConversationId) ?? []
         arr.push(c)
@@ -127,21 +177,26 @@ export const Sidebar: React.FC = () => {
       }
     }
     return map
-  }, [conversations, convIdSet])
+  }, [convMetas, convIdSet])
 
   const filteredConversations = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
-    const sorted = [...conversations].sort((a, b) => b.updatedAt - a.updatedAt)
     if (!q) {
       // When not searching, top-level groups exclude child subagents (which render nested under parents)
-      return sorted.filter((c) => !c.parentConversationId || !convIdSet.has(c.parentConversationId))
+      return convMetas.filter((c) => !c.parentConversationId || !convIdSet.has(c.parentConversationId))
     }
-    return sorted.filter(
-      (c) =>
+    const allConvs = useAppStore.getState().conversations
+    const contentHitIds = new Set<string>()
+    for (const c of allConvs) {
+      if (
         c.title.toLowerCase().includes(q) ||
         c.messages.some((m) => m.content.toLowerCase().includes(q))
-    )
-  }, [conversations, searchQuery, convIdSet])
+      ) {
+        contentHitIds.add(c.id)
+      }
+    }
+    return convMetas.filter((c) => contentHitIds.has(c.id))
+  }, [convMetas, searchQuery, convIdSet])
 
   const pinnedList = useMemo(
     () => filteredConversations.filter((c) => c.pinned),
@@ -150,14 +205,14 @@ export const Sidebar: React.FC = () => {
 
   const groupedList = useMemo(() => {
     const unpinned = filteredConversations.filter((c) => !c.pinned)
-    const buckets: Record<(typeof DATE_GROUP_ORDER)[number], Conversation[]> = {
+    const buckets: Record<DateBucket, SidebarConvMeta[]> = {
       今天: [],
       昨天: [],
       '最近 7 天': [],
       更早: []
     }
     for (const c of unpinned) {
-      buckets[normalizeDateBucket(c.updatedAt)].push(c)
+      buckets[c.dateBucket].push(c)
     }
     return DATE_GROUP_ORDER.map((label) => ({ label, items: buckets[label] })).filter(
       (g) => g.items.length > 0
@@ -169,10 +224,11 @@ export const Sidebar: React.FC = () => {
     await createConversation({ preset })
   }
 
-  const startRename = (conv: Conversation, e: React.MouseEvent) => {
-    e.stopPropagation()
+  const startRename = (conv: SidebarConvMeta, e?: React.MouseEvent) => {
+    e?.stopPropagation()
     renameCancelledRef.current = false
     setExportMenuId(null)
+    setMobileMenuId(null)
     setEditingId(conv.id)
     setEditingTitle(conv.title)
   }
@@ -192,10 +248,13 @@ export const Sidebar: React.FC = () => {
   }
 
   const handleExport = async (
-    conv: Conversation,
+    convId: string,
     format: 'markdown' | 'html' | 'json' | 'doc'
   ) => {
     setExportMenuId(null)
+    setMobileMenuId(null)
+    const conv = useAppStore.getState().conversations.find((c) => c.id === convId)
+    if (!conv) return
     try {
       const res = await getBridge().exportConversation(conv, format)
       if (res.saved) {
@@ -206,11 +265,28 @@ export const Sidebar: React.FC = () => {
     }
   }
 
-  const renderConversationRow = (conv: Conversation, isNestedChild = false) => {
+  const handleDeleteConversation = (conv: SidebarConvMeta, e?: React.MouseEvent) => {
+    e?.stopPropagation()
+    setMobileMenuId(null)
+    setExportMenuId(null)
+    const hasLocalMem = useAppStore
+      .getState()
+      .memories.some((m) => m.scope === 'conversation' && m.conversationId === conv.id)
+    const tip = hasLocalMem
+      ? `确定删除对话「${conv.title || '新对话'}」吗？该对话的专属记忆也会被一并删除且无法恢复。`
+      : `确定删除对话「${conv.title || '新对话'}」吗？该操作会一并清除其专属记忆且无法恢复。`
+    if (!window.confirm(tip)) return
+    void deleteConversation(conv.id).catch(() => {
+      showNotice('删除对话失败')
+    })
+  }
+
+  const renderConversationRow = (conv: SidebarConvMeta, isNestedChild = false) => {
     const isActive = conv.id === activeConversationId && activeTab === 'chat'
-    const isStreaming = Boolean(streamingByConv[conv.id])
+    const isStreaming = streamingIdSet.has(conv.id)
     const isEditing = editingId === conv.id
     const showExportMenu = exportMenuId === conv.id
+    const showMobileMenu = mobileMenuId === conv.id
     const isSubagent = conv.kind === 'subagent' || Boolean(conv.parentConversationId)
     const nestedChildren =
       !isNestedChild && !searchQuery.trim() ? childrenByParent.get(conv.id) ?? [] : []
@@ -275,7 +351,7 @@ export const Sidebar: React.FC = () => {
                 type="button"
                 onMouseDown={(e) => e.preventDefault()}
                 onClick={() => void commitRename(conv.id)}
-                className="p-0.5 text-emerald-600 hover:text-emerald-500"
+                className="inline-flex min-w-7 min-h-7 items-center justify-center rounded text-emerald-600 hover:text-emerald-500"
                 title="保存"
               >
                 <Check className="w-3.5 h-3.5" />
@@ -294,11 +370,12 @@ export const Sidebar: React.FC = () => {
             </div>
           )}
 
+          {/* Desktop Hover Actions */}
           {!isEditing && (
             <div
               className={cn(
-                'chatone-conv-actions items-center gap-0.5 shrink-0',
-                showExportMenu ? 'flex' : 'hidden group-hover:flex group-focus-within:flex'
+                'chatone-conv-actions hidden md:items-center gap-0.5 shrink-0',
+                showExportMenu ? 'md:flex' : 'md:group-hover:flex md:group-focus-within:flex'
               )}
               onClick={(e) => e.stopPropagation()}
             >
@@ -309,7 +386,7 @@ export const Sidebar: React.FC = () => {
                     e.stopPropagation()
                     void togglePinConversation(conv.id)
                   }}
-                  className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  className="inline-flex min-w-6 min-h-6 items-center justify-center p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
                   title={conv.pinned ? '取消置顶' : '置顶对话'}
                 >
                   {conv.pinned ? <PinOff className="w-3 h-3" /> : <Pin className="w-3 h-3" />}
@@ -318,7 +395,7 @@ export const Sidebar: React.FC = () => {
               <button
                 type="button"
                 onClick={(e) => startRename(conv, e)}
-                className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                className="inline-flex min-w-6 min-h-6 items-center justify-center p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
                 title="重命名"
               >
                 <Pencil className="w-3 h-3" />
@@ -330,7 +407,7 @@ export const Sidebar: React.FC = () => {
                     e.stopPropagation()
                     setExportMenuId(showExportMenu ? null : conv.id)
                   }}
-                  className="p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
+                  className="inline-flex min-w-6 min-h-6 items-center justify-center p-1 rounded hover:bg-zinc-200/80 dark:hover:bg-white/10 text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-100"
                   title="导出对话"
                 >
                   <Download className="w-3 h-3" />
@@ -348,7 +425,7 @@ export const Sidebar: React.FC = () => {
                       <button
                         key={fmt}
                         type="button"
-                        onClick={() => void handleExport(conv, fmt)}
+                        onClick={() => void handleExport(conv.id, fmt)}
                         className="w-full text-left px-3 py-1.5 text-zinc-700 dark:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-800"
                       >
                         {label}
@@ -359,15 +436,73 @@ export const Sidebar: React.FC = () => {
               </div>
               <button
                 type="button"
-                onClick={(e) => {
-                  e.stopPropagation()
-                  void deleteConversation(conv.id)
-                }}
-                className="p-1 rounded hover:bg-red-100 dark:hover:bg-red-500/20 text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
+                onClick={(e) => handleDeleteConversation(conv, e)}
+                className="inline-flex min-w-6 min-h-6 items-center justify-center p-1 rounded hover:bg-red-100 dark:hover:bg-red-500/20 text-zinc-500 hover:text-red-600 dark:text-zinc-400 dark:hover:text-red-400"
                 title="删除对话"
               >
                 <Trash2 className="w-3 h-3" />
               </button>
+            </div>
+          )}
+
+          {/* Mobile / Touch Always-Accessible Overflow Button (works for non-active conversations too) */}
+          {!isEditing && (
+            <div
+              className="relative md:hidden shrink-0"
+              ref={showMobileMenu ? mobileMenuRef : undefined}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => setMobileMenuId(showMobileMenu ? null : conv.id)}
+                className="inline-flex min-w-8 min-h-8 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+                title="管理对话"
+                aria-label="管理对话"
+              >
+                <MoreHorizontal className="h-4 w-4" />
+              </button>
+
+              {showMobileMenu && (
+                <div className="absolute right-0 top-9 z-50 w-40 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] py-1 shadow-xl text-xs">
+                  {!isSubagent && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setMobileMenuId(null)
+                        void togglePinConversation(conv.id)
+                      }}
+                      className="flex w-full items-center gap-2 px-3 py-2 text-left text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                    >
+                      {conv.pinned ? <PinOff className="h-3.5 w-3.5" /> : <Pin className="h-3.5 w-3.5" />}
+                      <span>{conv.pinned ? '取消置顶' : '置顶对话'}</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => startRename(conv)}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                  >
+                    <Pencil className="h-3.5 w-3.5" />
+                    <span>重命名</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleExport(conv.id, 'markdown')}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    <span>导出 Markdown</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteConversation(conv)}
+                    className="flex w-full items-center gap-2 px-3 py-2 text-left text-rose-600 hover:bg-rose-500/10 dark:text-rose-400"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    <span>删除对话</span>
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </div>
@@ -399,13 +534,17 @@ export const Sidebar: React.FC = () => {
             const active = activeTab === item.id
             const hasUpdateBadge =
               item.id === 'settings' &&
-              (appUpdate.stage === 'available' || appUpdate.stage === 'downloaded')
+              (appUpdateStage === 'available' || appUpdateStage === 'downloaded')
             return (
               <button
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                title={hasUpdateBadge ? `${item.label}（发现新版本 v${appUpdate.latestVersion}）` : item.label}
+                title={
+                  hasUpdateBadge
+                    ? `${item.label}（发现新版本 v${appUpdateVersion}）`
+                    : item.label
+                }
                 aria-label={item.label}
                 className={cn(
                   'relative flex w-full flex-col items-center justify-center gap-1 rounded-xl py-1.5 transition-all',
@@ -525,23 +664,23 @@ export const Sidebar: React.FC = () => {
                     {[...presets]
                       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
                       .map((preset) => (
-                      <button
-                        key={preset.id}
-                        type="button"
-                        onClick={() => void handleCreateFromPreset(preset)}
-                        className="w-full flex items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
-                      >
-                        <span className="text-base leading-none mt-0.5">{preset.icon}</span>
-                        <div className="min-w-0 flex-1">
-                          <div className="text-xs font-medium text-zinc-800 dark:text-zinc-100 truncate">
-                            {preset.name}
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => void handleCreateFromPreset(preset)}
+                          className="w-full flex items-start gap-2 rounded-lg px-2.5 py-2 text-left hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors"
+                        >
+                          <span className="text-base leading-none mt-0.5">{preset.icon}</span>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-medium text-zinc-800 dark:text-zinc-100 truncate">
+                              {preset.name}
+                            </div>
+                            <div className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
+                              {preset.description}
+                            </div>
                           </div>
-                          <div className="text-[11px] text-zinc-500 dark:text-zinc-400 line-clamp-1">
-                            {preset.description}
-                          </div>
-                        </div>
-                      </button>
-                    ))}
+                        </button>
+                      ))}
                   </div>
                 )}
               </div>

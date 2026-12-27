@@ -57,6 +57,13 @@ const TAB_ITEMS: Array<{ tab: NavTab; label: string; subtitle: string; icon: Rea
 export function QuickSwitcher() {
   const open = useAppStore((s) => s.quickSwitcherOpen)
   const setOpen = useAppStore((s) => s.setQuickSwitcherOpen)
+
+  if (!open) return null
+
+  return <QuickSwitcherContent setOpen={setOpen} />
+}
+
+function QuickSwitcherContent({ setOpen }: { setOpen: (open: boolean) => void }) {
   const conversations = useAppStore((s) => s.conversations)
   const presets = useAppStore((s) => s.presets)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
@@ -69,12 +76,9 @@ export function QuickSwitcher() {
   const activeItemRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
-    if (open) {
-      setQuery('')
-      setActiveIndex(0)
-      requestAnimationFrame(() => inputRef.current?.focus())
-    }
-  }, [open])
+    const raf = requestAnimationFrame(() => inputRef.current?.focus())
+    return () => cancelAnimationFrame(raf)
+  }, [])
 
   const items = useMemo<PaletteItem[]>(() => {
     const q = query.trim().toLowerCase()
@@ -160,8 +164,6 @@ export function QuickSwitcher() {
   useEffect(() => {
     activeItemRef.current?.scrollIntoView({ block: 'nearest' })
   }, [activeIndex])
-
-  if (!open) return null
 
   const clampedIndex = Math.min(activeIndex, Math.max(0, items.length - 1))
 

@@ -1,6 +1,5 @@
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
-import { join, normalize, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { deflateSync } from 'node:zlib'
 import {
   app,
@@ -20,12 +19,19 @@ import { EnvHttpProxyAgent, ProxyAgent, setGlobalDispatcher } from 'undici'
 import { getPatcher as getWebdavPatcher } from 'webdav'
 import { IPC_CHANNELS } from '@shared/ipc-contract'
 import type { AppSettings } from '@shared/types'
-import { UPDATE_CHECK_INTERVAL_MS, UPDATE_CHECK_POLL_MS } from '@shared/updater'
-import { isAllowedExternalUrl, registerIpcHandlers } from './ipc'
+import { UPDATE_CHECK_POLL_MS } from '@shared/updater'
+import {
+  isAllowedExternalUrl,
+  isAllowedRendererNavigation,
+  registerIpcHandlers
+} from './ipc'
 import { StreamEngine } from './llm/streamEngine'
 import { MCPManager } from './mcp/mcpManager'
 import { LocalStore } from './storage/store'
-import { AppUpdaterManager } from './updater'
+import { AppUpdaterManager, matchesProxyAuthTarget, type ProxyAuthConfig } from './updater'
+
+const ALLOWED_PROXY_PROTOCOLS = new Set(['http:', 'https:', 'socks:', 'socks5:', 'socks5h:'])
+const ALLOWED_PERMISSIONS = new Set(['clipboard-read', 'clipboard-sanitized-write', 'notifications'])
 
 let mainWindow: BrowserWindow | null = null
 let tray: Tray | null = null
@@ -39,7 +45,8 @@ let autoUpdateStartupTimer: NodeJS.Timeout | null = null
 let autoUpdatePollTimer: NodeJS.Timeout | null = null
 let lastAutoUpdateAttemptAt = 0
 let lastShortcutError: string | undefined
-let proxyAuthCredentials: { username: string; password: string } | null = null
+let proxyAuthCredentials: ProxyAuthConfig | null = null
+let activeProxyAgent: ProxyAgent | null = null
 let webdavFetchPatched = false
 
 function patchWebdavFetch(): void {
@@ -167,34 +174,6 @@ function showOrCreateMainWindow(): void {
   }
   mainWindow.show()
   mainWindow.focus()
-}
-
-function getRendererEntryPath(): string {
-  return normalize(resolve(join(__dirname, '../renderer/index.html')))
-}
-
-function isAllowedRendererNavigation(targetUrl: string): boolean {
-  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
-    try {
-      const target = new URL(targetUrl)
-      const devOrigin = new URL(process.env['ELECTRON_RENDERER_URL'])
-      return target.origin === devOrigin.origin
-    } catch {
-      return false
-    }
-  }
-  try {
-    const target = new URL(targetUrl)
-    if (target.protocol !== 'file:') return false
-    const targetPath = normalize(resolve(fileURLToPath(target)))
-    const entryPath = getRendererEntryPath()
-    if (process.platform === 'win32') {
-      return targetPath.toLowerCase() === entryPath.toLowerCase()
-    }
-    return targetPath === entryPath
-  } catch {
-    return false
-  }
 }
 
 const DARK_THEME_PACKS = new Set(['cyber', 'fantasy', 'noir'])
@@ -385,14 +364,27 @@ function createWindow(): void {
     if (!isAllowedRendererNavigation(navigationUrl)) {
       event.preventDefault()
       if (isAllowedExternalUrl(navigationUrl)) {
-        void shell.openExternal(navigationUrl)
+        void shell.openExternal(navigationUrl.trim())
       }
     }
   })
 
+  mainWindow.webContents.on('will-redirect', (event, redirectUrl) => {
+    if (!isAllowedRendererNavigation(redirectUrl)) {
+      event.preventDefault()
+      if (isAllowedExternalUrl(redirectUrl)) {
+        void shell.openExternal(redirectUrl.trim())
+      }
+    }
+  })
+
+  mainWindow.webContents.on('will-attach-webview', (event) => {
+    event.preventDefault()
+  })
+
   mainWindow.webContents.setWindowOpenHandler((details) => {
     if (isAllowedExternalUrl(details.url)) {
-      void shell.openExternal(details.url)
+      void shell.openExternal(details.url.trim())
     }
     return { action: 'deny' }
   })
@@ -453,20 +445,44 @@ function syncWindowThemeAppearance(settings?: AppSettings | null): void {
   }
 }
 
+function getDefaultProxyPort(protocol: string): number {
+  if (protocol === 'https:') return 443
+  if (protocol === 'socks:' || protocol === 'socks5:') return 1080
+  return 80
+}
+
+function replaceGlobalDispatcher(next: ProxyAgent | EnvHttpProxyAgent): void {
+  const prev = activeProxyAgent
+  activeProxyAgent = next instanceof ProxyAgent ? next : null
+  setGlobalDispatcher(next)
+  if (prev) {
+    void prev.close().catch(() => {})
+  }
+}
+
 function normalizeProxyInput(rawInput: string): {
   undiciUri: string
   chromiumRule: string
-  auth: { username: string; password: string } | null
+  auth: ProxyAuthConfig | null
 } {
   const trimmed = rawInput.trim()
   const withScheme = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed) ? trimmed : `http://${trimmed}`
   const parsed = new URL(withScheme)
+  if (!ALLOWED_PROXY_PROTOCOLS.has(parsed.protocol)) {
+    throw new Error(`不支持的代理协议: ${parsed.protocol}`)
+  }
   if (parsed.protocol === 'socks5h:') {
     parsed.protocol = 'socks5:'
   }
-  const auth =
+  if (!parsed.hostname) {
+    throw new Error('代理地址缺少主机名')
+  }
+  const port = parsed.port ? Number(parsed.port) : getDefaultProxyPort(parsed.protocol)
+  const auth: ProxyAuthConfig | null =
     parsed.username || parsed.password
       ? {
+          host: parsed.hostname,
+          port: Number.isFinite(port) && port > 0 ? port : 0,
           username: decodeURIComponent(parsed.username),
           password: decodeURIComponent(parsed.password)
         }
@@ -495,6 +511,7 @@ function maybeAutoCheckUpdates(): void {
   const st = updaterManager.getState()
   if (
     st.stage === 'checking' ||
+    st.stage === 'available' ||
     st.stage === 'downloading' ||
     st.stage === 'downloaded' ||
     st.stage === 'installing'
@@ -502,8 +519,9 @@ function maybeAutoCheckUpdates(): void {
     return
   }
   const now = Date.now()
-  const lastAt = Math.max(lastAutoUpdateAttemptAt, st.checkedAt ?? 0)
-  if (lastAt > 0 && now - lastAt < UPDATE_CHECK_INTERVAL_MS) return
+  const nextAllowed = updaterManager.getNextAllowedAutoCheckAt()
+  if (nextAllowed > 0 && now < nextAllowed) return
+  if (lastAutoUpdateAttemptAt > 0 && now - lastAutoUpdateAttemptAt < 10_000) return
   lastAutoUpdateAttemptAt = now
   void updaterManager.checkForUpdates(false)
 }
@@ -518,7 +536,15 @@ function syncAutoUpdateScheduler(settings: AppSettings): void {
       maybeAutoCheckUpdates()
     }, UPDATE_CHECK_POLL_MS)
   }
-  if (lastAutoUpdateAttemptAt === 0 && !autoUpdateStartupTimer) {
+  const st = updaterManager?.getState()
+  const busyOrFound =
+    st?.stage === 'checking' ||
+    st?.stage === 'available' ||
+    st?.stage === 'downloading' ||
+    st?.stage === 'downloaded' ||
+    st?.stage === 'installing'
+  const nextAllowed = updaterManager?.getNextAllowedAutoCheckAt() ?? 0
+  if (!busyOrFound && !autoUpdateStartupTimer && Date.now() >= nextAllowed) {
     autoUpdateStartupTimer = setTimeout(() => {
       autoUpdateStartupTimer = null
       maybeAutoCheckUpdates()
@@ -536,21 +562,18 @@ function applyRuntimeSettings(settings: AppSettings): void {
     try {
       const { undiciUri, chromiumRule, auth } = normalizeProxyInput(rawProxy)
       proxyAuthCredentials = auth
-      const proto = new URL(undiciUri).protocol
-      if (proto === 'http:' || proto === 'https:' || proto === 'socks5:' || proto === 'socks:') {
-        setGlobalDispatcher(new ProxyAgent(undiciUri))
-      } else {
-        setGlobalDispatcher(new EnvHttpProxyAgent())
-      }
+      updaterManager?.setProxyAuth(auth)
+      replaceGlobalDispatcher(new ProxyAgent(undiciUri))
       const proxyCfg = { proxyRules: chromiumRule }
       void session.defaultSession.setProxy(proxyCfg).catch(() => {})
       void updaterManager?.syncProxySettings(proxyCfg)
     } catch {
-      // Ignore malformed proxy while user edits
+      // Ignore malformed or unsupported proxy while user edits
     }
   } else {
     proxyAuthCredentials = null
-    setGlobalDispatcher(new EnvHttpProxyAgent())
+    updaterManager?.setProxyAuth(null)
+    replaceGlobalDispatcher(new EnvHttpProxyAgent())
     const sysCfg = { mode: 'system' as const }
     void session.defaultSession.setProxy(sysCfg).catch(() => {})
     void updaterManager?.syncProxySettings(sysCfg)
@@ -589,15 +612,41 @@ if (!gotSingleInstanceLock) {
   })
 
   app.on('login', (event, _webContents, _request, authInfo, callback) => {
-    if (authInfo.isProxy && proxyAuthCredentials) {
+    if (
+      authInfo.isProxy &&
+      proxyAuthCredentials &&
+      matchesProxyAuthTarget(authInfo.host, authInfo.port, proxyAuthCredentials)
+    ) {
       event.preventDefault()
       callback(proxyAuthCredentials.username, proxyAuthCredentials.password)
     }
   })
 
+  async function runQuitCleanup(timeoutMs = 2500): Promise<void> {
+    if (quitCleanupStarted) return
+    quitCleanupStarted = true
+    isQuitting = true
+    clearAutoUpdateTimers()
+    saveWindowBounds(mainWindow)
+    globalShortcut.unregisterAll()
+    const cleanupTasks: Array<Promise<unknown>> = []
+    if (store) cleanupTasks.push(store.flushPendingWrites())
+    if (mcpManager) cleanupTasks.push(mcpManager.disconnectAll())
+    await Promise.race([
+      Promise.allSettled(cleanupTasks),
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs))
+    ])
+  }
+
   app.whenReady().then(() => {
     electronApp.setAppUserModelId('com.chatone.desktop')
     patchWebdavFetch()
+
+    session.defaultSession.setPermissionRequestHandler((webContents, permission, callback, details) => {
+      const reqUrl = details?.requestingUrl || webContents?.getURL() || ''
+      const trustedOrigin = isAllowedRendererNavigation(reqUrl)
+      callback(trustedOrigin && ALLOWED_PERMISSIONS.has(permission))
+    })
 
     store = new LocalStore()
     mcpManager = new MCPManager()
@@ -606,6 +655,7 @@ if (!gotSingleInstanceLock) {
       onBeforeQuitForInstall: () => {
         isQuitting = true
       },
+      onPrepareQuitForInstall: () => runQuitCleanup(1800),
       onStateChange: (updateState) => {
         if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
           mainWindow.webContents.send(IPC_CHANNELS.UPDATE_EVENT, updateState)
@@ -666,14 +716,7 @@ if (!gotSingleInstanceLock) {
     globalShortcut.unregisterAll()
     if (!quitCleanupStarted) {
       e.preventDefault()
-      quitCleanupStarted = true
-      const cleanupTasks: Array<Promise<unknown>> = []
-      if (store) cleanupTasks.push(store.flushPendingWrites())
-      if (mcpManager) cleanupTasks.push(mcpManager.disconnectAll())
-      void Promise.race([
-        Promise.allSettled(cleanupTasks),
-        new Promise<void>((resolve) => setTimeout(resolve, 2500))
-      ]).finally(() => {
+      void runQuitCleanup(2500).finally(() => {
         app.quit()
       })
     }

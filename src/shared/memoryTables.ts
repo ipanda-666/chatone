@@ -98,6 +98,7 @@ export interface MemoryTableSelectionResult {
   totalEnabledTables: number
   totalRows: number
   truncatedRowCount: number
+  truncated: boolean
   usedChars: number
   charBudget: number
 }
@@ -135,6 +136,14 @@ export type MemoryTableAliasMap = Record<string, Record<string, string>>
 const MAX_CELL_CHARS = 400
 const MAX_OPS_PER_UPDATE = 30
 const MAX_MESSAGES_PER_UPDATE = 20
+const MAX_IMPORT_TABLES = 20
+const MAX_IMPORT_COLUMNS = 30
+const MAX_IMPORT_ROWS = 500
+const STRICT_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/
+
+function sanitizeTableHeading(name: string): string {
+  return String(name ?? '').replace(/[\r\n]+/g, ' ').trim() || '未命名表'
+}
 
 function defaultIdGen(): string {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
@@ -197,7 +206,7 @@ export function formatSingleTableMarkdown(table: MemoryTable): string {
   const headers = table.columns.map((c) => escapeMarkdownCell(c.name) || '列')
   const sep = table.columns.map(() => '---')
   const lines = [
-    `### ${table.name}`,
+    `### ${sanitizeTableHeading(table.name)}`,
     `| ${headers.join(' | ')} |`,
     `| ${sep.join(' | ')} |`
   ]
@@ -226,6 +235,7 @@ export function formatMemoryTablesForInjection(
       totalEnabledTables: enabled.length,
       totalRows,
       truncatedRowCount: totalRows,
+      truncated: totalRows > 0,
       usedChars: 0,
       charBudget: isUnlimited ? 0 : Math.max(0, charBudget)
     }
@@ -238,13 +248,12 @@ export function formatMemoryTablesForInjection(
   const includedTables: MemoryTable[] = []
   let injectedRowCount = 0
   let truncatedRowCount = 0
-  let usedChars = 0
 
   for (const table of nonEmpty) {
     const headers = table.columns.map((c) => escapeMarkdownCell(c.name) || '列')
     const sep = table.columns.map(() => '---')
     const headLines = [
-      `### ${table.name}`,
+      `### ${sanitizeTableHeading(table.name)}`,
       `| ${headers.join(' | ')} |`,
       `| ${sep.join(' | ')} |`
     ]
@@ -274,7 +283,6 @@ export function formatMemoryTablesForInjection(
       includedTables.push(table)
       injectedRowCount += acceptedRows.length
       if (!isUnlimited) remaining -= tableCost
-      usedChars += tableCost
     }
   }
 
@@ -287,42 +295,65 @@ export function formatMemoryTablesForInjection(
     totalEnabledTables: enabled.length,
     totalRows,
     truncatedRowCount,
-    usedChars,
+    truncated: truncatedRowCount > 0,
+    usedChars: promptText.length,
     charBudget: isUnlimited ? 0 : Math.max(0, charBudget)
   }
+}
+
+function getEligibleMessages(messages: ChatMessage[]): ChatMessage[] {
+  return messages.filter(
+    (m) =>
+      (m.role === 'user' || m.role === 'assistant') &&
+      Boolean(m.content?.trim()) &&
+      !m.error
+  )
+}
+
+function getPendingMessagesSinceCursor(
+  messages: ChatMessage[],
+  cursorMsgId?: string
+): ChatMessage[] {
+  const nonSys = getEligibleMessages(messages)
+  if (!cursorMsgId) return nonSys
+  const idx = nonSys.findIndex((m) => m.id === cursorMsgId)
+  if (idx < 0) return nonSys
+  return nonSys.slice(idx + 1)
 }
 
 export function getMessagesSinceCursor(
   messages: ChatMessage[],
   cursorMsgId?: string
 ): ChatMessage[] {
-  const nonSys = messages.filter(
-    (m) =>
-      (m.role === 'user' || m.role === 'assistant') &&
-      Boolean(m.content?.trim()) &&
-      !m.error
-  )
-  if (!cursorMsgId) return nonSys.slice(-MAX_MESSAGES_PER_UPDATE)
-  const idx = nonSys.findIndex((m) => m.id === cursorMsgId)
-  if (idx < 0) return nonSys.slice(-MAX_MESSAGES_PER_UPDATE)
-  return nonSys.slice(idx + 1).slice(-MAX_MESSAGES_PER_UPDATE)
+  const pending = getPendingMessagesSinceCursor(messages, cursorMsgId)
+  return pending.slice(0, MAX_MESSAGES_PER_UPDATE)
 }
 
 export function countCompletedTurnsSinceCursor(
   messages: ChatMessage[],
   cursorMsgId?: string
 ): number {
-  const recent = getMessagesSinceCursor(messages, cursorMsgId)
-  return recent.filter((m) => m.role === 'assistant').length
+  const pending = getPendingMessagesSinceCursor(messages, cursorMsgId)
+  return pending.filter((m) => m.role === 'assistant').length
 }
 
 export function buildMemoryTableUpdatePrompt(
   tables: MemoryTable[],
   messages: ChatMessage[],
   cursorMsgId?: string
-): { systemPrompt: string; userPrompt: string; aliasMap: MemoryTableAliasMap; latestMsgId?: string } {
+): {
+  systemPrompt: string
+  userPrompt: string
+  aliasMap: MemoryTableAliasMap
+  latestMsgId?: string
+  hasMore: boolean
+  remainingCount: number
+} {
   const enabledTables = tables.filter((t) => t.enabled && t.columns.length > 0)
-  const newMsgs = getMessagesSinceCursor(messages, cursorMsgId)
+  const pendingMsgs = getPendingMessagesSinceCursor(messages, cursorMsgId)
+  const newMsgs = pendingMsgs.slice(0, MAX_MESSAGES_PER_UPDATE)
+  const remainingCount = Math.max(0, pendingMsgs.length - newMsgs.length)
+  const hasMore = remainingCount > 0
   const latestMsgId = newMsgs.length > 0 ? newMsgs[newMsgs.length - 1].id : cursorMsgId
 
   const aliasMap: MemoryTableAliasMap = {}
@@ -334,7 +365,7 @@ export function buildMemoryTableUpdatePrompt(
       .map((c) => `${c.name}(${c.type === 'number' ? '数值' : '文本'})`)
       .join('、')
     const lines = [
-      `表名：「${table.name}」${table.description ? ` — ${table.description}` : ''}`,
+      `表名：「${sanitizeTableHeading(table.name)}」${table.description ? ` — ${table.description}` : ''}`,
       `列名：${colDesc}`
     ]
     if (table.rows.length === 0) {
@@ -345,7 +376,7 @@ export function buildMemoryTableUpdatePrompt(
         const alias = `r${idx + 1}`
         map[alias] = row.id
         const kv = table.columns
-          .map((c) => `${c.name}=${JSON.stringify((row.cells[c.id] ?? '').slice(0, 160))}`)
+          .map((c) => `${c.name}=${JSON.stringify((row.cells[c.id] ?? '').slice(0, MAX_CELL_CHARS))}`)
           .join(', ')
         lines.push(`  - ${alias}: { ${kv} }`)
       })
@@ -383,17 +414,34 @@ ${tableSections.join('\n\n')}
 【最新对话】
 ${transcript || '（无新对话）'}`
 
-  return { systemPrompt, userPrompt, aliasMap, latestMsgId }
+  return { systemPrompt, userPrompt, aliasMap, latestMsgId, hasMore, remainingCount }
 }
 
-function cleanCellValue(raw: unknown): string {
+function cleanCellValue(raw: unknown, colType?: MemoryTableColumnType): string | null {
   if (raw === null || raw === undefined) return ''
-  return String(raw).trim().slice(0, MAX_CELL_CHARS)
+  if (typeof raw === 'object') return null
+  if (typeof raw === 'boolean') {
+    return colType === 'number' ? null : String(raw)
+  }
+  if (typeof raw === 'number') {
+    if (!Number.isFinite(raw)) return null
+    return String(raw).slice(0, MAX_CELL_CHARS)
+  }
+  const str = String(raw).trim()
+  if (colType === 'number') {
+    if (!str) return ''
+    if (!STRICT_NUMBER_RE.test(str)) return null
+    const n = Number(str)
+    if (!Number.isFinite(n)) return null
+    return str.slice(0, MAX_CELL_CHARS)
+  }
+  return str.slice(0, MAX_CELL_CHARS)
 }
 
 function mapColumnValues(
   table: MemoryTable,
-  rawValues: unknown
+  rawValues: unknown,
+  validateNumber = false
 ): Record<string, string> {
   if (!rawValues || typeof rawValues !== 'object' || Array.isArray(rawValues)) return {}
   const src = rawValues as Record<string, unknown>
@@ -407,9 +455,77 @@ function mapColumnValues(
   for (const [k, v] of Object.entries(src)) {
     const col = byId.get(k) ?? byName.get(k.trim().toLowerCase())
     if (!col) continue
-    out[col.id] = cleanCellValue(v)
+    const cleaned = cleanCellValue(v, validateNumber ? col.type : undefined)
+    if (cleaned === null) continue
+    out[col.id] = cleaned
   }
   return out
+}
+
+function extractBalancedJsonValue(raw: string): unknown {
+  const len = raw.length
+  let searchFrom = 0
+  while (searchFrom < len) {
+    let start = -1
+    for (let i = searchFrom; i < len; i++) {
+      const ch = raw[i]
+      if (ch === '{' || ch === '[') {
+        start = i
+        break
+      }
+    }
+    if (start === -1) break
+
+    const stack: string[] = []
+    let inString = false
+    let escaped = false
+    let endIdx = -1
+
+    for (let i = start; i < len; i++) {
+      const ch = raw[i]
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+        continue
+      }
+      if (ch === '"') {
+        inString = true
+      } else if (ch === '{') {
+        stack.push('}')
+      } else if (ch === '[') {
+        stack.push(']')
+      } else if (ch === '}' || ch === ']') {
+        if (stack.length === 0 || stack[stack.length - 1] !== ch) {
+          break
+        }
+        stack.pop()
+        if (stack.length === 0) {
+          endIdx = i
+          break
+        }
+      }
+    }
+
+    if (endIdx !== -1) {
+      const candidate = raw.slice(start, endIdx + 1)
+      try {
+        const parsed = JSON.parse(candidate) as unknown
+        if (parsed && typeof parsed === 'object') {
+          return parsed
+        }
+      } catch {
+        // Keep scanning from the next opening bracket
+      }
+    }
+    searchFrom = start + 1
+  }
+
+  return JSON.parse(raw) as unknown
 }
 
 export function parseMemoryTableDiffOps(
@@ -421,16 +537,11 @@ export function parseMemoryTableDiffOps(
   const cleaned = rawOutput
     .trim()
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
-    .replace(/^```(?:json)?\s*/i, '')
-    .replace(/\s*```$/i, '')
     .trim()
 
   let parsed: unknown
-  const objMatch = cleaned.match(/\{[\s\S]*\}/)
-  const arrMatch = cleaned.match(/\[[\s\S]*\]/)
-  const jsonText = objMatch ? objMatch[0] : arrMatch ? arrMatch[0] : cleaned
   try {
-    parsed = JSON.parse(jsonText)
+    parsed = extractBalancedJsonValue(cleaned)
   } catch {
     throw new Error('模型返回的记忆表更新内容不是合法 JSON')
   }
@@ -442,21 +553,31 @@ export function parseMemoryTableDiffOps(
       : []
 
   const ops: MemoryTableDiffOp[] = []
+  const seenAddKeys = new Set<string>()
+  const deletedRowKeys = new Set<string>()
+  const updateByRowKey = new Map<string, Extract<MemoryTableDiffOp, { kind: 'update' }>>()
+
   for (const item of rawOps.slice(0, MAX_OPS_PER_UPDATE)) {
-    if (!item || typeof item !== 'object') continue
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
     const opType = String(rec.op ?? '').trim().toLowerCase()
     const tableRef = String(rec.table ?? rec.tableName ?? '').trim()
     if (!tableRef) continue
+    const lowerRef = tableRef.toLowerCase()
 
     const table =
+      tables.find((t) => t.id === tableRef && t.enabled !== false) ??
+      tables.find((t) => t.name.trim().toLowerCase() === lowerRef && t.enabled !== false) ??
       tables.find((t) => t.id === tableRef) ??
-      tables.find((t) => t.name.trim().toLowerCase() === tableRef.toLowerCase())
-    if (!table || !table.enabled || table.columns.length === 0) continue
+      tables.find((t) => t.name.trim().toLowerCase() === lowerRef)
+    if (!table || table.enabled === false || table.columns.length === 0) continue
 
     if (opType === 'add' || opType === 'insert') {
-      const values = mapColumnValues(table, rec.values ?? rec.cells ?? rec.row)
+      const values = mapColumnValues(table, rec.values ?? rec.cells ?? rec.row, true)
       if (Object.values(values).every((v) => !v)) continue
+      const addKey = `${table.id}\0${table.columns.map((c) => values[c.id] ?? '').join('\0')}`
+      if (seenAddKeys.has(addKey)) continue
+      seenAddKeys.add(addKey)
       ops.push({
         id: idGen(),
         kind: 'add',
@@ -469,8 +590,30 @@ export function parseMemoryTableDiffOps(
       const rowId = aliasMap[table.id]?.[rowAlias] ?? (table.rows.some((r) => r.id === rowAlias) ? rowAlias : '')
       const targetRow = table.rows.find((r) => r.id === rowId)
       if (!targetRow) continue
+      const rowKey = `${table.id}::${targetRow.id}`
+      if (deletedRowKeys.has(rowKey)) continue
 
-      const mapped = mapColumnValues(table, rec.values ?? rec.cells)
+      const mapped = mapColumnValues(table, rec.values ?? rec.cells, true)
+      const prevUpdate = updateByRowKey.get(rowKey)
+      if (prevUpdate) {
+        for (const [colId, val] of Object.entries(mapped)) {
+          const origBefore = prevUpdate.before[colId] ?? (targetRow.cells[colId] ?? '')
+          if (val === origBefore) {
+            delete prevUpdate.values[colId]
+            delete prevUpdate.before[colId]
+          } else {
+            prevUpdate.values[colId] = val
+            prevUpdate.before[colId] = origBefore
+          }
+        }
+        if (Object.keys(prevUpdate.values).length === 0) {
+          const idx = ops.indexOf(prevUpdate)
+          if (idx >= 0) ops.splice(idx, 1)
+          updateByRowKey.delete(rowKey)
+        }
+        continue
+      }
+
       const changed: Record<string, string> = {}
       const before: Record<string, string> = {}
       for (const [colId, val] of Object.entries(mapped)) {
@@ -482,7 +625,7 @@ export function parseMemoryTableDiffOps(
       }
       if (Object.keys(changed).length === 0) continue
 
-      ops.push({
+      const nextOp: Extract<MemoryTableDiffOp, { kind: 'update' }> = {
         id: idGen(),
         kind: 'update',
         tableId: table.id,
@@ -491,12 +634,23 @@ export function parseMemoryTableDiffOps(
         rowAlias: rowAlias || targetRow.id.slice(0, 6),
         before,
         values: changed
-      })
+      }
+      updateByRowKey.set(rowKey, nextOp)
+      ops.push(nextOp)
     } else if (opType === 'delete' || opType === 'remove') {
       const rowAlias = String(rec.row ?? rec.rowId ?? '').trim()
       const rowId = aliasMap[table.id]?.[rowAlias] ?? (table.rows.some((r) => r.id === rowAlias) ? rowAlias : '')
       const targetRow = table.rows.find((r) => r.id === rowId)
       if (!targetRow) continue
+      const rowKey = `${table.id}::${targetRow.id}`
+      if (deletedRowKeys.has(rowKey)) continue
+      deletedRowKeys.add(rowKey)
+      const prevUpdate = updateByRowKey.get(rowKey)
+      if (prevUpdate) {
+        const idx = ops.indexOf(prevUpdate)
+        if (idx >= 0) ops.splice(idx, 1)
+        updateByRowKey.delete(rowKey)
+      }
       ops.push({
         id: idGen(),
         kind: 'delete',
@@ -569,7 +723,13 @@ export function formatNumberDelta(beforeRaw: string, afterRaw: string): string |
   const b = Number(bStr)
   const a = Number(aStr)
   if (!Number.isFinite(b) || !Number.isFinite(a) || a === b) return null
-  const diff = Number((a - b).toFixed(2))
+  const rawDiff = a - b
+  if (!Number.isFinite(rawDiff) || rawDiff === 0) return null
+  let diff = Number(rawDiff.toFixed(2))
+  if (diff === 0) {
+    diff = Number(rawDiff.toPrecision(2))
+  }
+  if (!Number.isFinite(diff) || diff === 0) return null
   return diff > 0 ? `+${diff}` : String(diff)
 }
 
@@ -586,24 +746,29 @@ export function parseImportedMemoryTablesJson(
 
   const now = Date.now()
   const out: MemoryTable[] = []
-  for (const item of arr) {
-    if (!item || typeof item !== 'object') continue
+  for (const item of arr.slice(0, MAX_IMPORT_TABLES)) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
     const rec = item as Record<string, unknown>
     if (typeof rec.name !== 'string' || !rec.name.trim()) continue
     if (!Array.isArray(rec.columns) || rec.columns.length === 0) continue
 
     const colIdMap = new Map<string, string>()
+    const colNameMap = new Map<string, string>()
     const columns: MemoryTableColumn[] = []
-    for (const rawCol of rec.columns) {
-      if (!rawCol || typeof rawCol !== 'object') continue
+    for (const rawCol of rec.columns.slice(0, MAX_IMPORT_COLUMNS)) {
+      if (!rawCol || typeof rawCol !== 'object' || Array.isArray(rawCol)) continue
       const c = rawCol as Record<string, unknown>
       if (typeof c.name !== 'string' || !c.name.trim()) continue
       const newId = idGen()
-      if (typeof c.id === 'string' && c.id) colIdMap.set(c.id, newId)
-      colIdMap.set(c.name.trim(), newId)
+      const colName = c.name.trim()
+      if (typeof c.id === 'string' && c.id) {
+        colIdMap.set(c.id, newId)
+        colIdMap.set(c.id.toLowerCase(), newId)
+      }
+      colNameMap.set(colName.toLowerCase(), newId)
       columns.push({
         id: newId,
-        name: c.name.trim(),
+        name: colName,
         type: c.type === 'number' ? 'number' : 'text'
       })
     }
@@ -611,8 +776,8 @@ export function parseImportedMemoryTablesJson(
 
     const rows: MemoryTableRow[] = []
     if (Array.isArray(rec.rows)) {
-      for (const rawRow of rec.rows) {
-        if (!rawRow || typeof rawRow !== 'object') continue
+      for (const rawRow of rec.rows.slice(0, MAX_IMPORT_ROWS)) {
+        if (!rawRow || typeof rawRow !== 'object' || Array.isArray(rawRow)) continue
         const r = rawRow as Record<string, unknown>
         const srcCells =
           r.cells && typeof r.cells === 'object' && !Array.isArray(r.cells)
@@ -624,13 +789,18 @@ export function parseImportedMemoryTablesJson(
         }
         for (const [k, v] of Object.entries(srcCells)) {
           if (k === 'id' || k === 'updatedAt') continue
-          const mappedColId = colIdMap.get(k)
-          if (mappedColId) cells[mappedColId] = cleanCellValue(v)
+          const mappedColId =
+            colIdMap.get(k) ??
+            colIdMap.get(k.toLowerCase()) ??
+            colNameMap.get(k.trim().toLowerCase())
+          if (!mappedColId) continue
+          const cleaned = cleanCellValue(v)
+          if (cleaned !== null) cells[mappedColId] = cleaned
         }
         rows.push({
           id: idGen(),
           cells,
-          updatedAt: typeof r.updatedAt === 'number' ? r.updatedAt : now
+          updatedAt: typeof r.updatedAt === 'number' && Number.isFinite(r.updatedAt) ? r.updatedAt : now
         })
       }
     }
@@ -642,7 +812,7 @@ export function parseImportedMemoryTablesJson(
       enabled: rec.enabled !== false,
       columns,
       rows,
-      updatedAt: typeof rec.updatedAt === 'number' ? rec.updatedAt : now
+      updatedAt: typeof rec.updatedAt === 'number' && Number.isFinite(rec.updatedAt) ? rec.updatedAt : now
     })
   }
   return out

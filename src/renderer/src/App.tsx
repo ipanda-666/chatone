@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Capacitor, SystemBars, SystemBarsStyle } from '@capacitor/core'
 import { App as CapApp } from '@capacitor/app'
-import { BookOpen, Loader2, MessageSquare, Plug, RefreshCw, Search, Settings, Sparkles } from 'lucide-react'
+import { BookOpen, Loader2, MessageSquare, Plug, RefreshCw, Search, Settings, Sparkles, X } from 'lucide-react'
 import { useAppStore, type NavTab } from '@/store/useAppStore'
 import { Sidebar } from '@/components/layout/Sidebar'
 import { ArtifactDrawer } from '@/components/layout/ArtifactDrawer'
@@ -17,7 +17,10 @@ import { QuickSwitcher } from '@/components/modals/QuickSwitcher'
 import { ApprovalModal } from '@/components/modals/ApprovalModal'
 import { SubagentModal } from '@/components/modals/SubagentModal'
 import { THEME_PACKS } from '@/lib/beautifyPacks'
+import { dispatchBackHandlers } from '@/lib/backStack'
 import { isDesktopRuntime } from '@/lib/bridge'
+import { registerPwaServiceWorker } from '@/lib/pwa'
+import { isWebRuntime } from '@/lib/runtime'
 import { cn } from '@/lib/utils'
 import { UPDATE_CHECK_INTERVAL_MS, UPDATE_CHECK_POLL_MS } from '@shared/updater'
 
@@ -36,16 +39,28 @@ export default function App() {
   const fontSize = useAppStore((s) => s.settings.fontSize)
   const themePackId = useAppStore((s) => s.settings.themePackId)
   const globalCustomCss = useAppStore((s) => s.settings.customCss)
-  const activeConversationId = useAppStore((s) => s.activeConversationId)
-  const conversations = useAppStore((s) => s.conversations)
+  const activeConvCustomCss = useAppStore((s) =>
+    s.activeTab === 'chat'
+      ? s.conversations.find((c) => c.id === s.activeConversationId)?.settings.customCss
+      : undefined
+  )
+  const activeConvTitleMeta = useAppStore((s) =>
+    s.activeTab === 'chat'
+      ? s.conversations.find((c) => c.id === s.activeConversationId)?.title || '对话工作台'
+      : ''
+  )
   const autoCheckUpdates = useAppStore((s) => s.settings.autoCheckUpdates)
-  const appUpdate = useAppStore((s) => s.appUpdate)
+  const hasAppUpdateBadge = useAppStore(
+    (s) => s.appUpdate.stage === 'available' || s.appUpdate.stage === 'downloaded'
+  )
   const bootstrap = useAppStore((s) => s.bootstrap)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const setQuickSwitcherOpen = useAppStore((s) => s.setQuickSwitcherOpen)
 
   const [bootError, setBootError] = useState<string | null>(null)
   const [visitedTabs, setVisitedTabs] = useState<Set<NavTab>>(() => new Set(['chat']))
+  const [pwaUpdateAction, setPwaUpdateAction] = useState<(() => void) | null>(null)
+  const [pwaOfflineReady, setPwaOfflineReady] = useState(false)
   const lastMobileUpdateCheckRef = useRef(0)
 
   const runBootstrap = () => {
@@ -90,21 +105,29 @@ export default function App() {
           style: isDark ? SystemBarsStyle.Dark : SystemBarsStyle.Light
         }).catch(() => {})
       }
+      // Keep browser/PWA address bar theme-color synced with effective theme
+      const syncThemeColor = () => {
+        let meta = document.querySelector('meta[name="theme-color"]') as HTMLMetaElement | null
+        if (!meta) {
+          meta = document.createElement('meta')
+          meta.name = 'theme-color'
+          document.head.appendChild(meta)
+        }
+        const cssBg = getComputedStyle(root).getPropertyValue('--bg-rail').trim()
+        meta.content = cssBg || (isDark ? '#07090c' : '#eae6dc')
+      }
+      syncThemeColor()
+      window.requestAnimationFrame(syncThemeColor)
     }
 
     applyTheme()
     media.addEventListener('change', applyTheme)
     return () => media.removeEventListener('change', applyTheme)
-  }, [theme, activePack?.colorScheme])
+  }, [theme, activePack?.colorScheme, themePackId])
 
   useEffect(() => {
     document.documentElement.dataset.fontSize = fontSize || 'md'
   }, [fontSize])
-
-  const activeConvCustomCss =
-    activeTab === 'chat'
-      ? conversations.find((c) => c.id === activeConversationId)?.settings.customCss
-      : undefined
 
   useEffect(() => {
     const packId = 'chatone-theme-pack-css'
@@ -159,7 +182,21 @@ export default function App() {
   }, [setQuickSwitcherOpen])
 
   useEffect(() => {
-    if (!initialized || isDesktopRuntime() || autoCheckUpdates === false) return
+    if (!isWebRuntime()) return
+    const ctrl = registerPwaServiceWorker({
+      onUpdateReady: (applyUpdate) => {
+        setPwaUpdateAction(() => applyUpdate)
+      },
+      onOfflineReady: () => {
+        setPwaOfflineReady(true)
+        window.setTimeout(() => setPwaOfflineReady(false), 4500)
+      }
+    })
+    return () => ctrl.dispose()
+  }, [])
+
+  useEffect(() => {
+    if (!initialized || isDesktopRuntime() || isWebRuntime() || autoCheckUpdates === false) return
 
     const maybeCheck = () => {
       const st = useAppStore.getState()
@@ -187,7 +224,11 @@ export default function App() {
         maybeCheck()
       }
     }
+    const onOnline = () => {
+      maybeCheck()
+    }
     document.addEventListener('visibilitychange', onVisibilityChange)
+    window.addEventListener('online', onOnline)
 
     const appStateListener = Capacitor.isNativePlatform()
       ? CapApp.addListener('appStateChange', ({ isActive }) => {
@@ -199,6 +240,7 @@ export default function App() {
       window.clearTimeout(startupTimer)
       window.clearInterval(pollTimer)
       document.removeEventListener('visibilitychange', onVisibilityChange)
+      window.removeEventListener('online', onOnline)
       if (appStateListener) {
         void appStateListener.then((l) => l.remove())
       }
@@ -209,32 +251,15 @@ export default function App() {
     if (!Capacitor.isNativePlatform()) return
     const handle = CapApp.addListener('backButton', ({ canGoBack }) => {
       const store = useAppStore.getState()
-      if (store.quickSwitcherOpen) {
-        store.setQuickSwitcherOpen(false)
+      // Never minimize away from an active high-privilege approval prompt
+      if (store.pendingApprovals.length > 0) {
         return
       }
-      if (store.subagentModal.open) {
-        store.closeSubagentModal()
+      // Allow top-most registered modals/popovers/lightboxes to consume back first
+      if (dispatchBackHandlers()) {
         return
       }
-      if (typeof window !== 'undefined' && window.innerWidth < 768 && !store.sidebarCollapsed) {
-        store.setSidebarCollapsed(true)
-        return
-      }
-      if (store.presetDrawerOpen) {
-        store.setPresetDrawerOpen(false)
-        return
-      }
-      if (store.memoryDrawerOpen) {
-        store.setMemoryDrawerOpen(false)
-        return
-      }
-      if (store.workPanelOpen) {
-        store.setWorkPanelOpen(false)
-        return
-      }
-      if (store.artifact.open) {
-        store.closeArtifact()
+      if (store.closeTopOverlay()) {
         return
       }
       if (store.activeTab !== 'chat') {
@@ -315,7 +340,7 @@ export default function App() {
   const showCustomTitleBar = desktop && (isWin || isMac)
   const activeConvTitle =
     activeTab === 'chat'
-      ? conversations.find((c) => c.id === activeConversationId)?.title || '对话工作台'
+      ? activeConvTitleMeta || '对话工作台'
       : activeTab === 'presets'
         ? '提示词与助手预设中心'
         : activeTab === 'knowledge'
@@ -415,9 +440,7 @@ export default function App() {
         {MOBILE_TABS.map((item) => {
           const Icon = item.icon
           const active = activeTab === item.id
-          const hasUpdateBadge =
-            item.id === 'settings' &&
-            (appUpdate.stage === 'available' || appUpdate.stage === 'downloaded')
+          const hasUpdateBadge = item.id === 'settings' && hasAppUpdateBadge && !isWebRuntime()
           return (
             <button
               key={item.id}
@@ -442,6 +465,32 @@ export default function App() {
       <QuickSwitcher />
       <ApprovalModal />
       <SubagentModal />
+      {pwaUpdateAction && (
+        <div className="fixed bottom-16 left-1/2 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-3 rounded-2xl border border-teal-500/40 bg-[var(--bg-elevated)] px-4 py-2.5 text-xs shadow-xl backdrop-blur-md md:bottom-5">
+          <RefreshCw className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
+          <span className="text-[var(--text-primary)]">发现新网页版本，刷新后生效</span>
+          <button
+            type="button"
+            onClick={() => pwaUpdateAction()}
+            className="chatone-btn-primary shrink-0 rounded-lg px-3 py-1 text-xs font-medium"
+          >
+            立即刷新
+          </button>
+          <button
+            type="button"
+            onClick={() => setPwaUpdateAction(null)}
+            aria-label="稍后提醒"
+            className="rounded-md p-1 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+      {!pwaUpdateAction && pwaOfflineReady && (
+        <div className="fixed bottom-16 left-1/2 z-[60] flex max-w-[92vw] -translate-x-1/2 items-center gap-2 rounded-2xl border border-emerald-500/35 bg-[var(--bg-elevated)] px-4 py-2 text-xs text-emerald-700 shadow-lg backdrop-blur-md dark:text-emerald-300 md:bottom-5">
+          <span>网页应用已缓存，支持离线打开外壳</span>
+        </div>
+      )}
     </div>
   )
 }

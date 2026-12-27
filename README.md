@@ -2,10 +2,10 @@
 
 <p align="center">
   <strong>Cross-Platform AI Workspace & Multi-Model Client</strong><br />
-  Electron (Windows / macOS / Linux) + Capacitor Android
+  Electron (Windows / macOS / Linux) + Capacitor Android + Web / PWA
 </p>
 
-ChatOne 是一个面向桌面端与移动端的跨平台 AI 对话与效率工作台，支持多模型协议接入、本地知识库（RAG）、MCP 工具生态、助手预设工作流、分支子代理、跨对话共享记忆、界面美化工坊、WebDAV 云备份以及基于 GitHub Releases 的跨平台自动更新。
+ChatOne 是一个面向桌面端、移动端与浏览器的跨平台 AI 对话与效率工作台，支持多模型协议接入、本地知识库（RAG）、MCP 工具生态、助手预设工作流、分支子代理、跨对话共享记忆、界面美化工坊、WebDAV 云备份以及基于 GitHub Releases 的跨平台自动更新。
 
 ---
 
@@ -51,6 +51,7 @@ ChatOne 是一个面向桌面端与移动端的跨平台 AI 对话与效率工�
 ## 技术栈
 
 - **桌面端框架**：Electron 35 + `electron-vite` + `electron-builder` + `electron-updater`
+- **网页版（Web / PWA）**：独立 Vite 静态构建 + `manifest.webmanifest` + Service Worker 离线壳缓存
 - **前端界面**：React 19 + TypeScript + Tailwind CSS v4 + Zustand + Lucide Icons
 - **移动端运行时**：Capacitor 9（Android SDK 37, Java 21）+ 自研 `ChatOneNative` OkHttp 4.12 原生插件
 - **文档与渲染**：`pdfjs-dist`、`mammoth`、`xlsx`、`cheerio`、`mermaid`、`katex`、`react-markdown`、`jszip`、`webdav`、`@modelcontextprotocol/sdk`
@@ -60,8 +61,8 @@ ChatOne 是一个面向桌面端与移动端的跨平台 AI 对话与效率工�
 ## 本地开发与构建
 
 ### 环境要求
-- Node.js `>= 20`（推荐 `22` 或 `24`）
-- `pnpm`（`corepack enable` 或全局安装 `pnpm`）
+- Node.js `>= 22`（桌面端与 Web/PWA）；若构建 Android APK（`@capacitor/cli` v9）需要 Node.js `>= 24`
+- `pnpm`（项目通过 `packageManager` 锁定 `pnpm@12.4.1`，可执行 `corepack enable` 启用）
 - 若构建 Android APK：JDK 21 与 Android SDK（含 Platform API 37 / Build Tools 36）
 
 ### 安装依赖与启动桌面开发
@@ -90,6 +91,26 @@ pnpm run package:mac
 pnpm run package:linux
 ```
 
+### 构建网页版（Web / PWA）
+
+构建纯静态站点到 `dist-web/`：
+
+```bash
+pnpm run build:web
+```
+
+同时生成含部署说明 `DEPLOY.md` 的发布压缩包 `dist/ChatOne-<version>-Web.zip`：
+
+```bash
+pnpm run package:web
+```
+
+静态部署与浏览器端说明：
+- **部署方式**：将 `dist-web/` 或压缩包解压后直接托管到 Cloudflare Pages、Netlify、Vercel、GitHub Pages 或 Nginx（构建产物使用相对路径 `./`，兼容根路径与任意子路径）。
+- **PWA / Service Worker**：仅在 HTTPS 或 `localhost` 环境下生效；`sw.js` 仅缓存同源静态资源与离线入口壳，**不会**缓存任何外部 LLM API、WebDAV、MCP 或 GitHub 请求。
+- **CORS 限制**：网页版受浏览器同源策略约束，直连的模型服务商 API / WebDAV / MCP HTTP 接口必须返回允许当前站点 Origin 的 CORS 响应头；若目标服务不支持 CORS，请通过同域反向代理转发，或使用桌面端 / Android 客户端。
+- **数据存储**：对话、预设与密钥仅存储在当前浏览器的本地存储中，请定期导出 `.zip` 备份或配置 WebDAV 同步。
+
 ### 构建 Android APK
 
 调试版（无需签名配置）：
@@ -117,11 +138,14 @@ pnpm run package:apk
 
 ## 自动构建与发布（GitHub Actions）
 
-仓库内置 `.github/workflows/release.yml` 工作流，在推送形如 `v1.0.0` 的版本标签（或手动触发 `workflow_dispatch`）时自动构建：
-- Windows (`Setup.exe` + `Portable.exe` + `latest.yml`)
-- macOS (`arm64` / `x64` `.dmg` 与 `.zip` + `latest-mac.yml`)
-- Linux (`AppImage` + `.deb` + `latest-linux.yml`)
-- Android（Signed Release `.apk`）
+仓库内置两个工作流：
+- `.github/workflows/release.yml`：在推送形如 `v1.0.0` 的版本标签（或手动触发 `workflow_dispatch`）时自动执行类型检查并构建：
+  - Windows (`Setup.exe` + `Portable.exe` + `latest.yml`)
+  - Linux (`AppImage` + `.deb` + `latest-linux.yml`)
+  - Android（Signed Release `.apk`；发布模式若缺少签名 Secret 会直接失败，避免误发 Debug 包）
+  - Web / PWA（`ChatOne-<version>-Web.zip`）
+  - macOS (`arm64` / `x64` `.dmg` 与 `.zip` + `latest-mac.yml`，独立解耦构建，完成后自动补传同一 Release 并刷新 `SHA256SUMS.txt`)
+- `.github/workflows/web-pages.yml`：支持手动触发 `workflow_dispatch` 部署网页版到 GitHub Pages；若仓库变量 `ENABLE_GH_PAGES` 设为 `true`，推送 `v*` 标签时也会自动同步发布。
 
 如需启用 Android Release 自动签名，请在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 中配置以下 Secrets：
 - `ANDROID_KEYSTORE_BASE64`（`.jks` 文件的 Base64 编码）

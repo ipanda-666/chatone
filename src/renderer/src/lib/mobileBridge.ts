@@ -5,6 +5,10 @@ import {
   compareSemver,
   GITHUB_LATEST_API,
   GITHUB_RELEASES_PAGE,
+  isDebugApkAsset,
+  isTrustedReleaseDownloadUrl,
+  parseSha256Sums,
+  pickMatchingAssetHash,
   stripReleaseNotes,
   type GitHubAsset,
   type GitHubReleaseResponse
@@ -49,8 +53,38 @@ function conversationToHtml(conv: Conversation): string {
   return `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtml(conv.title)}</title></head><body style="max-width:860px;margin:24px auto;padding:0 16px;font-family:system-ui,sans-serif;"><h1>${escapeHtml(conv.title)}</h1>${body}</body></html>`
 }
 
+const UPDATE_META_STORAGE_KEY = 'chatone_mobile_update_meta_v1'
+const UPDATE_FAILURE_BACKOFF_MS = [15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000]
+const FALLBACK_APP_VERSION =
+  typeof __CHATONE_APP_VERSION__ === 'string' && __CHATONE_APP_VERSION__.trim()
+    ? __CHATONE_APP_VERSION__.trim()
+    : '1.0.0'
+
+interface PersistedDownloadedApkInfo {
+  version: string
+  filePath: string
+  sha256: string
+  releaseUrl?: string
+  releaseNotes?: string
+  downloadUrl?: string
+}
+
+export interface PersistedMobileUpdateMeta {
+  lastSuccessfulCheckAt?: number
+  consecutiveFailures?: number
+  nextAllowedAutoCheckAt?: number
+  downloadedApkInfo?: PersistedDownloadedApkInfo
+}
+
 function pickApkAsset(assets: GitHubAsset[], abi: string): GitHubAsset | undefined {
-  const apks = assets.filter((a) => a.name.toLowerCase().endsWith('.apk'))
+  const apks = assets.filter((a) => {
+    const lower = a.name.toLowerCase()
+    return (
+      lower.endsWith('.apk') &&
+      !isDebugApkAsset(a.name) &&
+      isTrustedReleaseDownloadUrl(a.browser_download_url)
+    )
+  })
   if (apks.length === 0) return undefined
   const lowerAbi = abi.toLowerCase()
   if (lowerAbi.includes('arm64')) {
@@ -67,23 +101,93 @@ function pickApkAsset(assets: GitHubAsset[], abi: string): GitHubAsset | undefin
   )
 }
 
+function pickSha256SumsAsset(assets: GitHubAsset[]): GitHubAsset | undefined {
+  return assets.find(
+    (a) =>
+      a.name.trim().toLowerCase() === 'sha256sums.txt' &&
+      isTrustedReleaseDownloadUrl(a.browser_download_url)
+  )
+}
+
+function createDownloadId(): string {
+  return typeof crypto !== 'undefined' && crypto.randomUUID
+    ? crypto.randomUUID()
+    : `dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+}
+
 class MobileBridge implements ChatOneBridge {
   private store = new MobileStore()
   private mcpManager = new MobileMCPManager()
   private streamEngine = new MobileStreamEngine()
   private streamListeners = new Set<(ev: ChatStreamEvent) => void>()
 
+  constructor() {
+    if (typeof window !== 'undefined') {
+      const flush = () => {
+        void this.store.flushPendingWrites().catch(() => {})
+      }
+      window.addEventListener('pagehide', flush)
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') flush()
+      })
+    }
+  }
+
   private updateListeners = new Set<(state: AppUpdateState) => void>()
   private updateState: AppUpdateState = {
     stage: 'idle',
-    currentVersion: '1.0.0',
+    currentVersion: FALLBACK_APP_VERSION,
     mode: hasChatOneNative() ? 'android-apk' : 'github-release',
     canInstallInApp: hasChatOneNative()
   }
   private deviceAbi = 'arm64-v8a'
   private downloadedApkPath: string | undefined
+  private expectedApkSha256: string | undefined
   private apkListenerPromise: Promise<PluginListenerHandle> | null = null
-  private pendingDownloadFinish: ((st: AppUpdateState) => void) | null = null
+  private checkingPromise: Promise<AppUpdateState> | null = null
+  private downloadingPromise: Promise<AppUpdateState> | null = null
+  private activeDownloadId: string | null = null
+  private pendingDownload: { downloadId: string; resolve: (st: AppUpdateState) => void } | null = null
+  private updateMetaLoaded = false
+  private updateMeta: PersistedMobileUpdateMeta = {}
+
+  private loadUpdateMeta(): PersistedMobileUpdateMeta {
+    if (this.updateMetaLoaded) return this.updateMeta
+    this.updateMetaLoaded = true
+    try {
+      const raw = localStorage.getItem(UPDATE_META_STORAGE_KEY)
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          this.updateMeta = parsed as PersistedMobileUpdateMeta
+        }
+      }
+    } catch {
+      this.updateMeta = {}
+    }
+    return this.updateMeta
+  }
+
+  private saveUpdateMeta(patch: Partial<PersistedMobileUpdateMeta>): void {
+    const current = this.loadUpdateMeta()
+    const next: PersistedMobileUpdateMeta = { ...current, ...patch }
+    if ('downloadedApkInfo' in patch && patch.downloadedApkInfo === undefined) {
+      delete next.downloadedApkInfo
+    }
+    if ('nextAllowedAutoCheckAt' in patch && patch.nextAllowedAutoCheckAt === undefined) {
+      delete next.nextAllowedAutoCheckAt
+    }
+    this.updateMeta = next
+    try {
+      localStorage.setItem(UPDATE_META_STORAGE_KEY, JSON.stringify(next))
+    } catch {
+      // ignore storage quota errors for update metadata
+    }
+  }
+
+  getPersistedUpdateMeta(): PersistedMobileUpdateMeta {
+    return { ...this.loadUpdateMeta() }
+  }
 
   private setUpdateState(patch: Partial<AppUpdateState>): AppUpdateState {
     this.updateState = { ...this.updateState, ...patch }
@@ -93,15 +197,48 @@ class MobileBridge implements ChatOneBridge {
   }
 
   private async syncNativeAppInfo(): Promise<void> {
-    if (!hasChatOneNative()) return
-    try {
-      const info = await ChatOneNative.getAppInfo()
-      if (info.abi) this.deviceAbi = info.abi
-      if (info.versionName && info.versionName !== this.updateState.currentVersion) {
-        this.setUpdateState({ currentVersion: info.versionName })
+    const meta = this.loadUpdateMeta()
+    if (hasChatOneNative()) {
+      try {
+        const info = await ChatOneNative.getAppInfo()
+        if (info.abi) this.deviceAbi = info.abi
+        if (info.versionName && info.versionName !== this.updateState.currentVersion) {
+          this.setUpdateState({ currentVersion: info.versionName })
+        }
+      } catch {
+        // keep fallback version
       }
-    } catch {
-      // keep fallback version
+    }
+
+    const saved = meta.downloadedApkInfo
+    if (saved && saved.version && saved.filePath && saved.sha256) {
+      if (compareSemver(saved.version, this.updateState.currentVersion) > 0) {
+        if (
+          this.updateState.stage === 'idle' ||
+          this.updateState.stage === 'up-to-date' ||
+          (this.updateState.stage === 'downloaded' && !this.downloadedApkPath)
+        ) {
+          this.downloadedApkPath = saved.filePath
+          this.expectedApkSha256 = saved.sha256
+          this.setUpdateState({
+            stage: 'downloaded',
+            latestVersion: saved.version,
+            releaseUrl: saved.releaseUrl,
+            releaseNotes: saved.releaseNotes,
+            downloadUrl: saved.downloadUrl,
+            progressPercent: 100,
+            mode: hasChatOneNative() ? 'android-apk' : 'github-release',
+            canInstallInApp: hasChatOneNative(),
+            error: undefined,
+            checkedAt: this.updateState.checkedAt ?? meta.lastSuccessfulCheckAt
+          })
+        }
+      } else {
+        this.downloadedApkPath = undefined
+        this.saveUpdateMeta({ downloadedApkInfo: undefined })
+      }
+    } else if (this.updateState.checkedAt === undefined && meta.lastSuccessfulCheckAt) {
+      this.setUpdateState({ checkedAt: meta.lastSuccessfulCheckAt })
     }
   }
 
@@ -111,38 +248,70 @@ class MobileBridge implements ChatOneBridge {
       return
     }
     this.apkListenerPromise = ChatOneNative.addListener('apkDownloadProgress', (ev) => {
+      if (!ev.downloadId) return
+      const matchesPending = this.pendingDownload?.downloadId === ev.downloadId
+      const matchesActive = this.activeDownloadId === ev.downloadId
+      if (!matchesPending && !matchesActive) {
+        // Ignore events from stale or cancelled downloads
+        return
+      }
+
       let next: AppUpdateState | null = null
       if (ev.stage === 'downloading') {
+        if (!matchesActive) return
         next = this.setUpdateState({
           stage: 'downloading',
           progressPercent: ev.progressPercent,
           error: undefined
         })
       } else if (ev.stage === 'downloaded') {
-        this.downloadedApkPath = ev.filePath
-        next = this.setUpdateState({
-          stage: 'downloaded',
-          progressPercent: 100,
-          error: undefined
-        })
+        if (matchesActive) {
+          const sha256 = (ev.sha256 || this.expectedApkSha256 || '').toLowerCase()
+          this.downloadedApkPath = ev.filePath
+          this.activeDownloadId = null
+          if (ev.filePath && this.updateState.latestVersion && sha256) {
+            this.expectedApkSha256 = sha256
+            this.saveUpdateMeta({
+              downloadedApkInfo: {
+                version: this.updateState.latestVersion,
+                filePath: ev.filePath,
+                sha256,
+                releaseUrl: this.updateState.releaseUrl,
+                releaseNotes: this.updateState.releaseNotes,
+                downloadUrl: this.updateState.downloadUrl
+              }
+            })
+          }
+          next = this.setUpdateState({
+            stage: 'downloaded',
+            progressPercent: 100,
+            error: undefined
+          })
+        }
       } else if (ev.stage === 'cancelled') {
-        next = this.setUpdateState({
-          stage: this.updateState.latestVersion ? 'available' : 'idle',
-          progressPercent: undefined,
-          error: undefined
-        })
+        if (matchesActive) {
+          this.activeDownloadId = null
+          next = this.setUpdateState({
+            stage: this.updateState.latestVersion ? 'available' : 'idle',
+            progressPercent: undefined,
+            error: undefined
+          })
+        }
       } else if (ev.stage === 'error') {
-        next = this.setUpdateState({
-          stage: 'error',
-          progressPercent: undefined,
-          error: ev.error || 'APK 下载失败'
-        })
+        if (matchesActive) {
+          this.activeDownloadId = null
+          next = this.setUpdateState({
+            stage: 'error',
+            progressPercent: undefined,
+            error: ev.error || 'APK 下载失败'
+          })
+        }
       }
 
-      if (next && ev.stage !== 'downloading' && this.pendingDownloadFinish) {
-        const resolve = this.pendingDownloadFinish
-        this.pendingDownloadFinish = null
-        resolve(next)
+      if (ev.stage !== 'downloading' && matchesPending && this.pendingDownload) {
+        const resolve = this.pendingDownload.resolve
+        this.pendingDownload = null
+        resolve(next ?? { ...this.updateState })
       }
     }).catch((err) => {
       this.apkListenerPromise = null
@@ -349,69 +518,166 @@ class MobileBridge implements ChatOneBridge {
     return { ...this.updateState }
   }
 
-  async checkForUpdates(_manual = true): Promise<AppUpdateState> {
-    await this.syncNativeAppInfo()
-    this.setUpdateState({ stage: 'checking', error: undefined, progressPercent: undefined })
-    try {
-      const res = await corsSafeHttp(GITHUB_LATEST_API, {
-        method: 'GET',
-        headers: {
-          Accept: 'application/vnd.github+json',
-          'User-Agent': `ChatOne-Mobile/${this.updateState.currentVersion}`
-        },
-        timeoutMs: 15000
-      })
-
-      if (res.status === 404) {
-        return this.setUpdateState({
-          stage: 'up-to-date',
-          latestVersion: this.updateState.currentVersion,
-          releaseUrl: GITHUB_RELEASES_PAGE,
-          error: undefined,
-          checkedAt: Date.now()
-        })
-      }
-
-      if (!res.ok) {
-        throw new Error(`检查更新失败: GitHub API HTTP ${res.status}`)
-      }
-
-      const release = JSON.parse(res.text) as GitHubReleaseResponse
-      const latestVersion = (release.tag_name || release.name || '').trim().replace(/^v/i, '')
-      if (!latestVersion) {
-        return this.setUpdateState({
-          stage: 'up-to-date',
-          latestVersion: this.updateState.currentVersion,
-          releaseUrl: release.html_url || GITHUB_RELEASES_PAGE,
-          error: undefined,
-          checkedAt: Date.now()
-        })
-      }
-
-      const apkAsset = pickApkAsset(release.assets ?? [], this.deviceAbi)
-      const hasNewer = compareSemver(latestVersion, this.updateState.currentVersion) > 0
-      return this.setUpdateState({
-        stage: hasNewer ? 'available' : 'up-to-date',
-        latestVersion,
-        releaseNotes: stripReleaseNotes(release.body),
-        releaseUrl: release.html_url || GITHUB_RELEASES_PAGE,
-        downloadUrl: apkAsset?.browser_download_url,
-        mode: hasChatOneNative() ? 'android-apk' : 'github-release',
-        canInstallInApp: hasChatOneNative() && Boolean(apkAsset?.browser_download_url),
-        progressPercent: undefined,
-        error: undefined,
-        checkedAt: Date.now()
-      })
-    } catch (err) {
-      return this.setUpdateState({
-        stage: 'error',
-        error: err instanceof Error ? err.message : String(err),
-        checkedAt: Date.now()
-      })
+  async checkForUpdates(manual = true): Promise<AppUpdateState> {
+    if (this.checkingPromise) {
+      return this.checkingPromise
     }
+
+    const run = (async (): Promise<AppUpdateState> => {
+      await this.syncNativeAppInfo()
+      const meta = this.loadUpdateMeta()
+      const currentStage = this.updateState.stage
+
+      if (!manual) {
+        if (
+          currentStage === 'available' ||
+          currentStage === 'downloaded' ||
+          currentStage === 'downloading' ||
+          currentStage === 'installing'
+        ) {
+          return { ...this.updateState }
+        }
+        if (meta.nextAllowedAutoCheckAt && Date.now() < meta.nextAllowedAutoCheckAt) {
+          return { ...this.updateState }
+        }
+      } else if (
+        currentStage === 'downloading' ||
+        currentStage === 'downloaded' ||
+        currentStage === 'installing'
+      ) {
+        return { ...this.updateState }
+      }
+
+      if (manual) {
+        this.setUpdateState({ stage: 'checking', error: undefined, progressPercent: undefined })
+      }
+
+      try {
+        const res = await corsSafeHttp(GITHUB_LATEST_API, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/vnd.github+json',
+            'User-Agent': `ChatOne-Mobile/${this.updateState.currentVersion}`
+          },
+          timeoutMs: 15000
+        })
+
+        const now = Date.now()
+        if (res.status === 404) {
+          this.saveUpdateMeta({
+            lastSuccessfulCheckAt: now,
+            consecutiveFailures: 0,
+            nextAllowedAutoCheckAt: undefined
+          })
+          return this.setUpdateState({
+            stage: 'up-to-date',
+            latestVersion: this.updateState.currentVersion,
+            releaseUrl: GITHUB_RELEASES_PAGE,
+            error: undefined,
+            checkedAt: now
+          })
+        }
+
+        if (!res.ok) {
+          throw new Error(`检查更新失败: GitHub API HTTP ${res.status}`)
+        }
+
+        const release = JSON.parse(res.text) as GitHubReleaseResponse
+        const latestVersion = (release.tag_name || release.name || '').trim().replace(/^v/i, '')
+        if (!latestVersion) {
+          this.saveUpdateMeta({
+            lastSuccessfulCheckAt: now,
+            consecutiveFailures: 0,
+            nextAllowedAutoCheckAt: undefined
+          })
+          return this.setUpdateState({
+            stage: 'up-to-date',
+            latestVersion: this.updateState.currentVersion,
+            releaseUrl: release.html_url || GITHUB_RELEASES_PAGE,
+            error: undefined,
+            checkedAt: now
+          })
+        }
+
+        const assets = release.assets ?? []
+        const apkAsset = pickApkAsset(assets, this.deviceAbi)
+        const hasNewer = compareSemver(latestVersion, this.updateState.currentVersion) > 0
+        let expectedSha256: string | undefined
+
+        if (hasNewer && apkAsset) {
+          const sumsAsset = pickSha256SumsAsset(assets)
+          if (sumsAsset) {
+            try {
+              const sumsRes = await corsSafeHttp(sumsAsset.browser_download_url, {
+                method: 'GET',
+                headers: {
+                  Accept: 'text/plain',
+                  'User-Agent': `ChatOne-Mobile/${this.updateState.currentVersion}`
+                },
+                timeoutMs: 15000
+              })
+              if (sumsRes.ok && sumsRes.text) {
+                expectedSha256 = pickMatchingAssetHash(parseSha256Sums(sumsRes.text), apkAsset.name)
+              }
+            } catch {
+              expectedSha256 = undefined
+            }
+          }
+        }
+
+        this.expectedApkSha256 = expectedSha256
+        this.saveUpdateMeta({
+          lastSuccessfulCheckAt: now,
+          consecutiveFailures: 0,
+          nextAllowedAutoCheckAt: undefined,
+          ...(hasNewer ? {} : { downloadedApkInfo: undefined })
+        })
+
+        return this.setUpdateState({
+          stage: hasNewer ? 'available' : 'up-to-date',
+          latestVersion,
+          releaseNotes: stripReleaseNotes(release.body),
+          releaseUrl: release.html_url || GITHUB_RELEASES_PAGE,
+          downloadUrl: apkAsset?.browser_download_url,
+          mode: hasChatOneNative() ? 'android-apk' : 'github-release',
+          canInstallInApp:
+            hasChatOneNative() && Boolean(apkAsset?.browser_download_url && expectedSha256),
+          progressPercent: undefined,
+          error: undefined,
+          checkedAt: now
+        })
+      } catch (err) {
+        const failures = (meta.consecutiveFailures ?? 0) + 1
+        const backoffDelay =
+          UPDATE_FAILURE_BACKOFF_MS[Math.min(failures - 1, UPDATE_FAILURE_BACKOFF_MS.length - 1)]
+        this.saveUpdateMeta({
+          consecutiveFailures: failures,
+          nextAllowedAutoCheckAt: Date.now() + backoffDelay
+        })
+
+        if (!manual) {
+          return { ...this.updateState }
+        }
+        return this.setUpdateState({
+          stage: 'error',
+          error: err instanceof Error ? err.message : String(err)
+        })
+      }
+    })()
+
+    this.checkingPromise = run
+    return run.finally(() => {
+      if (this.checkingPromise === run) {
+        this.checkingPromise = null
+      }
+    })
   }
 
   async downloadUpdate(): Promise<AppUpdateState> {
+    if (this.downloadingPromise) {
+      return this.downloadingPromise
+    }
+
     if (!hasChatOneNative()) {
       const target = this.updateState.downloadUrl || this.updateState.releaseUrl || GITHUB_RELEASES_PAGE
       await this.openExternal(target)
@@ -426,28 +692,63 @@ class MobileBridge implements ChatOneBridge {
       return this.setUpdateState({ stage: 'error', error: '未找到可用的 APK 下载地址' })
     }
 
-    await this.ensureApkProgressListener()
-    this.downloadedApkPath = undefined
-    this.setUpdateState({ stage: 'downloading', progressPercent: 0, error: undefined })
-
-    const waitCompletion = new Promise<AppUpdateState>((resolve) => {
-      this.pendingDownloadFinish = resolve
-    })
-
-    try {
-      await ChatOneNative.downloadApk({
-        url: this.updateState.downloadUrl,
-        fileName: `ChatOne-${this.updateState.latestVersion || 'update'}.apk`
-      })
-      return await waitCompletion
-    } catch (err) {
-      this.pendingDownloadFinish = null
+    if (!isTrustedReleaseDownloadUrl(this.updateState.downloadUrl)) {
       return this.setUpdateState({
         stage: 'error',
-        progressPercent: undefined,
-        error: err instanceof Error ? err.message : String(err)
+        error: 'APK 下载地址不在受信任的 GitHub HTTPS 白名单内，已阻止下载'
       })
     }
+
+    if (!this.expectedApkSha256 || !/^[0-9a-f]{64}$/i.test(this.expectedApkSha256)) {
+      return this.setUpdateState({
+        stage: 'error',
+        error: '该版本未提供有效的 SHA256SUMS.txt 校验文件，已阻止应用内下载。请点击「发布页」手动核验并下载安装包。'
+      })
+    }
+
+    const expectedSha256 = this.expectedApkSha256.toLowerCase()
+    const downloadUrl = this.updateState.downloadUrl
+    const downloadId = createDownloadId()
+
+    const run = (async (): Promise<AppUpdateState> => {
+      try {
+        await this.ensureApkProgressListener()
+        this.downloadedApkPath = undefined
+        this.activeDownloadId = downloadId
+        this.setUpdateState({ stage: 'downloading', progressPercent: 0, error: undefined })
+
+        const waitCompletion = new Promise<AppUpdateState>((resolve) => {
+          this.pendingDownload = { downloadId, resolve }
+        })
+
+        await ChatOneNative.downloadApk({
+          url: downloadUrl,
+          fileName: `ChatOne-${this.updateState.latestVersion || 'update'}.apk`,
+          downloadId,
+          expectedSha256
+        })
+        return await waitCompletion
+      } catch (err) {
+        if (this.pendingDownload?.downloadId === downloadId) {
+          this.pendingDownload = null
+        }
+        if (this.activeDownloadId === downloadId) {
+          this.activeDownloadId = null
+        }
+        return this.setUpdateState({
+          stage: 'error',
+          progressPercent: undefined,
+          error: err instanceof Error ? err.message : String(err)
+        })
+      }
+    })()
+
+    this.downloadingPromise = run
+    return run.finally(() => {
+      if (this.downloadingPromise === run) {
+        this.downloadingPromise = null
+      }
+    })
   }
 
   async installUpdate(): Promise<{ ok: boolean; error?: string }> {
@@ -456,7 +757,10 @@ class MobileBridge implements ChatOneBridge {
       return { ok: true }
     }
     try {
-      const res = await ChatOneNative.installApk({ filePath: this.downloadedApkPath })
+      const res = await ChatOneNative.installApk({
+        filePath: this.downloadedApkPath,
+        expectedSha256: this.expectedApkSha256
+      })
       if (res.needsPermission) {
         return {
           ok: false,
@@ -468,13 +772,40 @@ class MobileBridge implements ChatOneBridge {
       }
       return { ok: false, error: '未能启动系统安装器' }
     } catch (err) {
-      return { ok: false, error: err instanceof Error ? err.message : String(err) }
+      const msg = err instanceof Error ? err.message : String(err)
+      if (/不存在|校验失败|非受控路径|未找到已下载/.test(msg)) {
+        this.downloadedApkPath = undefined
+        this.saveUpdateMeta({ downloadedApkInfo: undefined })
+        this.setUpdateState({
+          stage: this.updateState.downloadUrl ? 'available' : 'error',
+          progressPercent: undefined,
+          error: msg
+        })
+      }
+      return { ok: false, error: msg }
     }
   }
 
   async cancelUpdateDownload(): Promise<void> {
+    const targetDownloadId = this.activeDownloadId
+    const pending = this.pendingDownload
+    this.activeDownloadId = null
+    this.pendingDownload = null
+    this.downloadingPromise = null
+
+    const cancelledState = this.setUpdateState({
+      stage: this.updateState.latestVersion ? 'available' : 'idle',
+      progressPercent: undefined,
+      error: undefined
+    })
+    if (pending) {
+      pending.resolve(cancelledState)
+    }
+
     if (hasChatOneNative()) {
-      await ChatOneNative.cancelApkDownload().catch(() => {})
+      await ChatOneNative.cancelApkDownload(
+        targetDownloadId ? { downloadId: targetDownloadId } : undefined
+      ).catch(() => {})
     }
   }
 

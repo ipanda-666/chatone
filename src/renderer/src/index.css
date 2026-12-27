@@ -96,8 +96,39 @@ html[data-font-size='lg'] {
     opacity: 0.85 !important;
   }
 
+  .chatone-conv-actions {
+    display: flex !important;
+    opacity: 0.72;
+  }
+
   .chatone-sidebar-active .chatone-conv-actions {
     display: flex !important;
+    opacity: 1;
+  }
+}
+
+/* Mobile drawer, modal and overflow safety helpers */
+.chatone-mobile-scroll-x {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+}
+
+.chatone-mobile-scroll-x::-webkit-scrollbar {
+  display: none;
+}
+
+.chatone-safe-x {
+  padding-left: max(var(--safe-area-inset-left, 0px), env(safe-area-inset-left, 0px));
+  padding-right: max(var(--safe-area-inset-right, 0px), env(safe-area-inset-right, 0px));
+}
+
+@media (max-width: 767px) {
+  html,
+  body,
+  #root {
+    overflow-x: hidden;
+    max-width: 100vw;
   }
 }
 

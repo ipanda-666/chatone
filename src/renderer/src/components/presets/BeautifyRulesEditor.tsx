@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -12,7 +12,11 @@ import {
   Trash2,
   Wand2
 } from 'lucide-react'
-import { applySafeRegexRules, isSuspiciousRegexPattern } from '@shared/promptAssembly'
+import {
+  applySafeRegexRulesOutsideCode,
+  isSuspiciousRegexPattern,
+  sanitizeRegexFlags
+} from '@shared/promptAssembly'
 import type { RegexRule, RegexRuleScope } from '@shared/types'
 import {
   CARD_OUTPUT_SYSTEM_HINT,
@@ -47,10 +51,25 @@ export function RegexRulesEditor({
 }: RegexRulesEditorProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const [testOpen, setTestOpen] = useState(false)
-  const [hintStatus, setHintStatus] = useState<'copied' | 'inserted' | 'exists' | null>(null)
+  const [hintStatus, setHintStatus] = useState<'copied' | 'inserted' | 'exists' | 'error' | null>(null)
   const [sampleInput, setSampleInput] = useState(
     '[状态|体力 95/100|当前位置：晨雾客栈 · 心情平稳]\n\n<think_box>他嘴上说着无所谓，袖口却悄悄攥紧了那枚旧铜钱。</think_box>'
   )
+  const hintTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (hintTimerRef.current) clearTimeout(hintTimerRef.current)
+    }
+  }, [])
+
+  const scheduleHintClear = (ms: number) => {
+    if (hintTimerRef.current) clearTimeout(hintTimerRef.current)
+    hintTimerRef.current = window.setTimeout(() => {
+      hintTimerRef.current = null
+      setHintStatus(null)
+    }, ms)
+  }
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
@@ -89,19 +108,26 @@ export function RegexRulesEditor({
     onChange(rules.filter((r) => r.id !== id))
   }
 
-  const testDisplay = testOpen ? applySafeRegexRules(sampleInput, rules, 'display') : null
-  const testPrompt = testOpen ? applySafeRegexRules(sampleInput, rules, 'prompt') : null
+  const testDisplay = testOpen ? applySafeRegexRulesOutsideCode(sampleInput, rules, 'display') : null
+  const testPrompt = testOpen ? applySafeRegexRulesOutsideCode(sampleInput, rules, 'prompt') : null
 
   const handleCardHintAction = () => {
     if (onInsertCardHint) {
       const status = onInsertCardHint(CARD_OUTPUT_SYSTEM_HINT)
       setHintStatus(status)
-      window.setTimeout(() => setHintStatus(null), 2000)
+      scheduleHintClear(2000)
       return
     }
-    void navigator.clipboard.writeText(CARD_OUTPUT_SYSTEM_HINT)
-    setHintStatus('copied')
-    window.setTimeout(() => setHintStatus(null), 1800)
+    void navigator.clipboard
+      .writeText(CARD_OUTPUT_SYSTEM_HINT)
+      .then(() => {
+        setHintStatus('copied')
+        scheduleHintClear(1800)
+      })
+      .catch(() => {
+        setHintStatus('error')
+        scheduleHintClear(2000)
+      })
   }
 
   const hintLabel =
@@ -111,9 +137,11 @@ export function RegexRulesEditor({
         ? '预设中已存在'
         : hintStatus === 'copied'
           ? '已复制输出指令'
-          : onInsertCardHint
-            ? '一键写入当前预设'
-            : '复制省Token卡片指令'
+          : hintStatus === 'error'
+            ? '复制失败'
+            : onInsertCardHint
+              ? '一键写入当前预设'
+              : '复制省Token卡片指令'
 
   return (
     <div className="space-y-2.5">
@@ -202,7 +230,7 @@ export function RegexRulesEditor({
                 regexError = '检测到可能导致卡顿的嵌套量词，运行时将自动跳过'
               } else {
                 try {
-                  new RegExp(rule.pattern, rule.flags || 'gs')
+                  new RegExp(rule.pattern, sanitizeRegexFlags(rule.flags, true))
                 } catch (err) {
                   regexError = err instanceof Error ? err.message : '正则语法错误'
                 }
@@ -275,27 +303,27 @@ export function RegexRulesEditor({
                       type="button"
                       disabled={idx === 0}
                       onClick={() => moveRule(idx, -1)}
-                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] disabled:opacity-30"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] disabled:opacity-30"
                       title="上移（按顺序执行）"
                     >
-                      <ArrowUp className="h-3 w-3" />
+                      <ArrowUp className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       disabled={idx === rules.length - 1}
                       onClick={() => moveRule(idx, 1)}
-                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] disabled:opacity-30"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] disabled:opacity-30"
                       title="下移（按顺序执行）"
                     >
-                      <ArrowDown className="h-3 w-3" />
+                      <ArrowDown className="h-3.5 w-3.5" />
                     </button>
                     <button
                       type="button"
                       onClick={() => removeRule(rule.id)}
-                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                      className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-[var(--text-muted)] hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
                       title="删除规则"
                     >
-                      <Trash2 className="h-3 w-3" />
+                      <Trash2 className="h-3.5 w-3.5" />
                     </button>
                   </div>
                 </div>
@@ -394,31 +422,38 @@ export function RegexRulesEditor({
             className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 py-1.5 font-mono text-xs outline-none"
           />
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-            <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-              <span>界面渲染预览（display / both）</span>
+            <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-[var(--text-muted)]">
+              <span>界面渲染预览（display / both，代码块外生效）</span>
               <span>
-                {testDisplay?.matched
-                  ? `已命中：${testDisplay.matchedRuleNames.join('、')}`
-                  : '未命中显示规则'}
+                {testDisplay?.truncated
+                  ? '输入或输出超长，已截断跳过部分规则'
+                  : testDisplay?.matched
+                    ? `已命中：${testDisplay.matchedRuleNames.join('、')}`
+                    : testDisplay?.skippedRuleNames.length
+                      ? `已跳过：${testDisplay.skippedRuleNames.join('、')}`
+                      : '未命中显示规则'}
               </span>
             </div>
-            <MarkdownRenderer content={testDisplay?.output ?? sampleInput} />
+            <MarkdownRenderer content={testDisplay?.output ?? sampleInput} readOnlyPreview={true} />
           </div>
-          {testPrompt && (testPrompt.matched || testPrompt.skippedRuleNames.length > 0) && (
-            <div className="rounded-lg border border-sky-500/25 bg-sky-500/[0.05] p-2.5">
-              <div className="mb-1 flex items-center justify-between text-[10px] text-sky-700 dark:text-sky-300">
-                <span>发送给模型的文本（prompt / both）</span>
-                <span>
-                  {testPrompt.matched
-                    ? `已清洗：${testPrompt.matchedRuleNames.join('、')}`
-                    : `已跳过：${testPrompt.skippedRuleNames.join('、')}`}
-                </span>
+          {testPrompt &&
+            (testPrompt.matched || testPrompt.truncated || testPrompt.skippedRuleNames.length > 0) && (
+              <div className="rounded-lg border border-sky-500/25 bg-sky-500/[0.05] p-2.5">
+                <div className="mb-1 flex flex-wrap items-center justify-between gap-1 text-[10px] text-sky-700 dark:text-sky-300">
+                  <span>发送给模型的文本（prompt / both，代码块外生效）</span>
+                  <span>
+                    {testPrompt.truncated
+                      ? '输入或输出超长，已截断跳过部分规则'
+                      : testPrompt.matched
+                        ? `已清洗：${testPrompt.matchedRuleNames.join('、')}`
+                        : `已跳过：${testPrompt.skippedRuleNames.join('、')}`}
+                  </span>
+                </div>
+                <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
+                  {testPrompt.output || '（已清空）'}
+                </pre>
               </div>
-              <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
-                {testPrompt.output || '（已清空）'}
-              </pre>
-            </div>
-          )}
+            )}
         </div>
       )}
     </div>
@@ -455,12 +490,34 @@ export function CustomCssEditor({
   title = '自定义 CSS 样式注入',
   placeholder = '输入任意合法 CSS 规则，实时生效（如覆盖 --accent、调整 .chatone-prose 字体间距或气泡样式）...'
 }: CustomCssEditorProps) {
-  const [copiedContract, setCopiedContract] = useState(false)
+  const [copiedContract, setCopiedContract] = useState<'idle' | 'copied' | 'error'>('idle')
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
 
   const handleCopyContract = () => {
-    void navigator.clipboard.writeText(CHATONE_STYLE_CONTRACT_PROMPT)
-    setCopiedContract(true)
-    window.setTimeout(() => setCopiedContract(false), 1800)
+    void navigator.clipboard
+      .writeText(CHATONE_STYLE_CONTRACT_PROMPT)
+      .then(() => {
+        setCopiedContract('copied')
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null
+          setCopiedContract('idle')
+        }, 1800)
+      })
+      .catch(() => {
+        setCopiedContract('error')
+        if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = window.setTimeout(() => {
+          copyTimerRef.current = null
+          setCopiedContract('idle')
+        }, 2000)
+      })
   }
 
   return (
@@ -475,14 +532,20 @@ export function CustomCssEditor({
             type="button"
             onClick={handleCopyContract}
             title="复制包含 ChatOne 界面元素类名与变量的提示词，可直接发给网页版 AI 生成精准 CSS"
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-teal-500/50 hover:text-teal-700 dark:hover:text-teal-300 whitespace-nowrap"
+            className="inline-flex min-h-7 items-center gap-1 rounded-md border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] text-[var(--text-secondary)] hover:border-teal-500/50 hover:text-teal-700 dark:hover:text-teal-300 whitespace-nowrap"
           >
-            {copiedContract ? (
+            {copiedContract === 'copied' ? (
               <Check className="h-3 w-3 text-emerald-500" />
             ) : (
               <Copy className="h-3 w-3" />
             )}
-            <span>{copiedContract ? '已复制元素规范' : '复制规范给外部 AI'}</span>
+            <span>
+              {copiedContract === 'copied'
+                ? '已复制元素规范'
+                : copiedContract === 'error'
+                  ? '复制失败'
+                  : '复制规范给外部 AI'}
+            </span>
           </button>
           {value.trim() && (
             <button

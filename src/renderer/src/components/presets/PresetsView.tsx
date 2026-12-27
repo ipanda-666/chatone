@@ -19,6 +19,7 @@ import type { AssistantPreset, SlashSnippet } from '@shared/types'
 import { applyPromptVariables } from '@shared/presets'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
+import { pushBackHandler } from '@/lib/backStack'
 import {
   cloneEntries,
   cloneRegexRules,
@@ -38,10 +39,38 @@ const PROMPT_VARIABLES = [
   { token: '{{time}}', label: '当前时间' },
   { token: '{{datetime}}', label: '日期时间' },
   { token: '{{weekday}}', label: '星期' },
-  { token: '{{os}}', label: '系统平台' }
+  { token: '{{os}}', label: '系统平台' },
+  { token: '{{model}}', label: '当前模型' },
+  { token: '{{user}}', label: '用户称呼' },
+  { token: '{{assistant}}', label: '助手名称' }
 ]
 
 const EMOJI_SUGGESTIONS = ['✨', '💻', '🌐', '🎓', '🧭', '📊', '🧠', '🪄', '📝', '🔬', '🎨', '⚡']
+
+function serializePresetSnapshot(preset: AssistantPreset, quickReplies: string): string {
+  return JSON.stringify({
+    name: preset.name,
+    icon: preset.icon,
+    category: preset.category,
+    description: preset.description,
+    systemPrompt: preset.systemPrompt,
+    firstMessage: preset.firstMessage ?? '',
+    quickReplies,
+    defaultProviderId: preset.defaultProviderId ?? '',
+    defaultModelId: preset.defaultModelId ?? '',
+    temperature: preset.temperature ?? 0.7,
+    topP: preset.topP ?? null,
+    contextMessages: preset.contextMessages ?? 16,
+    maxTokens: preset.maxTokens ?? null,
+    enableThinking: preset.enableThinking ?? true,
+    enableSearch: preset.enableSearch ?? false,
+    pinned: preset.pinned ?? false,
+    entries: preset.entries ?? [],
+    triggers: preset.triggers ?? [],
+    regexRules: preset.regexRules ?? [],
+    customCss: preset.customCss ?? ''
+  })
+}
 
 export function PresetsView() {
   const settings = useAppStore((s) => s.settings)
@@ -68,65 +97,139 @@ export function PresetsView() {
   const [presetModalOpen, setPresetModalOpen] = useState(false)
   const [presetModalTab, setPresetModalTab] = useState<'basic' | 'entries' | 'triggers' | 'beautify'>('basic')
   const [quickRepliesText, setQuickRepliesText] = useState('')
+  const [topPDraft, setTopPDraft] = useState('')
+  const [contextMessagesDraft, setContextMessagesDraft] = useState('16')
+  const [maxTokensDraft, setMaxTokensDraft] = useState('')
+  const [initialPresetSnapshot, setInitialPresetSnapshot] = useState('')
   const [pasteModalOpen, setPasteModalOpen] = useState(false)
   const [pasteJsonDraft, setPasteJsonDraft] = useState('')
   const [isDraggingPresets, setIsDraggingPresets] = useState(false)
+  const [confirmDeletePresetId, setConfirmDeletePresetId] = useState<string | null>(null)
 
   // Snippet modal state
   const [editingSnippet, setEditingSnippet] = useState<SlashSnippet | null>(null)
   const [snippetModalOpen, setSnippetModalOpen] = useState(false)
+  const [initialSnippetSnapshot, setInitialSnippetSnapshot] = useState('')
 
   const globalTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const presetTextareaRef = useRef<HTMLTextAreaElement | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const saveTimerRef = useRef<number | null>(null)
   const noticeTimerRef = useRef<number | null>(null)
+  const globalPromptDraftRef = useRef(globalPromptDraft)
+  const persistedGlobalPromptRef = useRef(settings.globalSystemPrompt)
+  const updateSettingsRef = useRef(updateSettings)
 
-  useEffect(() => {
-    setGlobalPromptDraft(settings.globalSystemPrompt)
-  }, [settings.globalSystemPrompt])
-
-  useEffect(() => {
-    return () => {
-      if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!presetModalOpen && !snippetModalOpen) return
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setPresetModalOpen(false)
-        setSnippetModalOpen(false)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [presetModalOpen, snippetModalOpen])
-
-  const showNotice = (msg: string) => {
-    setNotice(msg)
-    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
-    noticeTimerRef.current = window.setTimeout(() => setNotice(null), 2600)
-  }
-
-  const scheduleGlobalPromptSave = (nextPrompt: string) => {
-    setGlobalPromptDraft(nextPrompt)
-    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
-    saveTimerRef.current = window.setTimeout(() => {
-      void updateSettings({ globalSystemPrompt: nextPrompt })
-    }, 350)
-  }
+  globalPromptDraftRef.current = globalPromptDraft
+  persistedGlobalPromptRef.current = settings.globalSystemPrompt
+  updateSettingsRef.current = updateSettings
 
   const flushGlobalPromptSave = () => {
     if (saveTimerRef.current) {
       clearTimeout(saveTimerRef.current)
       saveTimerRef.current = null
     }
-    if (globalPromptDraft !== settings.globalSystemPrompt) {
-      void updateSettings({ globalSystemPrompt: globalPromptDraft })
+    if (globalPromptDraftRef.current !== persistedGlobalPromptRef.current) {
+      persistedGlobalPromptRef.current = globalPromptDraftRef.current
+      void updateSettingsRef
+        .current({ globalSystemPrompt: globalPromptDraftRef.current })
+        .catch(() => {})
     }
+  }
+
+  const flushGlobalPromptRef = useRef(flushGlobalPromptSave)
+  flushGlobalPromptRef.current = flushGlobalPromptSave
+
+  const isPresetDirty = useMemo(() => {
+    if (!presetModalOpen || !editingPreset) return false
+    return serializePresetSnapshot(editingPreset, quickRepliesText) !== initialPresetSnapshot
+  }, [presetModalOpen, editingPreset, quickRepliesText, initialPresetSnapshot])
+
+  const isSnippetDirty = useMemo(() => {
+    if (!snippetModalOpen || !editingSnippet) return false
+    return JSON.stringify(editingSnippet) !== initialSnippetSnapshot
+  }, [snippetModalOpen, editingSnippet, initialSnippetSnapshot])
+
+  const requestClosePresetModal = () => {
+    if (isPresetDirty && typeof window !== 'undefined' && !window.confirm('当前预设存在未保存的修改，确定关闭吗？')) {
+      return
+    }
+    setPresetModalOpen(false)
+  }
+
+  const requestCloseSnippetModal = () => {
+    if (isSnippetDirty && typeof window !== 'undefined' && !window.confirm('当前斜杠指令存在未保存的修改，确定关闭吗？')) {
+      return
+    }
+    setSnippetModalOpen(false)
+  }
+
+  const requestClosePresetModalRef = useRef(requestClosePresetModal)
+  requestClosePresetModalRef.current = requestClosePresetModal
+  const requestCloseSnippetModalRef = useRef(requestCloseSnippetModal)
+  requestCloseSnippetModalRef.current = requestCloseSnippetModal
+
+  useEffect(() => {
+    if (!saveTimerRef.current) {
+      setGlobalPromptDraft(settings.globalSystemPrompt)
+    }
+  }, [settings.globalSystemPrompt])
+
+  useEffect(() => {
+    return () => {
+      flushGlobalPromptRef.current()
+      if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!presetModalOpen && !snippetModalOpen && !pasteModalOpen) return
+    const closeTop = () => {
+      if (presetModalOpen) {
+        requestClosePresetModalRef.current()
+        return true
+      }
+      if (snippetModalOpen) {
+        requestCloseSnippetModalRef.current()
+        return true
+      }
+      if (pasteModalOpen) {
+        setPasteModalOpen(false)
+        return true
+      }
+      return false
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeTop()
+      }
+    }
+    const removeBack = pushBackHandler(closeTop)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      removeBack()
+      window.removeEventListener('keydown', onKeyDown)
+    }
+  }, [presetModalOpen, snippetModalOpen, pasteModalOpen])
+
+  const showNotice = (msg: string) => {
+    setNotice(msg)
+    if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
+    noticeTimerRef.current = window.setTimeout(() => {
+      noticeTimerRef.current = null
+      setNotice(null)
+    }, 2600)
+  }
+
+  const scheduleGlobalPromptSave = (nextPrompt: string) => {
+    globalPromptDraftRef.current = nextPrompt
+    setGlobalPromptDraft(nextPrompt)
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current)
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null
+      persistedGlobalPromptRef.current = nextPrompt
+      void updateSettingsRef.current({ globalSystemPrompt: nextPrompt }).catch(() => {})
+    }, 350)
   }
 
   const categories = useMemo(() => {
@@ -200,7 +303,7 @@ export function PresetsView() {
   }
 
   const openNewPreset = () => {
-    setEditingPreset({
+    const draft: AssistantPreset = {
       id: uid(),
       name: '',
       icon: '✨',
@@ -215,37 +318,53 @@ export function PresetsView() {
       enableSearch: false,
       isBuiltin: false,
       createdAt: Date.now()
-    })
+    }
+    setEditingPreset(draft)
     setQuickRepliesText('')
+    setTopPDraft('')
+    setContextMessagesDraft('16')
+    setMaxTokensDraft('')
+    setInitialPresetSnapshot(serializePresetSnapshot(draft, ''))
     setPresetModalTab('basic')
     setPresetModalOpen(true)
   }
 
   const openEditPreset = (preset: AssistantPreset) => {
-    setEditingPreset({
+    const draft: AssistantPreset = {
       ...preset,
       entries: cloneEntries(preset.entries) ?? [],
       triggers: cloneTriggers(preset.triggers) ?? [],
       regexRules: cloneRegexRules(preset.regexRules) ?? []
-    })
-    setQuickRepliesText((preset.quickReplies ?? []).join('\n'))
+    }
+    const replies = (preset.quickReplies ?? []).join('\n')
+    setEditingPreset(draft)
+    setQuickRepliesText(replies)
+    setTopPDraft(preset.topP !== undefined ? String(preset.topP) : '')
+    setContextMessagesDraft(String(preset.contextMessages ?? 16))
+    setMaxTokensDraft(preset.maxTokens !== undefined ? String(preset.maxTokens) : '')
+    setInitialPresetSnapshot(serializePresetSnapshot(draft, replies))
     setPresetModalTab('basic')
     setPresetModalOpen(true)
   }
 
   const handleDuplicatePreset = async (preset: AssistantPreset) => {
-    await upsertPreset({
-      ...preset,
-      id: uid(),
-      name: `${preset.name} (副本)`,
-      entries: cloneEntries(preset.entries),
-      triggers: cloneTriggers(preset.triggers),
-      regexRules: cloneRegexRules(preset.regexRules),
-      quickReplies: preset.quickReplies ? [...preset.quickReplies] : undefined,
-      pinned: false,
-      isBuiltin: false,
-      createdAt: Date.now()
-    })
+    try {
+      await upsertPreset({
+        ...preset,
+        id: uid(),
+        name: `${preset.name} (副本)`,
+        entries: cloneEntries(preset.entries),
+        triggers: cloneTriggers(preset.triggers),
+        regexRules: cloneRegexRules(preset.regexRules),
+        quickReplies: preset.quickReplies ? [...preset.quickReplies] : undefined,
+        pinned: false,
+        isBuiltin: false,
+        createdAt: Date.now()
+      })
+      showNotice(`已复制预设「${preset.name}」`)
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : '复制预设失败')
+    }
   }
 
   const handleSavePreset = async () => {
@@ -253,18 +372,18 @@ export function PresetsView() {
     const temp = Number.isFinite(editingPreset.temperature)
       ? Math.max(0, Math.min(2, editingPreset.temperature ?? 0.7))
       : 0.7
-    const topP =
-      typeof editingPreset.topP === 'number' && Number.isFinite(editingPreset.topP)
-        ? Math.max(0, Math.min(1, editingPreset.topP))
-        : undefined
-    const ctxMsgs = Number.isFinite(editingPreset.contextMessages)
-      ? Math.max(1, Math.round(editingPreset.contextMessages ?? 16))
+    const parsedTopP = topPDraft.trim() === '' ? NaN : Number(topPDraft)
+    const topP = Number.isFinite(parsedTopP)
+      ? Math.max(0.05, Math.min(1, parsedTopP))
+      : undefined
+    const parsedCtx = contextMessagesDraft.trim() === '' ? NaN : Number(contextMessagesDraft)
+    const ctxMsgs = Number.isFinite(parsedCtx)
+      ? Math.max(2, Math.min(60, Math.round(parsedCtx)))
       : 16
+    const parsedMaxTok = maxTokensDraft.trim() === '' ? NaN : Number(maxTokensDraft)
     const maxTok =
-      typeof editingPreset.maxTokens === 'number' &&
-      Number.isFinite(editingPreset.maxTokens) &&
-      editingPreset.maxTokens > 0
-        ? Math.round(editingPreset.maxTokens)
+      Number.isFinite(parsedMaxTok) && parsedMaxTok > 0
+        ? Math.max(128, Math.min(128000, Math.round(parsedMaxTok)))
         : undefined
 
     const replies = quickRepliesText
@@ -272,29 +391,33 @@ export function PresetsView() {
       .map((s) => s.trim())
       .filter(Boolean)
 
-    await upsertPreset({
-      ...editingPreset,
-      name: editingPreset.name.trim(),
-      category: editingPreset.category.trim() || '自定义',
-      firstMessage: editingPreset.firstMessage?.trim() || undefined,
-      quickReplies: replies.length > 0 ? replies : undefined,
-      entries: editingPreset.entries && editingPreset.entries.length > 0 ? editingPreset.entries : undefined,
-      triggers:
-        editingPreset.triggers && editingPreset.triggers.length > 0
-          ? editingPreset.triggers
-          : undefined,
-      customCss: editingPreset.customCss?.trim() || undefined,
-      regexRules:
-        editingPreset.regexRules && editingPreset.regexRules.length > 0
-          ? editingPreset.regexRules
-          : undefined,
-      temperature: temp,
-      topP,
-      contextMessages: ctxMsgs,
-      maxTokens: maxTok
-    })
-    setPresetModalOpen(false)
-    setEditingPreset(null)
+    try {
+      await upsertPreset({
+        ...editingPreset,
+        name: editingPreset.name.trim(),
+        category: editingPreset.category.trim() || '自定义',
+        firstMessage: editingPreset.firstMessage?.trim() || undefined,
+        quickReplies: replies.length > 0 ? replies : undefined,
+        entries: editingPreset.entries && editingPreset.entries.length > 0 ? editingPreset.entries : undefined,
+        triggers:
+          editingPreset.triggers && editingPreset.triggers.length > 0
+            ? editingPreset.triggers
+            : undefined,
+        customCss: editingPreset.customCss?.trim() || undefined,
+        regexRules:
+          editingPreset.regexRules && editingPreset.regexRules.length > 0
+            ? editingPreset.regexRules
+            : undefined,
+        temperature: temp,
+        topP,
+        contextMessages: ctxMsgs,
+        maxTokens: maxTok
+      })
+      setPresetModalOpen(false)
+      setEditingPreset(null)
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : '保存预设失败')
+    }
   }
 
   const handleExportPresets = async () => {
@@ -368,12 +491,14 @@ export function PresetsView() {
   }
 
   const openNewSnippet = () => {
-    setEditingSnippet({
+    const draft: SlashSnippet = {
       id: uid(),
       command: '/',
       title: '',
       content: ''
-    })
+    }
+    setEditingSnippet(draft)
+    setInitialSnippetSnapshot(JSON.stringify(draft))
     setSnippetModalOpen(true)
   }
 
@@ -385,13 +510,17 @@ export function PresetsView() {
       showNotice('触发命令需在 / 后至少包含 1 个字符')
       return
     }
-    await upsertSnippet({
-      ...editingSnippet,
-      command: normalizedCmd,
-      title: editingSnippet.title.trim()
-    })
-    setSnippetModalOpen(false)
-    setEditingSnippet(null)
+    try {
+      await upsertSnippet({
+        ...editingSnippet,
+        command: normalizedCmd,
+        title: editingSnippet.title.trim()
+      })
+      setSnippetModalOpen(false)
+      setEditingSnippet(null)
+    } catch (err) {
+      showNotice(err instanceof Error ? err.message : '保存斜杠指令失败')
+    }
   }
 
   const selectedProviderForModal = providers.find(
@@ -496,7 +625,7 @@ export function PresetsView() {
                         type="checkbox"
                         checked={settings.useGlobalSystemPrompt}
                         onChange={(e) =>
-                          void updateSettings({ useGlobalSystemPrompt: e.target.checked })
+                          void updateSettings({ useGlobalSystemPrompt: e.target.checked }).catch(() => {})
                         }
                         className="h-4 w-4 rounded accent-teal-600"
                       />
@@ -725,9 +854,9 @@ export function PresetsView() {
                         <div className="flex shrink-0 items-center gap-1">
                           <button
                             type="button"
-                            onClick={() => void togglePinPreset(preset.id)}
+                            onClick={() => void togglePinPreset(preset.id).catch(() => {})}
                             className={cn(
-                              'rounded-md p-1 transition-colors',
+                              'inline-flex min-w-7 min-h-7 items-center justify-center rounded-md p-1 transition-colors',
                               preset.pinned
                                 ? 'text-amber-500'
                                 : 'text-zinc-400 hover:bg-zinc-100 hover:text-amber-500 dark:hover:bg-zinc-800'
@@ -739,7 +868,7 @@ export function PresetsView() {
                           <button
                             type="button"
                             onClick={() => openEditPreset(preset)}
-                            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                             title="编辑"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
@@ -747,7 +876,7 @@ export function PresetsView() {
                           <button
                             type="button"
                             onClick={() => void handleExportSinglePreset(preset)}
-                            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                             title="导出此预设为 JSON"
                           >
                             <Download className="h-3.5 w-3.5" />
@@ -755,19 +884,45 @@ export function PresetsView() {
                           <button
                             type="button"
                             onClick={() => void handleDuplicatePreset(preset)}
-                            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                             title="复制为新预设"
                           >
                             <Copy className="h-3.5 w-3.5" />
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => void deletePreset(preset.id)}
-                            className="rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
-                            title="删除"
-                          >
-                            <Trash2 className="h-3.5 w-3.5" />
-                          </button>
+                          {confirmDeletePresetId === preset.id ? (
+                            <div className="inline-flex items-center gap-1 rounded-md border border-rose-300/70 bg-rose-50 px-1.5 py-0.5 dark:border-rose-500/40 dark:bg-rose-950/60">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeletePresetId(null)
+                                  void deletePreset(preset.id)
+                                    .then(() => showNotice(`已删除预设「${preset.name}」`))
+                                    .catch((err) =>
+                                      showNotice(err instanceof Error ? err.message : '删除预设失败')
+                                    )
+                                }}
+                                className="whitespace-nowrap text-[10px] font-medium text-rose-600 hover:underline dark:text-rose-300"
+                              >
+                                确认删除
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeletePresetId(null)}
+                                className="whitespace-nowrap text-[10px] text-zinc-500 hover:text-zinc-800 dark:text-zinc-400"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeletePresetId(preset.id)}
+                              className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                              title="删除"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
                         </div>
                       </div>
 
@@ -803,7 +958,11 @@ export function PresetsView() {
                       </div>
                       <button
                         type="button"
-                        onClick={() => void createConversation({ preset })}
+                        onClick={() =>
+                          void createConversation({ preset }).catch((err) =>
+                            showNotice(err instanceof Error ? err.message : '创建对话失败')
+                          )
+                        }
                         className="chatone-btn-primary inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-3 py-1.5 text-xs font-medium"
                       >
                         <MessageSquarePlus className="h-3.5 w-3.5 shrink-0" />
@@ -856,17 +1015,23 @@ export function PresetsView() {
                           <button
                             type="button"
                             onClick={() => {
-                              setEditingSnippet({ ...snip })
+                              const copy = { ...snip }
+                              setEditingSnippet(copy)
+                              setInitialSnippetSnapshot(JSON.stringify(copy))
                               setSnippetModalOpen(true)
                             }}
-                            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
                           </button>
                           <button
                             type="button"
-                            onClick={() => void deleteSnippet(snip.id)}
-                            className="rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
+                            onClick={() =>
+                              void deleteSnippet(snip.id).catch((err) =>
+                                showNotice(err instanceof Error ? err.message : '删除指令失败')
+                              )
+                            }
+                            className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15 dark:hover:text-rose-400"
                           >
                             <Trash2 className="h-3.5 w-3.5" />
                           </button>
@@ -888,7 +1053,7 @@ export function PresetsView() {
       {presetModalOpen && editingPreset && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
-          onClick={() => setPresetModalOpen(false)}
+          onClick={requestClosePresetModal}
         >
           <div
             className="flex max-h-[90vh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-zinc-200 bg-white shadow-2xl dark:border-zinc-800 dark:bg-zinc-900"
@@ -950,7 +1115,7 @@ export function PresetsView() {
               </div>
               <button
                 type="button"
-                onClick={() => setPresetModalOpen(false)}
+                onClick={requestClosePresetModal}
                 className="shrink-0 rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
                 <X className="h-4 w-4" />
@@ -1026,14 +1191,15 @@ export function PresetsView() {
                   </div>
 
                   <div>
-                    <div className="mb-1 flex items-center justify-between">
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-1.5">
                       <label className="text-xs font-medium text-zinc-500">System Prompt</label>
                       <div className="flex flex-wrap gap-1">
-                        {PROMPT_VARIABLES.slice(0, 3).map((v) => (
+                        {PROMPT_VARIABLES.map((v) => (
                           <button
                             key={v.token}
                             type="button"
                             onClick={() => insertVariableIntoPreset(v.token)}
+                            title={v.label}
                             className="rounded border border-[var(--border-subtle)] px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)] hover:border-teal-600"
                           >
                             {v.token}
@@ -1156,56 +1322,107 @@ export function PresetsView() {
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-zinc-500">
-                        Top P (可选)
+                        Top P (0.05-1, 可选)
                       </label>
                       <input
                         type="number"
-                        min={0}
+                        min={0.05}
                         max={1}
                         step={0.05}
-                        value={editingPreset.topP ?? ''}
-                        onChange={(e) =>
-                          setEditingPreset({
-                            ...editingPreset,
-                            topP: e.target.value === '' ? undefined : Number(e.target.value)
-                          })
-                        }
+                        value={topPDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value
+                          setTopPDraft(raw)
+                          if (raw.trim() === '') {
+                            setEditingPreset({ ...editingPreset, topP: undefined })
+                            return
+                          }
+                          const parsed = Number(raw)
+                          if (Number.isFinite(parsed)) {
+                            setEditingPreset({ ...editingPreset, topP: parsed })
+                          }
+                        }}
+                        onBlur={() => {
+                          if (topPDraft.trim() === '') return
+                          const parsed = Number(topPDraft)
+                          if (!Number.isFinite(parsed)) {
+                            setTopPDraft('')
+                            setEditingPreset({ ...editingPreset, topP: undefined })
+                            return
+                          }
+                          const clamped = Math.max(0.05, Math.min(1, parsed))
+                          setTopPDraft(String(clamped))
+                          setEditingPreset({ ...editingPreset, topP: clamped })
+                        }}
                         placeholder="默认"
                         className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
                       />
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-zinc-500">
-                        上下文消息数
+                        上下文消息数 (2-60)
                       </label>
                       <input
                         type="number"
-                        min={1}
-                        max={100}
-                        value={editingPreset.contextMessages ?? 16}
-                        onChange={(e) =>
-                          setEditingPreset({
-                            ...editingPreset,
-                            contextMessages: Number(e.target.value) || 16
-                          })
-                        }
+                        min={2}
+                        max={60}
+                        step={2}
+                        value={contextMessagesDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value
+                          setContextMessagesDraft(raw)
+                          if (raw.trim() === '') return
+                          const parsed = Number(raw)
+                          if (Number.isFinite(parsed)) {
+                            setEditingPreset({ ...editingPreset, contextMessages: parsed })
+                          }
+                        }}
+                        onBlur={() => {
+                          const parsed = Number(contextMessagesDraft)
+                          const clamped =
+                            contextMessagesDraft.trim() !== '' && Number.isFinite(parsed)
+                              ? Math.max(2, Math.min(60, Math.round(parsed)))
+                              : 16
+                          setContextMessagesDraft(String(clamped))
+                          setEditingPreset({ ...editingPreset, contextMessages: clamped })
+                        }}
                         className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
                       />
                     </div>
                     <div>
                       <label className="mb-1 block text-xs font-medium text-zinc-500">
-                        Max Tokens (可选)
+                        Max Tokens (128-128000)
                       </label>
                       <input
                         type="number"
-                        min={1}
-                        value={editingPreset.maxTokens ?? ''}
-                        onChange={(e) =>
-                          setEditingPreset({
-                            ...editingPreset,
-                            maxTokens: e.target.value ? Number(e.target.value) : undefined
-                          })
-                        }
+                        min={128}
+                        max={128000}
+                        step={256}
+                        value={maxTokensDraft}
+                        onChange={(e) => {
+                          const raw = e.target.value
+                          setMaxTokensDraft(raw)
+                          if (raw.trim() === '') {
+                            setEditingPreset({ ...editingPreset, maxTokens: undefined })
+                            return
+                          }
+                          const parsed = Number(raw)
+                          if (Number.isFinite(parsed)) {
+                            setEditingPreset({ ...editingPreset, maxTokens: parsed })
+                          }
+                        }}
+                        onBlur={() => {
+                          if (maxTokensDraft.trim() === '') return
+                          const parsed = Number(maxTokensDraft)
+                          if (!Number.isFinite(parsed) || parsed <= 0) {
+                            setMaxTokensDraft('')
+                            setEditingPreset({ ...editingPreset, maxTokens: undefined })
+                            return
+                          }
+                          const clamped = Math.max(128, Math.min(128000, Math.round(parsed)))
+                          setMaxTokensDraft(String(clamped))
+                          setEditingPreset({ ...editingPreset, maxTokens: clamped })
+                        }}
                         placeholder="默认不限制"
                         className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
                       />
@@ -1287,7 +1504,7 @@ export function PresetsView() {
             <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
               <button
                 type="button"
-                onClick={() => setPresetModalOpen(false)}
+                onClick={requestClosePresetModal}
                 className="rounded-lg border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
               >
                 取消
@@ -1309,7 +1526,7 @@ export function PresetsView() {
       {snippetModalOpen && editingSnippet && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs"
-          onClick={() => setSnippetModalOpen(false)}
+          onClick={requestCloseSnippetModal}
         >
           <div
             className="flex max-h-[90vh] w-full max-w-lg flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
@@ -1319,7 +1536,7 @@ export function PresetsView() {
               <h3 className="text-sm font-semibold">编辑斜杠指令</h3>
               <button
                 type="button"
-                onClick={() => setSnippetModalOpen(false)}
+                onClick={requestCloseSnippetModal}
                 className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
               >
                 <X className="h-4 w-4" />
@@ -1368,7 +1585,7 @@ export function PresetsView() {
             <div className="flex justify-end gap-2 border-t border-[var(--border-subtle)] px-5 py-3">
               <button
                 type="button"
-                onClick={() => setSnippetModalOpen(false)}
+                onClick={requestCloseSnippetModal}
                 className="rounded-lg border border-[var(--border-subtle)] px-3.5 py-1.5 text-xs font-medium"
               >
                 取消

@@ -4,13 +4,28 @@ import remarkGfm from 'remark-gfm'
 import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import rehypeHighlight from 'rehype-highlight'
-import mermaid from 'mermaid'
 import { Check, Copy, Play } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
 import { splitContentSegments } from '@/lib/displayPipeline'
 import { cn } from '@/lib/utils'
 import { InlineHtmlCard } from './InlineHtmlCard'
+
+type MermaidApi = typeof import('mermaid').default
+
+let mermaidPromise: Promise<MermaidApi> | null = null
+
+function loadMermaid(): Promise<MermaidApi> {
+  if (!mermaidPromise) {
+    mermaidPromise = import('mermaid')
+      .then((mod) => mod.default)
+      .catch((err) => {
+        mermaidPromise = null
+        throw err
+      })
+  }
+  return mermaidPromise
+}
 
 interface MarkdownRendererProps {
   content: string
@@ -19,6 +34,7 @@ interface MarkdownRendererProps {
   disableInlineHtml?: boolean
   conversationId?: string
   collapseInlineCards?: boolean
+  readOnlyPreview?: boolean
 }
 
 function extractText(node: React.ReactNode): string {
@@ -32,12 +48,74 @@ function extractText(node: React.ReactNode): string {
   return ''
 }
 
+const FORBIDDEN_SVG_TAGS = new Set([
+  'script',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'meta',
+  'link',
+  'base'
+])
+
+function isSafeSvgHref(rawValue: string): boolean {
+  const trimmed = rawValue.replace(/[\u0000-\u0020\u007f-\u009f]+/g, '')
+  return trimmed.startsWith('#')
+}
+
+function sanitizeSvgNode(node: Node): void {
+  const children = Array.from(node.childNodes)
+  for (const child of children) {
+    if (child.nodeType === Node.COMMENT_NODE) {
+      child.parentNode?.removeChild(child)
+      continue
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue
+    const el = child as Element
+    const localTag = (el.localName || el.tagName).toLowerCase()
+    if (FORBIDDEN_SVG_TAGS.has(localTag)) {
+      el.parentNode?.removeChild(el)
+      continue
+    }
+    const attrs = Array.from(el.attributes)
+    for (const attr of attrs) {
+      const name = attr.name.toLowerCase()
+      const localName = (attr.localName || attr.name).toLowerCase()
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (localName === 'href' && !isSafeSvgHref(attr.value)) {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (name === 'style' && /url\s*\(|@import|expression\s*\(|javascript:|vbscript:/i.test(attr.value)) {
+        el.removeAttribute(attr.name)
+        continue
+      }
+    }
+    if (localTag === 'style' && el.textContent) {
+      el.textContent = el.textContent
+        .replace(/@import[^;]*;?/gi, '')
+        .replace(/url\s*\(\s*["']?(?!#)[^)]*\)/gi, 'none')
+        .replace(/(?:javascript|vbscript)\s*:/gi, 'invalid:')
+      continue
+    }
+    sanitizeSvgNode(el)
+  }
+}
+
 function sanitizeMermaidSvg(svg: string): string {
-  return svg
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<(?:iframe|object|embed)[\s\S]*?<\/(?:iframe|object|embed)>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '')
+  if (!svg || typeof DOMParser === 'undefined') return ''
+  const parser = new DOMParser()
+  const doc = parser.parseFromString(svg, 'image/svg+xml')
+  if (doc.querySelector('parsererror')) return ''
+  const root = doc.documentElement
+  if (!root || (root.localName || root.tagName).toLowerCase() !== 'svg') return ''
+  sanitizeSvgNode(root)
+  return new XMLSerializer().serializeToString(root)
 }
 
 const PREVIEWABLE_LANGS = new Set(['html', 'htm', 'svg', 'mermaid'])
@@ -79,16 +157,25 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
     const timer = setTimeout(
       async () => {
         try {
+          const mermaid = await loadMermaid()
+          if (cancelled) return
           mermaid.initialize({
             startOnLoad: false,
             theme: isDark ? 'dark' : 'default',
             securityLevel: 'strict',
-            suppressErrorRendering: true
+            suppressErrorRendering: true,
+            htmlLabels: false
           })
           const { svg: rendered } = await mermaid.render(renderId, code)
           if (!cancelled) {
-            setSvg(sanitizeMermaidSvg(rendered))
-            setError(null)
+            const cleaned = sanitizeMermaidSvg(rendered)
+            if (cleaned) {
+              setSvg(cleaned)
+              setError(null)
+            } else {
+              setSvg('')
+              setError('SVG 输出解析失败或被安全策略拦截')
+            }
           }
         } catch (err) {
           document.getElementById(`d${renderId}`)?.remove()
@@ -242,7 +329,15 @@ const CodeBlockWrapper: React.FC<CodeBlockWrapperProps> = ({ language, rawCode, 
 }
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
-  ({ content, className, streaming, disableInlineHtml, conversationId, collapseInlineCards }) => {
+  ({
+    content,
+    className,
+    streaming,
+    disableInlineHtml,
+    conversationId,
+    collapseInlineCards,
+    readOnlyPreview
+  }) => {
     const inlineHtmlMode = useAppStore((s) => s.settings.inlineHtmlMode ?? 'all-html')
     const segments = useMemo(
       () =>
@@ -314,6 +409,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               label={seg.label}
               conversationId={conversationId}
               defaultCollapsed={collapseInlineCards}
+              readOnlyPreview={readOnlyPreview}
             />
           ) : (
             <ReactMarkdown

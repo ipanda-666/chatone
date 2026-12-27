@@ -43,9 +43,11 @@ export interface NativeAppInfo {
 }
 
 export interface NativeApkProgressEvent {
+  downloadId?: string
   stage: 'downloading' | 'downloaded' | 'cancelled' | 'error'
   progressPercent: number
   filePath?: string
+  sha256?: string
   error?: string
 }
 
@@ -65,9 +67,17 @@ export interface ChatOneNativePluginInterface {
   getAppInfo(): Promise<NativeAppInfo>
   canRequestPackageInstalls(): Promise<{ allowed: boolean }>
   openInstallPermissionSettings(): Promise<void>
-  downloadApk(options: { url: string; fileName?: string }): Promise<{ started: boolean }>
-  cancelApkDownload(): Promise<void>
-  installApk(options: { filePath?: string }): Promise<{ installed: boolean; needsPermission: boolean }>
+  downloadApk(options: {
+    url: string
+    fileName?: string
+    downloadId?: string
+    expectedSha256?: string
+  }): Promise<{ started: boolean; downloadId?: string }>
+  cancelApkDownload(options?: { downloadId?: string }): Promise<void>
+  installApk(options: {
+    filePath?: string
+    expectedSha256?: string
+  }): Promise<{ installed: boolean; needsPermission: boolean }>
   addListener(
     eventName: 'streamEvent',
     listenerFunc: (event: NativeStreamEvent) => void

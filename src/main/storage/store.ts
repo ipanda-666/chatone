@@ -34,32 +34,334 @@ interface EncryptedProviderFile {
 }
 
 const MAX_IMPORT_BYTES = 100 * 1024 * 1024 // 100 MB safety cap
+const MAX_ZIP_ENTRIES = 200
+const ENC_PREFIX = '__chatone_enc_v1__:'
+const VALID_THEMES = new Set<AppSettings['theme']>(['light', 'dark', 'system'])
+const VALID_LANGUAGES = new Set<AppSettings['language']>(['zh-CN', 'en-US'])
+const VALID_FONT_SIZES = new Set<AppSettings['fontSize']>(['sm', 'md', 'lg'])
+const VALID_SEARCH_PROVIDERS = new Set<AppSettings['webSearch']['provider']>([
+  'duckduckgo',
+  'bing',
+  'tavily',
+  'searxng'
+])
+const VALID_INLINE_HTML_MODES = new Set<NonNullable<AppSettings['inlineHtmlMode']>>([
+  'off',
+  'cards',
+  'all-html'
+])
+const VALID_WALLPAPER_FITS = new Set<NonNullable<AppSettings['wallpaperFit']>>(['cover', 'contain'])
 
 function isPlainObject(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
-function mergeSettings(partial?: Partial<AppSettings> | null): AppSettings {
-  const src = isPlainObject(partial) ? (partial as Partial<AppSettings>) : {}
+function sanitizeStringRecord(raw: unknown): Record<string, string> | undefined {
+  if (!isPlainObject(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string') {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+export function stripProxyCredentials(rawProxyUrl: string | undefined): string | undefined {
+  if (typeof rawProxyUrl !== 'string') return rawProxyUrl
+  const trimmed = rawProxyUrl.trim()
+  if (!trimmed) return ''
+  const hasScheme = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed)
+  try {
+    const parsed = new URL(hasScheme ? trimmed : `http://${trimmed}`)
+    if (!parsed.username && !parsed.password) {
+      return trimmed
+    }
+    parsed.username = ''
+    parsed.password = ''
+    if (hasScheme) {
+      return parsed.toString()
+    }
+    return parsed.toString().replace(/^http:\/\//i, '').replace(/\/$/, '')
+  } catch {
+    const atIdx = trimmed.lastIndexOf('@')
+    if (atIdx !== -1) {
+      const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z\d+.-]*:\/\/)/)
+      return `${schemeMatch ? schemeMatch[1] : ''}${trimmed.slice(atIdx + 1)}`
+    }
+    return trimmed
+  }
+}
+
+function sanitizeWebSearchPatch(
+  raw: unknown,
+  base: AppSettings['webSearch']
+): AppSettings['webSearch'] {
+  if (!isPlainObject(raw)) return { ...base }
+  const provider =
+    typeof raw.provider === 'string' &&
+    VALID_SEARCH_PROVIDERS.has(raw.provider as AppSettings['webSearch']['provider'])
+      ? (raw.provider as AppSettings['webSearch']['provider'])
+      : base.provider
+  const maxResults =
+    typeof raw.maxResults === 'number' && Number.isFinite(raw.maxResults)
+      ? Math.max(1, Math.min(50, Math.round(raw.maxResults)))
+      : base.maxResults
   return {
-    ...DEFAULT_APP_SETTINGS,
-    ...src,
-    webSearch: {
-      ...DEFAULT_APP_SETTINGS.webSearch,
-      ...(isPlainObject(src.webSearch) ? src.webSearch : {})
-    },
-    webdav: src.webdav
+    provider,
+    ...(typeof raw.tavilyApiKey === 'string'
+      ? { tavilyApiKey: raw.tavilyApiKey }
+      : base.tavilyApiKey !== undefined
+        ? { tavilyApiKey: base.tavilyApiKey }
+        : {}),
+    ...(typeof raw.searxngUrl === 'string'
+      ? { searxngUrl: raw.searxngUrl }
+      : base.searxngUrl !== undefined
+        ? { searxngUrl: base.searxngUrl }
+        : {}),
+    maxResults,
+    fetchPageContent:
+      typeof raw.fetchPageContent === 'boolean' ? raw.fetchPageContent : base.fetchPageContent
+  }
+}
+
+function mergeSettings(partial?: Partial<AppSettings> | null): AppSettings {
+  const src = isPlainObject(partial) ? (partial as Record<string, unknown>) : {}
+  const d = DEFAULT_APP_SETTINGS
+  return {
+    ...d,
+    theme:
+      typeof src.theme === 'string' && VALID_THEMES.has(src.theme as AppSettings['theme'])
+        ? (src.theme as AppSettings['theme'])
+        : d.theme,
+    language:
+      typeof src.language === 'string' && VALID_LANGUAGES.has(src.language as AppSettings['language'])
+        ? (src.language as AppSettings['language'])
+        : d.language,
+    globalSystemPrompt:
+      typeof src.globalSystemPrompt === 'string' ? src.globalSystemPrompt : d.globalSystemPrompt,
+    useGlobalSystemPrompt:
+      typeof src.useGlobalSystemPrompt === 'boolean'
+        ? src.useGlobalSystemPrompt
+        : d.useGlobalSystemPrompt,
+    globalShortcut:
+      typeof src.globalShortcut === 'string' ? src.globalShortcut : d.globalShortcut,
+    minimizeToTray:
+      typeof src.minimizeToTray === 'boolean' ? src.minimizeToTray : d.minimizeToTray,
+    proxyUrl: typeof src.proxyUrl === 'string' ? src.proxyUrl : '',
+    fontSize:
+      typeof src.fontSize === 'string' && VALID_FONT_SIZES.has(src.fontSize as AppSettings['fontSize'])
+        ? (src.fontSize as AppSettings['fontSize'])
+        : d.fontSize,
+    sendWithEnter:
+      typeof src.sendWithEnter === 'boolean' ? src.sendWithEnter : d.sendWithEnter,
+    themePackId: typeof src.themePackId === 'string' ? src.themePackId : d.themePackId,
+    wallpaperUrl: typeof src.wallpaperUrl === 'string' ? src.wallpaperUrl : d.wallpaperUrl,
+    wallpaperOpacity:
+      typeof src.wallpaperOpacity === 'number' && Number.isFinite(src.wallpaperOpacity)
+        ? src.wallpaperOpacity
+        : d.wallpaperOpacity,
+    wallpaperBlur:
+      typeof src.wallpaperBlur === 'number' && Number.isFinite(src.wallpaperBlur)
+        ? src.wallpaperBlur
+        : d.wallpaperBlur,
+    wallpaperScrim:
+      typeof src.wallpaperScrim === 'number' && Number.isFinite(src.wallpaperScrim)
+        ? src.wallpaperScrim
+        : d.wallpaperScrim,
+    wallpaperFit:
+      typeof src.wallpaperFit === 'string' &&
+      VALID_WALLPAPER_FITS.has(src.wallpaperFit as NonNullable<AppSettings['wallpaperFit']>)
+        ? (src.wallpaperFit as NonNullable<AppSettings['wallpaperFit']>)
+        : d.wallpaperFit,
+    customCss: typeof src.customCss === 'string' ? src.customCss : d.customCss,
+    inlineHtmlMode:
+      typeof src.inlineHtmlMode === 'string' &&
+      VALID_INLINE_HTML_MODES.has(src.inlineHtmlMode as NonNullable<AppSettings['inlineHtmlMode']>)
+        ? (src.inlineHtmlMode as NonNullable<AppSettings['inlineHtmlMode']>)
+        : d.inlineHtmlMode,
+    allowInlineScripts:
+      typeof src.allowInlineScripts === 'boolean'
+        ? src.allowInlineScripts
+        : d.allowInlineScripts,
+    maxInlineCardDepth:
+      typeof src.maxInlineCardDepth === 'number' && Number.isFinite(src.maxInlineCardDepth)
+        ? src.maxInlineCardDepth
+        : d.maxInlineCardDepth,
+    quickReplyDirectSend:
+      typeof src.quickReplyDirectSend === 'boolean'
+        ? src.quickReplyDirectSend
+        : d.quickReplyDirectSend,
+    regexRules: Array.isArray(src.regexRules)
+      ? (src.regexRules.filter((r) => isPlainObject(r) && typeof r.id === 'string') as AppSettings['regexRules'])
+      : d.regexRules,
+    enableGlobalMemory:
+      typeof src.enableGlobalMemory === 'boolean'
+        ? src.enableGlobalMemory
+        : d.enableGlobalMemory,
+    memoryMaxCount:
+      typeof src.memoryMaxCount === 'number' && Number.isFinite(src.memoryMaxCount)
+        ? src.memoryMaxCount
+        : d.memoryMaxCount,
+    memoryCharBudget:
+      typeof src.memoryCharBudget === 'number' && Number.isFinite(src.memoryCharBudget)
+        ? src.memoryCharBudget
+        : d.memoryCharBudget,
+    memoryTableAutoUpdate:
+      typeof src.memoryTableAutoUpdate === 'boolean'
+        ? src.memoryTableAutoUpdate
+        : d.memoryTableAutoUpdate,
+    memoryTableUpdateInterval:
+      typeof src.memoryTableUpdateInterval === 'number' &&
+      Number.isFinite(src.memoryTableUpdateInterval)
+        ? src.memoryTableUpdateInterval
+        : d.memoryTableUpdateInterval,
+    ...(typeof src.memoryTableProviderId === 'string'
+      ? { memoryTableProviderId: src.memoryTableProviderId }
+      : {}),
+    ...(typeof src.memoryTableModelId === 'string'
+      ? { memoryTableModelId: src.memoryTableModelId }
+      : {}),
+    autoGenerateTitle:
+      typeof src.autoGenerateTitle === 'boolean'
+        ? src.autoGenerateTitle
+        : d.autoGenerateTitle,
+    autoCheckUpdates:
+      typeof src.autoCheckUpdates === 'boolean' ? src.autoCheckUpdates : d.autoCheckUpdates,
+    ...(typeof src.defaultProviderId === 'string'
+      ? { defaultProviderId: src.defaultProviderId }
+      : d.defaultProviderId
+        ? { defaultProviderId: d.defaultProviderId }
+        : {}),
+    ...(typeof src.defaultModelId === 'string'
+      ? { defaultModelId: src.defaultModelId }
+      : d.defaultModelId
+        ? { defaultModelId: d.defaultModelId }
+        : {}),
+    webSearch: sanitizeWebSearchPatch(src.webSearch, d.webSearch),
+    webdav: isPlainObject(src.webdav)
       ? {
-          url: String(src.webdav.url ?? ''),
-          username: String(src.webdav.username ?? ''),
-          password: String(src.webdav.password ?? ''),
-          remotePath: String(src.webdav.remotePath ?? '/chatone-backup.zip'),
-          ...(typeof src.webdav.lastBackupAt === 'number'
+          url: typeof src.webdav.url === 'string' ? src.webdav.url : '',
+          username: typeof src.webdav.username === 'string' ? src.webdav.username : '',
+          password: typeof src.webdav.password === 'string' ? src.webdav.password : '',
+          remotePath:
+            typeof src.webdav.remotePath === 'string'
+              ? src.webdav.remotePath
+              : '/chatone-backup.zip',
+          ...(typeof src.webdav.lastBackupAt === 'number' && Number.isFinite(src.webdav.lastBackupAt)
             ? { lastBackupAt: src.webdav.lastBackupAt }
             : {})
         }
-      : DEFAULT_APP_SETTINGS.webdav
+      : d.webdav
   }
+}
+
+function isValidConversation(c: unknown): c is Conversation {
+  if (!isPlainObject(c) || typeof c.id !== 'string' || !Array.isArray(c.messages)) return false
+  if (
+    !c.messages.every(
+      (m) => isPlainObject(m) && typeof m.role === 'string' && typeof m.content === 'string'
+    )
+  ) {
+    return false
+  }
+  if (c.settings !== undefined && !isPlainObject(c.settings)) return false
+  if (c.memoryTables !== undefined) {
+    if (!Array.isArray(c.memoryTables)) return false
+    const tablesOk = c.memoryTables.every(
+      (t) =>
+        isPlainObject(t) &&
+        typeof t.id === 'string' &&
+        Array.isArray(t.columns) &&
+        Array.isArray(t.rows)
+    )
+    if (!tablesOk) return false
+  }
+  return true
+}
+
+function isValidKnowledgeBase(k: unknown): k is KnowledgeBase {
+  return (
+    isPlainObject(k) &&
+    typeof k.id === 'string' &&
+    Array.isArray(k.documents) &&
+    Array.isArray(k.chunks)
+  )
+}
+
+function sanitizeProviderRecord(raw: unknown): ProviderConfig | null {
+  if (!isPlainObject(raw) || typeof raw.id !== 'string' || typeof raw.baseUrl !== 'string') {
+    return null
+  }
+  const models = Array.isArray(raw.models)
+    ? raw.models.filter((m) => isPlainObject(m) && typeof m.id === 'string')
+    : []
+  const customHeaders = sanitizeStringRecord(raw.customHeaders)
+  const out = {
+    ...(raw as unknown as ProviderConfig),
+    apiKey: typeof raw.apiKey === 'string' ? raw.apiKey : '',
+    models: models as ProviderConfig['models']
+  }
+  if (customHeaders) {
+    out.customHeaders = customHeaders
+  } else {
+    delete out.customHeaders
+  }
+  return out
+}
+
+function sanitizeMCPServerRecord(raw: unknown): MCPServerConfig | null {
+  if (!isPlainObject(raw) || typeof raw.id !== 'string') return null
+  const out = { ...(raw as unknown as MCPServerConfig) }
+  if (raw.args !== undefined) {
+    out.args = Array.isArray(raw.args)
+      ? raw.args.filter((a): a is string => typeof a === 'string')
+      : undefined
+  }
+  if (raw.env !== undefined) {
+    out.env = sanitizeStringRecord(raw.env)
+  }
+  if (raw.headers !== undefined) {
+    out.headers = sanitizeStringRecord(raw.headers)
+  }
+  return out
+}
+
+async function readZipEntryCapped(
+  entry: JSZip.JSZipObject,
+  maxBytes: number
+): Promise<Buffer> {
+  return new Promise<Buffer>((resolvePromise, rejectPromise) => {
+    const chunks: Buffer[] = []
+    let total = 0
+    let done = false
+    const stream = entry.nodeStream('nodebuffer')
+
+    const fail = (err: Error) => {
+      if (done) return
+      done = true
+      if ('destroy' in stream && typeof stream.destroy === 'function') {
+        stream.destroy()
+      }
+      rejectPromise(err)
+    }
+
+    stream.on('data', (chunk: Buffer) => {
+      if (done) return
+      total += chunk.byteLength
+      if (total > maxBytes) {
+        fail(new Error('解压后的备份内容过大（超过 100MB 限制）'))
+        return
+      }
+      chunks.push(chunk)
+    })
+    stream.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))))
+    stream.on('end', () => {
+      if (done) return
+      done = true
+      resolvePromise(Buffer.concat(chunks))
+    })
+  })
 }
 
 export class LocalStore {
@@ -68,6 +370,7 @@ export class LocalStore {
   // Preserves encrypted blobs if safeStorage decryption temporarily fails (e.g., locked keyring)
   private unreadableEncryptedKeys = new Map<string, string>()
   private writeQueues = new Map<string, Promise<void>>()
+  private writeErrors = new Map<string, unknown>()
   private debounceTimers = new Map<string, { timer: NodeJS.Timeout; flushFn: () => void }>()
 
   constructor(customBaseDir?: string) {
@@ -120,9 +423,15 @@ export class LocalStore {
     const next = prev
       .catch(() => {})
       .then(() => this.writeAtomicAsync(name, json))
-      .catch((err) => {
-        console.error(`[LocalStore] Failed writing ${name}.json:`, err)
-      })
+      .then(
+        () => {
+          this.writeErrors.delete(name)
+        },
+        (err) => {
+          this.writeErrors.set(name, err)
+          console.error(`[LocalStore] Failed writing ${name}.json:`, err)
+        }
+      )
     this.writeQueues.set(name, next)
     void next.finally(() => {
       if (this.writeQueues.get(name) === next) {
@@ -151,8 +460,16 @@ export class LocalStore {
       entry.flushFn()
       void name
     }
-    if (this.writeQueues.size > 0) {
+    while (this.writeQueues.size > 0) {
       await Promise.allSettled(Array.from(this.writeQueues.values()))
+    }
+    if (this.writeErrors.size > 0) {
+      const entries = Array.from(this.writeErrors.entries())
+      this.writeErrors.clear()
+      const detail = entries
+        .map(([k, e]) => `${k}.json: ${e instanceof Error ? e.message : String(e)}`)
+        .join('; ')
+      throw new Error(`数据写入磁盘失败: ${detail}`)
     }
   }
 
@@ -211,13 +528,121 @@ export class LocalStore {
     return plain ?? ''
   }
 
+  private encryptPrefixedString(key: string, value: string): string {
+    if (!value) {
+      const preserved = this.unreadableEncryptedKeys.get(key)
+      return preserved ? `${ENC_PREFIX}${preserved}` : ''
+    }
+    this.unreadableEncryptedKeys.delete(key)
+    const sec = this.encryptSecret(value)
+    return sec.encrypted ? `${ENC_PREFIX}${sec.encrypted}` : (sec.plain ?? '')
+  }
+
+  private decryptPrefixedString(key: string, value: string | undefined): string {
+    if (typeof value !== 'string') {
+      this.unreadableEncryptedKeys.delete(key)
+      return ''
+    }
+    if (!value.startsWith(ENC_PREFIX)) {
+      this.unreadableEncryptedKeys.delete(key)
+      return value
+    }
+    const blob = value.slice(ENC_PREFIX.length)
+    return this.decryptSecret(key, undefined, blob)
+  }
+
+  private serializeSettings(settings: AppSettings): AppSettings {
+    const copy = structuredClone(settings)
+    if (copy.webSearch?.tavilyApiKey !== undefined) {
+      copy.webSearch.tavilyApiKey = this.encryptPrefixedString(
+        'settings:tavilyApiKey',
+        copy.webSearch.tavilyApiKey
+      )
+    }
+    if (copy.webdav) {
+      copy.webdav.password = this.encryptPrefixedString(
+        'settings:webdav.password',
+        copy.webdav.password
+      )
+    }
+    if (copy.proxyUrl !== undefined) {
+      copy.proxyUrl = this.encryptPrefixedString('settings:proxyUrl', copy.proxyUrl)
+    }
+    return copy
+  }
+
+  private deserializeSettings(raw: Partial<AppSettings>): AppSettings {
+    const merged = mergeSettings(raw)
+    if (merged.webSearch.tavilyApiKey !== undefined) {
+      merged.webSearch.tavilyApiKey = this.decryptPrefixedString(
+        'settings:tavilyApiKey',
+        merged.webSearch.tavilyApiKey
+      )
+    }
+    if (merged.webdav) {
+      merged.webdav.password = this.decryptPrefixedString(
+        'settings:webdav.password',
+        merged.webdav.password
+      )
+    }
+    if (merged.proxyUrl !== undefined) {
+      merged.proxyUrl = this.decryptPrefixedString('settings:proxyUrl', merged.proxyUrl)
+    }
+    return merged
+  }
+
+  private serializeMCPServers(servers: MCPServerConfig[]): MCPServerConfig[] {
+    return servers.map((s) => {
+      const copy = structuredClone(s)
+      if (copy.env) {
+        const encEnv: Record<string, string> = {}
+        for (const [k, v] of Object.entries(copy.env)) {
+          encEnv[k] = this.encryptPrefixedString(`mcp:${s.id}:env:${k}`, v)
+        }
+        copy.env = encEnv
+      }
+      if (copy.headers) {
+        const encHeaders: Record<string, string> = {}
+        for (const [k, v] of Object.entries(copy.headers)) {
+          encHeaders[k] = this.encryptPrefixedString(`mcp:${s.id}:headers:${k}`, v)
+        }
+        copy.headers = encHeaders
+      }
+      return copy
+    })
+  }
+
+  private deserializeMCPServers(servers: MCPServerConfig[]): MCPServerConfig[] {
+    const out: MCPServerConfig[] = []
+    for (const raw of servers) {
+      const s = sanitizeMCPServerRecord(raw)
+      if (!s) continue
+      if (s.env) {
+        const decEnv: Record<string, string> = {}
+        for (const [k, v] of Object.entries(s.env)) {
+          decEnv[k] = this.decryptPrefixedString(`mcp:${s.id}:env:${k}`, v)
+        }
+        s.env = decEnv
+      }
+      if (s.headers) {
+        const decHeaders: Record<string, string> = {}
+        for (const [k, v] of Object.entries(s.headers)) {
+          decHeaders[k] = this.decryptPrefixedString(`mcp:${s.id}:headers:${k}`, v)
+        }
+        s.headers = decHeaders
+      }
+      out.push(s)
+    }
+    return out
+  }
+
   private loadAll(): void {
     const rawSettings = this.readJson<Partial<AppSettings>>(
       'settings',
       {},
       (v): v is Partial<AppSettings> => isPlainObject(v)
     )
-    const settings = mergeSettings(rawSettings)
+    const settings = this.deserializeSettings(rawSettings)
 
     const rawProviders = this.readJson<EncryptedProviderFile | null>(
       'providers',
@@ -262,11 +687,12 @@ export class LocalStore {
       [],
       (v): v is KnowledgeBase[] => Array.isArray(v)
     )
-    const mcpServers = this.readJson<MCPServerConfig[]>(
+    const rawMcpServers = this.readJson<MCPServerConfig[]>(
       'mcp-servers',
       [],
       (v): v is MCPServerConfig[] => Array.isArray(v)
     )
+    const mcpServers = this.deserializeMCPServers(rawMcpServers)
 
     this.state = {
       schemaVersion: 1,
@@ -288,10 +714,14 @@ export class LocalStore {
     if (!includeSecrets) {
       snap.providers = snap.providers.map((p) => ({
         ...p,
-        apiKey: ''
+        apiKey: '',
+        customHeaders: undefined
       }))
       snap.settings = {
         ...snap.settings,
+        ...(snap.settings.proxyUrl !== undefined
+          ? { proxyUrl: stripProxyCredentials(snap.settings.proxyUrl) }
+          : {}),
         webSearch: {
           ...snap.settings.webSearch,
           tavilyApiKey: ''
@@ -321,7 +751,7 @@ export class LocalStore {
   saveSettings(settings: AppSettings): AppSettings {
     const normalized = mergeSettings(settings)
     this.state.settings = normalized
-    this.scheduleDebouncedWrite('settings', () => this.state.settings, 180)
+    this.scheduleDebouncedWrite('settings', () => this.serializeSettings(this.state.settings), 180)
     return structuredClone(normalized)
   }
 
@@ -415,9 +845,12 @@ export class LocalStore {
   }
 
   saveMCPServers(servers: MCPServerConfig[]): MCPServerConfig[] {
-    this.state.mcpServers = structuredClone(servers)
-    this.enqueueWrite('mcp-servers', servers)
-    return structuredClone(servers)
+    const clean = servers
+      .map((s) => sanitizeMCPServerRecord(s))
+      .filter((s): s is MCPServerConfig => s !== null)
+    this.state.mcpServers = structuredClone(clean)
+    this.enqueueWrite('mcp-servers', this.serializeMCPServers(clean))
+    return structuredClone(clean)
   }
 
   async exportZipBuffer(includeSecrets = false): Promise<Buffer> {
@@ -439,12 +872,18 @@ export class LocalStore {
     let jsonText = ''
     if (looksLikeZip) {
       const zip = await JSZip.loadAsync(buf)
+      const entryNames = Object.keys(zip.files)
+      if (entryNames.length > MAX_ZIP_ENTRIES) {
+        throw new Error(`无效的 ZIP 备份：条目数量超过上限 (${MAX_ZIP_ENTRIES})`)
+      }
       const entry = zip.file('chatone-backup.json')
-      if (!entry) {
+      if (!entry || entry.dir) {
         throw new Error('无效的 ChatOne ZIP 备份：未找到 chatone-backup.json')
       }
-      const rawBytes = await entry.async('nodebuffer')
-      if (rawBytes.byteLength > MAX_IMPORT_BYTES) {
+      let cumulativeBytes = 0
+      const rawBytes = await readZipEntryCapped(entry, MAX_IMPORT_BYTES - cumulativeBytes)
+      cumulativeBytes += rawBytes.byteLength
+      if (cumulativeBytes > MAX_IMPORT_BYTES) {
         throw new Error('解压后的备份内容过大（超过 100MB 限制）')
       }
       jsonText = rawBytes.toString('utf8')
@@ -476,39 +915,58 @@ export class LocalStore {
     // Validate all sections before mutating disk state
     const nextSettings = isPlainObject(snap.settings)
       ? isPairing
-        ? mergeSettings({
-            ...this.state.settings,
-            ...(snap.settings as Partial<AppSettings>),
-            webSearch: {
-              ...this.state.settings.webSearch,
-              ...(isPlainObject((snap.settings as Partial<AppSettings>).webSearch)
-                ? (snap.settings as Partial<AppSettings>).webSearch
-                : {})
-            },
-            webdav: this.state.settings.webdav
-          })
+        ? (() => {
+            const rawPairing = snap.settings as Record<string, unknown>
+            return mergeSettings({
+              ...this.state.settings,
+              ...(typeof rawPairing.globalSystemPrompt === 'string'
+                ? { globalSystemPrompt: rawPairing.globalSystemPrompt }
+                : {}),
+              ...(typeof rawPairing.useGlobalSystemPrompt === 'boolean'
+                ? { useGlobalSystemPrompt: rawPairing.useGlobalSystemPrompt }
+                : {}),
+              webSearch: sanitizeWebSearchPatch(rawPairing.webSearch, this.state.settings.webSearch),
+              webdav: this.state.settings.webdav
+            })
+          })()
         : mergeSettings(snap.settings)
       : null
     const nextProviders = Array.isArray(snap.providers)
-      ? snap.providers.filter((p): p is ProviderConfig => isPlainObject(p) && typeof p.id === 'string')
+      ? snap.providers
+          .map((p) => sanitizeProviderRecord(p))
+          .filter((p): p is ProviderConfig => p !== null)
       : null
     const nextPresets = Array.isArray(snap.presets)
-      ? snap.presets.filter((p): p is AssistantPreset => isPlainObject(p) && typeof p.id === 'string')
+      ? snap.presets.filter(
+          (p): p is AssistantPreset =>
+            isPlainObject(p) && typeof p.id === 'string' && typeof p.name === 'string'
+        )
       : null
     const nextSnippets = Array.isArray(snap.snippets)
-      ? snap.snippets.filter((s): s is SlashSnippet => isPlainObject(s) && typeof s.id === 'string')
+      ? snap.snippets.filter(
+          (s): s is SlashSnippet =>
+            isPlainObject(s) && typeof s.id === 'string' && typeof s.command === 'string'
+        )
       : null
     const nextConvs = Array.isArray(snap.conversations)
-      ? snap.conversations.filter((c): c is Conversation => isPlainObject(c) && typeof c.id === 'string')
+      ? snap.conversations.filter(isValidConversation).map((c) => ({
+          ...c,
+          settings: isPlainObject(c.settings) ? c.settings : {}
+        }))
       : null
     const nextMemories = Array.isArray(snap.memories)
-      ? snap.memories.filter((m): m is MemoryEntry => isPlainObject(m) && typeof m.id === 'string')
+      ? snap.memories.filter(
+          (m): m is MemoryEntry =>
+            isPlainObject(m) && typeof m.id === 'string' && typeof m.content === 'string'
+        )
       : null
     const nextKBs = Array.isArray(snap.knowledgeBases)
-      ? snap.knowledgeBases.filter((k): k is KnowledgeBase => isPlainObject(k) && typeof k.id === 'string')
+      ? snap.knowledgeBases.filter(isValidKnowledgeBase)
       : null
     const nextMCPs = Array.isArray(snap.mcpServers)
-      ? snap.mcpServers.filter((m): m is MCPServerConfig => isPlainObject(m) && typeof m.id === 'string')
+      ? snap.mcpServers
+          .map((m) => sanitizeMCPServerRecord(m))
+          .filter((m): m is MCPServerConfig => m !== null)
       : null
 
     if (nextSettings) this.saveSettings(nextSettings)
@@ -520,6 +978,7 @@ export class LocalStore {
     if (nextKBs) this.saveKnowledgeBases(nextKBs)
     if (nextMCPs) this.saveMCPServers(nextMCPs)
 
+    await this.flushPendingWrites()
     return this.getSnapshot(true)
   }
 
@@ -534,8 +993,21 @@ export class LocalStore {
       throw new Error('WebDAV 地址必须使用 http 或 https 协议')
     }
     const rawPath = (config.remotePath || '').trim().replace(/\\/g, '/')
-    if (!rawPath || rawPath === '/' || rawPath.endsWith('/')) {
+    if (!rawPath || rawPath === '/' || rawPath.endsWith('/') || rawPath.includes('\0')) {
       throw new Error('WebDAV 远程文件路径无效，请指定具体文件名（如 /chatone-backup.zip）')
+    }
+    const segments = rawPath.split('/')
+    for (const seg of segments) {
+      if (!seg) continue
+      let decoded = seg
+      try {
+        decoded = decodeURIComponent(seg)
+      } catch {
+        throw new Error('WebDAV 远程文件路径包含无效编码')
+      }
+      if (decoded === '..' || decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) {
+        throw new Error('WebDAV 远程文件路径不允许包含上级目录跳转 (..)')
+      }
     }
     const remotePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
     return { url: parsed.toString(), remotePath }

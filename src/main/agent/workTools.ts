@@ -671,6 +671,16 @@ export async function executeWorkTool(
     signal?: AbortSignal
   }
 ): Promise<string> {
+  if (typeof opts.workDir !== 'string' || !opts.workDir.trim() || opts.workDir.includes('\0')) {
+    throw new Error('未设置有效的工作区目录 (workDir)')
+  }
+  const rootSt = await statSafe(resolve(opts.workDir))
+  if (!rootSt || !rootSt.isDirectory()) {
+    throw new Error(`工作区目录不存在或不是有效目录: ${opts.workDir}`)
+  }
+
+  const autoApprove = opts.autoApproveAgent === true
+
   switch (toolName) {
     case 'list_dir':
       return handleListDir(opts.workDir, typeof args.path === 'string' ? args.path : undefined)
@@ -696,7 +706,7 @@ export async function executeWorkTool(
         opts.workDir,
         args.path,
         args.content,
-        opts.autoApproveAgent,
+        autoApprove,
         opts.requestApproval,
         opts.signal
       )
@@ -720,7 +730,7 @@ export async function executeWorkTool(
         opts.workDir,
         args.command,
         typeof args.cwd === 'string' ? args.cwd : undefined,
-        opts.autoApproveAgent,
+        autoApprove,
         opts.requestApproval,
         opts.signal
       )

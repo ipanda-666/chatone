@@ -369,11 +369,39 @@ export async function parseFileAttachment(filePath: string): Promise<Attachment>
   }
 }
 
+function estimateBase64DecodedBytes(base64Data: string): number {
+  const maxAllowedChars = Math.ceil((MAX_FILE_BYTES * 4) / 3) + 4
+  let nonWs = 0
+  for (let i = 0; i < base64Data.length; i++) {
+    const code = base64Data.charCodeAt(i)
+    if (code === 32 || code === 10 || code === 13 || code === 9) continue
+    nonWs++
+    if (nonWs > maxAllowedChars) {
+      return MAX_FILE_BYTES + 1
+    }
+  }
+  let padding = 0
+  let seen = 0
+  for (let i = base64Data.length - 1; i >= 0 && seen < 2; i--) {
+    const code = base64Data.charCodeAt(i)
+    if (code === 32 || code === 10 || code === 13 || code === 9) continue
+    if (code === 61) padding++
+    seen++
+  }
+  return Math.max(0, Math.floor((nonWs * 3) / 4) - padding)
+}
+
 export async function parseBufferAttachment(
   name: string,
   mimeType: string,
   base64Data: string
 ): Promise<Attachment> {
+  if (typeof base64Data !== 'string') {
+    throw new Error('无效的附件数据')
+  }
+  if (estimateBase64DecodedBytes(base64Data) > MAX_FILE_BYTES) {
+    throw new Error(`文件体积超过限制（最大 ${(MAX_FILE_BYTES / 1024 / 1024).toFixed(0)}MB）`)
+  }
   const buf = Buffer.from(base64Data, 'base64')
   if (buf.byteLength > MAX_FILE_BYTES) {
     throw new Error(`文件体积超过限制（最大 ${(MAX_FILE_BYTES / 1024 / 1024).toFixed(0)}MB）`)
@@ -382,9 +410,12 @@ export async function parseBufferAttachment(
   const guessed = guessMime(ext)
   const resolvedMime =
     mimeType && mimeType !== 'application/octet-stream' ? mimeType : guessed
+  const lowerMime = resolvedMime.toLowerCase().trim()
+  const isSvg = lowerMime === 'image/svg+xml' || lowerMime.includes('svg') || ext === '.svg'
+  const isSafeImageMime = /^image\/(?!svg)[a-z0-9.+-]+$/i.test(lowerMime)
 
-  if (resolvedMime.startsWith('image/') || IMAGE_EXTS.has(ext)) {
-    const imgMime = resolvedMime.startsWith('image/') ? resolvedMime : guessed
+  if (!isSvg && (isSafeImageMime || IMAGE_EXTS.has(ext))) {
+    const imgMime = isSafeImageMime ? lowerMime : guessed
     return {
       id: randomUUID(),
       name,

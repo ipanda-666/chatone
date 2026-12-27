@@ -1,7 +1,19 @@
 import { randomUUID } from 'node:crypto'
-import { readFile, writeFile } from 'node:fs/promises'
-import { basename, extname } from 'node:path'
-import { app, dialog, ipcMain, shell, type BrowserWindow, type OpenDialogOptions, type SaveDialogOptions } from 'electron'
+import { realpathSync } from 'node:fs'
+import { lstat, readFile, realpath, writeFile } from 'node:fs/promises'
+import { basename, extname, join, normalize, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { is } from '@electron-toolkit/utils'
+import {
+  app,
+  dialog,
+  ipcMain,
+  shell,
+  type BrowserWindow,
+  type IpcMainInvokeEvent,
+  type OpenDialogOptions,
+  type SaveDialogOptions
+} from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc-contract'
 import type {
   AppSettings,
@@ -26,12 +38,57 @@ import { executeWebSearch } from './search/webSearch'
 import type { LocalStore } from './storage/store'
 import type { AppUpdaterManager } from './updater'
 
+const MAX_DROPPED_FILE_BYTES = 25 * 1024 * 1024 // 25 MB
+
+function getRendererEntryPath(): string {
+  return normalize(resolve(join(__dirname, '../renderer/index.html')))
+}
+
+export function isAllowedRendererNavigation(targetUrl: string): boolean {
+  if (!targetUrl || typeof targetUrl !== 'string') return false
+  if (is.dev && process.env['ELECTRON_RENDERER_URL']) {
+    try {
+      const target = new URL(targetUrl)
+      const devOrigin = new URL(process.env['ELECTRON_RENDERER_URL'])
+      return target.origin === devOrigin.origin
+    } catch {
+      return false
+    }
+  }
+  try {
+    const target = new URL(targetUrl)
+    if (target.protocol !== 'file:') return false
+    const targetPath = normalize(resolve(fileURLToPath(target)))
+    const entryPath = getRendererEntryPath()
+    if (process.platform === 'win32') {
+      return targetPath.toLowerCase() === entryPath.toLowerCase()
+    }
+    return targetPath === entryPath
+  } catch {
+    return false
+  }
+}
+
 export function isAllowedExternalUrl(rawUrl: string): boolean {
   try {
     const parsed = new URL(rawUrl.trim())
     return parsed.protocol === 'http:' || parsed.protocol === 'https:' || parsed.protocol === 'mailto:'
   } catch {
     return false
+  }
+}
+
+function normalizeWorkspaceKey(dirPath: string): string {
+  const resolved = normalize(resolve(dirPath))
+  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+}
+
+function tryNormalizeRealWorkspaceKey(dirPath: string): string | null {
+  try {
+    const real = normalize(realpathSync(dirPath))
+    return process.platform === 'win32' ? real.toLowerCase() : real
+  } catch {
+    return null
   }
 }
 
@@ -207,42 +264,102 @@ export function registerIpcHandlers(deps: {
     })
   }
 
-  ipcMain.handle(IPC_CHANNELS.GET_BOOTSTRAP, () => store.getSnapshot(true))
-  ipcMain.handle(IPC_CHANNELS.SAVE_SETTINGS, (_, settings: AppSettings) => {
+  const authorizedWorkDirs = new Set<string>()
+  const authorizeWorkDir = (dirPath: string | undefined): void => {
+    if (!dirPath || typeof dirPath !== 'string') return
+    const trimmed = dirPath.trim()
+    if (!trimmed || trimmed.includes('\0')) return
+    authorizedWorkDirs.add(normalizeWorkspaceKey(trimmed))
+    const realKey = tryNormalizeRealWorkspaceKey(trimmed)
+    if (realKey) authorizedWorkDirs.add(realKey)
+  }
+
+  for (const conv of store.getConversations()) {
+    authorizeWorkDir(conv.settings?.workDir)
+  }
+
+  const isAuthorizedWorkDir = async (dirPath: string): Promise<string | null> => {
+    if (!dirPath || typeof dirPath !== 'string') return null
+    const trimmed = dirPath.trim()
+    if (!trimmed || trimmed.includes('\0')) return null
+    const resolved = normalize(resolve(trimmed))
+    const resolvedKey = process.platform === 'win32' ? resolved.toLowerCase() : resolved
+    if (!authorizedWorkDirs.has(resolvedKey)) {
+      return null
+    }
+    try {
+      const real = normalize(await realpath(resolved))
+      const realKey = process.platform === 'win32' ? real.toLowerCase() : real
+      if (!authorizedWorkDirs.has(realKey)) {
+        return null
+      }
+      return real
+    } catch {
+      return resolved
+    }
+  }
+
+  const assertTrustedSender = (event: IpcMainInvokeEvent): void => {
+    const win = mainWindowGetter()
+    if (!win || win.isDestroyed() || win.webContents.isDestroyed()) {
+      throw new Error('安全拒绝：主窗口不可用')
+    }
+    const senderFrame = event.senderFrame
+    if (!senderFrame || senderFrame !== win.webContents.mainFrame) {
+      throw new Error('安全拒绝：仅允许主框架调用 IPC')
+    }
+    const senderUrl = senderFrame.url || event.sender.getURL()
+    if (!isAllowedRendererNavigation(senderUrl)) {
+      throw new Error('安全拒绝：未受信任的调用来源')
+    }
+  }
+
+  const handleTrusted = <TArgs extends unknown[], TResult>(
+    channel: string,
+    handler: (event: IpcMainInvokeEvent, ...args: TArgs) => TResult | Promise<TResult>
+  ): void => {
+    ipcMain.handle(channel, (event, ...args) => {
+      assertTrustedSender(event)
+      return handler(event, ...(args as TArgs))
+    })
+  }
+
+  handleTrusted(IPC_CHANNELS.GET_BOOTSTRAP, () => store.getSnapshot(true))
+  handleTrusted(IPC_CHANNELS.SAVE_SETTINGS, (_, settings: AppSettings) => {
     const saved = store.saveSettings(settings)
     onSettingsApplied(saved)
     return saved
   })
-  ipcMain.handle(IPC_CHANNELS.SAVE_PROVIDERS, (_, providers: ProviderConfig[]) =>
+  handleTrusted(IPC_CHANNELS.SAVE_PROVIDERS, (_, providers: ProviderConfig[]) =>
     store.saveProviders(providers)
   )
-  ipcMain.handle(IPC_CHANNELS.SAVE_PRESETS, (_, presets: AssistantPreset[]) =>
+  handleTrusted(IPC_CHANNELS.SAVE_PRESETS, (_, presets: AssistantPreset[]) =>
     store.savePresets(presets)
   )
-  ipcMain.handle(IPC_CHANNELS.SAVE_SNIPPETS, (_, snippets: SlashSnippet[]) =>
+  handleTrusted(IPC_CHANNELS.SAVE_SNIPPETS, (_, snippets: SlashSnippet[]) =>
     store.saveSnippets(snippets)
   )
-  ipcMain.handle(IPC_CHANNELS.SAVE_CONVERSATIONS, (_, conversations: Conversation[]) =>
+  handleTrusted(IPC_CHANNELS.SAVE_CONVERSATIONS, (_, conversations: Conversation[]) =>
     store.saveConversations(conversations)
   )
-  ipcMain.handle(IPC_CHANNELS.SAVE_MEMORIES, (_, memories: MemoryEntry[]) =>
+  handleTrusted(IPC_CHANNELS.SAVE_MEMORIES, (_, memories: MemoryEntry[]) =>
     store.saveMemories(memories)
   )
-  ipcMain.handle(IPC_CHANNELS.SAVE_KBS, (_, kbs: KnowledgeBase[]) => store.saveKnowledgeBases(kbs))
-  ipcMain.handle(IPC_CHANNELS.SAVE_MCP_SERVERS, async (_, servers: MCPServerConfig[]) => {
+  handleTrusted(IPC_CHANNELS.SAVE_KBS, (_, kbs: KnowledgeBase[]) => store.saveKnowledgeBases(kbs))
+  handleTrusted(IPC_CHANNELS.SAVE_MCP_SERVERS, async (_, servers: MCPServerConfig[]) => {
     const saved = store.saveMCPServers(servers)
     await mcpManager.syncServerConfigs(saved)
     return saved
   })
 
-  ipcMain.handle(IPC_CHANNELS.TEST_PROVIDER, (_, provider: ProviderConfig) =>
+  handleTrusted(IPC_CHANNELS.TEST_PROVIDER, (_, provider: ProviderConfig) =>
     testProviderConnection(provider)
   )
-  ipcMain.handle(IPC_CHANNELS.FETCH_MODELS, (_, provider: ProviderConfig) =>
+  handleTrusted(IPC_CHANNELS.FETCH_MODELS, (_, provider: ProviderConfig) =>
     fetchProviderModels(provider)
   )
 
-  ipcMain.handle(IPC_CHANNELS.START_CHAT_STREAM, (_, req: ChatStreamRequest) => {
+  handleTrusted(IPC_CHANNELS.START_CHAT_STREAM, async (_, req: ChatStreamRequest) => {
     const sendToCurrentWindow = (ev: Parameters<Parameters<StreamEngine['startChatStream']>[1]>[0]) => {
       const win = mainWindowGetter()
       if (win && !win.isDestroyed() && !win.webContents.isDestroyed()) {
@@ -250,8 +367,21 @@ export function registerIpcHandlers(deps: {
       }
     }
 
+    const storedConv = store.getConversations().find((c) => c.id === req.conversationId)
+    const authoritativeAutoApprove = Boolean(storedConv?.settings?.autoApproveAgent)
+    const requestedWorkDir = req.settings?.workDir
+    const authorizedDir = requestedWorkDir ? await isAuthorizedWorkDir(requestedWorkDir) : null
+    const safeReq: ChatStreamRequest = {
+      ...req,
+      settings: {
+        ...req.settings,
+        workDir: authorizedDir ?? undefined,
+        autoApproveAgent: authorizedDir ? authoritativeAutoApprove : false
+      }
+    }
+
     void streamEngine
-      .startChatStream(req, sendToCurrentWindow, { store, mcpManager, requestApproval })
+      .startChatStream(safeReq, sendToCurrentWindow, { store, mcpManager, requestApproval })
       .catch((err) => {
         sendToCurrentWindow({
           requestId: req.requestId,
@@ -262,12 +392,12 @@ export function registerIpcHandlers(deps: {
     return { ok: true }
   })
 
-  ipcMain.handle(IPC_CHANNELS.ABORT_CHAT_STREAM, (_, requestId: string) => {
+  handleTrusted(IPC_CHANNELS.ABORT_CHAT_STREAM, (_, requestId: string) => {
     streamEngine.abortRequest(requestId)
     cancelApprovalsForRequest(requestId)
   })
 
-  ipcMain.handle(IPC_CHANNELS.PICK_ATTACHMENTS, async () => {
+  handleTrusted(IPC_CHANNELS.PICK_ATTACHMENTS, async () => {
     const res = await openDialog({
       properties: ['openFile', 'multiSelections'],
       filters: [
@@ -307,32 +437,52 @@ export function registerIpcHandlers(deps: {
     return parsed
   })
 
-  ipcMain.handle(IPC_CHANNELS.PARSE_DROPPED_FILE, (_, filePath: string) =>
-    parseFileAttachment(filePath)
-  )
-  ipcMain.handle(
+  handleTrusted(IPC_CHANNELS.PARSE_DROPPED_FILE, async (_, filePath: string) => {
+    if (typeof filePath !== 'string' || !filePath.trim() || filePath.includes('\0')) {
+      throw new Error('无效的文件路径')
+    }
+    const lst = await lstat(filePath)
+    if (!lst.isFile()) {
+      throw new Error('仅支持读取普通文件，不支持目录、符号链接或特殊文件')
+    }
+    if (lst.size > MAX_DROPPED_FILE_BYTES) {
+      throw new Error(`文件体积超过限制（最大 ${(MAX_DROPPED_FILE_BYTES / 1024 / 1024).toFixed(0)}MB）`)
+    }
+    return parseFileAttachment(filePath)
+  })
+  handleTrusted(
     IPC_CHANNELS.PARSE_PASTED_FILE,
     (_, name: string, mimeType: string, base64Data: string) =>
       parseBufferAttachment(name, mimeType, base64Data)
   )
 
-  ipcMain.handle(IPC_CHANNELS.PICK_DIRECTORY, async () => {
+  handleTrusted(IPC_CHANNELS.PICK_DIRECTORY, async () => {
     const res = await openDialog({
       properties: ['openDirectory', 'createDirectory']
     })
     if (res.canceled || res.filePaths.length === 0) return null
-    return res.filePaths[0]
+    const picked = res.filePaths[0]
+    authorizeWorkDir(picked)
+    return picked
   })
 
-  ipcMain.handle(IPC_CHANNELS.LIST_WORKSPACE_TREE, (_, dirPath: string) =>
-    listWorkspaceTree(dirPath)
-  )
+  handleTrusted(IPC_CHANNELS.LIST_WORKSPACE_TREE, async (_, dirPath: string) => {
+    const authorizedDir = await isAuthorizedWorkDir(dirPath)
+    if (!authorizedDir) {
+      throw new Error('安全拒绝：该目录未通过工作区授权，请先通过目录选择器打开')
+    }
+    return listWorkspaceTree(authorizedDir)
+  })
 
-  ipcMain.handle(IPC_CHANNELS.READ_WORKSPACE_FILE, (_, dirPath: string, relPath: string) =>
-    readWorkspaceFileSnippet(dirPath, relPath)
-  )
+  handleTrusted(IPC_CHANNELS.READ_WORKSPACE_FILE, async (_, dirPath: string, relPath: string) => {
+    const authorizedDir = await isAuthorizedWorkDir(dirPath)
+    if (!authorizedDir) {
+      throw new Error('安全拒绝：该目录未通过工作区授权，请先通过目录选择器打开')
+    }
+    return readWorkspaceFileSnippet(authorizedDir, relPath)
+  })
 
-  ipcMain.handle(IPC_CHANNELS.KB_ADD_FILE, async (_, kbId: string) => {
+  handleTrusted(IPC_CHANNELS.KB_ADD_FILE, async (_, kbId: string) => {
     const res = await openDialog({
       properties: ['openFile'],
       filters: [
@@ -346,41 +496,41 @@ export function registerIpcHandlers(deps: {
     return addFileToKB(store, kbId, res.filePaths[0])
   })
 
-  ipcMain.handle(IPC_CHANNELS.KB_ADD_URL, (_, kbId: string, url: string) =>
+  handleTrusted(IPC_CHANNELS.KB_ADD_URL, (_, kbId: string, url: string) =>
     addUrlToKB(store, kbId, url)
   )
-  ipcMain.handle(IPC_CHANNELS.KB_ADD_TEXT, (_, kbId: string, title: string, content: string) =>
+  handleTrusted(IPC_CHANNELS.KB_ADD_TEXT, (_, kbId: string, title: string, content: string) =>
     addTextToKB(store, kbId, title, content)
   )
-  ipcMain.handle(IPC_CHANNELS.KB_REMOVE_DOC, (_, kbId: string, docId: string) =>
+  handleTrusted(IPC_CHANNELS.KB_REMOVE_DOC, (_, kbId: string, docId: string) =>
     removeDocFromKB(store, kbId, docId)
   )
-  ipcMain.handle(IPC_CHANNELS.KB_SEARCH, (_, kbIds: string[], query: string, topK?: number) =>
+  handleTrusted(IPC_CHANNELS.KB_SEARCH, (_, kbIds: string[], query: string, topK?: number) =>
     searchKB(store, kbIds, query, topK)
   )
 
-  ipcMain.handle(IPC_CHANNELS.WEB_SEARCH, (_, query: string, config: WebSearchConfig) =>
+  handleTrusted(IPC_CHANNELS.WEB_SEARCH, (_, query: string, config: WebSearchConfig) =>
     executeWebSearch(query, config)
   )
 
-  ipcMain.handle(IPC_CHANNELS.MCP_STATUSES, () => mcpManager.getStatuses())
-  ipcMain.handle(IPC_CHANNELS.MCP_CONNECT, (_, server: MCPServerConfig) =>
+  handleTrusted(IPC_CHANNELS.MCP_STATUSES, () => mcpManager.getStatuses())
+  handleTrusted(IPC_CHANNELS.MCP_CONNECT, (_, server: MCPServerConfig) =>
     mcpManager.connectServer(server)
   )
-  ipcMain.handle(IPC_CHANNELS.MCP_DISCONNECT, (_, serverId: string) =>
+  handleTrusted(IPC_CHANNELS.MCP_DISCONNECT, (_, serverId: string) =>
     mcpManager.disconnectServer(serverId)
   )
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.MCP_CALL_TOOL,
     (_, serverId: string, toolName: string, args: Record<string, unknown>) =>
       mcpManager.callTool(serverId, toolName, args)
   )
 
-  ipcMain.handle(IPC_CHANNELS.AGENT_APPROVAL_RESOLVE, (_, approvalId: string, approved: boolean) => {
+  handleTrusted(IPC_CHANNELS.AGENT_APPROVAL_RESOLVE, (_, approvalId: string, approved: boolean) => {
     resolvePending(approvalId, Boolean(approved))
   })
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.EXPORT_CONVERSATION,
     async (_, conversation: Conversation, format: 'markdown' | 'html' | 'json' | 'doc') => {
       const extMap = { markdown: 'md', html: 'html', json: 'json', doc: 'doc' } as const
@@ -405,7 +555,7 @@ export function registerIpcHandlers(deps: {
     }
   )
 
-  ipcMain.handle(
+  handleTrusted(
     IPC_CHANNELS.EXPORT_TEXT_FILE,
     async (_, filename: string, content: string, _mimeType: string) => {
       const safeName = basename((filename || 'chatone-export.txt').replace(/[\\/:*?"<>|]/g, '_'))
@@ -420,7 +570,7 @@ export function registerIpcHandlers(deps: {
     }
   )
 
-  ipcMain.handle(IPC_CHANNELS.EXPORT_BACKUP, async (_, includeSecrets: boolean) => {
+  handleTrusted(IPC_CHANNELS.EXPORT_BACKUP, async (_, includeSecrets: boolean) => {
     const res = await saveDialog({
       defaultPath: `chatone-backup-${new Date().toISOString().slice(0, 10)}.zip`,
       filters: [{ name: 'ZIP 备份包', extensions: ['zip'] }]
@@ -431,7 +581,7 @@ export function registerIpcHandlers(deps: {
     return { saved: true, path: res.filePath }
   })
 
-  ipcMain.handle(IPC_CHANNELS.IMPORT_BACKUP, async () => {
+  handleTrusted(IPC_CHANNELS.IMPORT_BACKUP, async () => {
     const res = await openDialog({
       properties: ['openFile'],
       filters: [{ name: 'ChatOne 备份文件', extensions: ['zip', 'json'] }]
@@ -444,7 +594,7 @@ export function registerIpcHandlers(deps: {
     return snap
   })
 
-  ipcMain.handle(IPC_CHANNELS.EXPORT_PAIRING, (_, includeSecrets: boolean) => {
+  handleTrusted(IPC_CHANNELS.EXPORT_PAIRING, (_, includeSecrets: boolean) => {
     const snap = store.getSnapshot(Boolean(includeSecrets))
     return JSON.stringify(
       {
@@ -465,24 +615,24 @@ export function registerIpcHandlers(deps: {
     )
   })
 
-  ipcMain.handle(IPC_CHANNELS.WEBDAV_BACKUP, (_, config: WebDAVConfig, includeSecrets?: boolean) =>
+  handleTrusted(IPC_CHANNELS.WEBDAV_BACKUP, (_, config: WebDAVConfig, includeSecrets?: boolean) =>
     store.backupToWebDAV(config, Boolean(includeSecrets))
   )
-  ipcMain.handle(IPC_CHANNELS.WEBDAV_RESTORE, async (_, config: WebDAVConfig) => {
+  handleTrusted(IPC_CHANNELS.WEBDAV_RESTORE, async (_, config: WebDAVConfig) => {
     const snap = await store.restoreFromWebDAV(config)
     onSettingsApplied(snap.settings)
     await mcpManager.syncServerConfigs(snap.mcpServers)
     return snap
   })
 
-  ipcMain.handle(IPC_CHANNELS.OPEN_EXTERNAL, (_, url: string) => {
-    if (!isAllowedExternalUrl(url)) {
+  handleTrusted(IPC_CHANNELS.OPEN_EXTERNAL, (_, url: string) => {
+    if (typeof url !== 'string' || !isAllowedExternalUrl(url)) {
       throw new Error('出于安全限制，仅允许打开 http/https/mailto 链接')
     }
-    return shell.openExternal(url)
+    return shell.openExternal(url.trim())
   })
 
-  ipcMain.handle(IPC_CHANNELS.GET_PLATFORM_INFO, () => {
+  handleTrusted(IPC_CHANNELS.GET_PLATFORM_INFO, () => {
     const shortcutError = shortcutErrorGetter()
     return {
       platform: process.platform,
@@ -492,13 +642,13 @@ export function registerIpcHandlers(deps: {
     }
   })
 
-  ipcMain.handle(IPC_CHANNELS.UPDATE_GET_STATE, () => updaterManager.getState())
-  ipcMain.handle(IPC_CHANNELS.UPDATE_CHECK, (_, manual = true) =>
+  handleTrusted(IPC_CHANNELS.UPDATE_GET_STATE, () => updaterManager.getState())
+  handleTrusted(IPC_CHANNELS.UPDATE_CHECK, (_, manual = true) =>
     updaterManager.checkForUpdates(Boolean(manual))
   )
-  ipcMain.handle(IPC_CHANNELS.UPDATE_DOWNLOAD, () => updaterManager.downloadUpdate())
-  ipcMain.handle(IPC_CHANNELS.UPDATE_INSTALL, () => updaterManager.installUpdate())
-  ipcMain.handle(IPC_CHANNELS.UPDATE_CANCEL, () => updaterManager.cancelDownload())
+  handleTrusted(IPC_CHANNELS.UPDATE_DOWNLOAD, () => updaterManager.downloadUpdate())
+  handleTrusted(IPC_CHANNELS.UPDATE_INSTALL, () => updaterManager.installUpdate())
+  handleTrusted(IPC_CHANNELS.UPDATE_CANCEL, () => updaterManager.cancelDownload())
 
   return { cancelApprovalsForWindow }
 }

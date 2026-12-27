@@ -437,21 +437,109 @@ export async function ingestTextIntoKBMobile(
   return updated
 }
 
+const MAX_FETCH_PAGE_BYTES = 2 * 1024 * 1024 // 2 MB
+const EXPORT_CLEANUP_DELAY_MS = 60 * 1000
+
+function isPrivateOrMetadataHost(hostname: string): boolean {
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  if (!host) return true
+  if (
+    host === 'localhost' ||
+    host.endsWith('.localhost') ||
+    host.endsWith('.local') ||
+    host === 'metadata.google.internal' ||
+    host === 'metadata.goog' ||
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    host === '::' ||
+    host === '0.0.0.0'
+  ) {
+    return true
+  }
+
+  // IPv4 check
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (ipv4Match) {
+    const o1 = Number(ipv4Match[1])
+    const o2 = Number(ipv4Match[2])
+    const o3 = Number(ipv4Match[3])
+    const o4 = Number(ipv4Match[4])
+    if (o1 > 255 || o2 > 255 || o3 > 255 || o4 > 255) return true
+    if (o1 === 0) return true
+    if (o1 === 10) return true
+    if (o1 === 127) return true
+    if (o1 === 169 && o2 === 254) return true
+    if (o1 === 172 && o2 >= 16 && o2 <= 31) return true
+    if (o1 === 192 && o2 === 168) return true
+    if (o1 === 100 && o2 >= 64 && o2 <= 127) return true // CGNAT
+    return false
+  }
+
+  // IPv6 check (link-local, unique local, IPv4-mapped)
+  if (host.includes(':')) {
+    if (host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')) {
+      return true
+    }
+    if (host.startsWith('fc') || host.startsWith('fd')) {
+      return true
+    }
+    const mappedDotted = host.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/)
+    if (mappedDotted) {
+      return isPrivateOrMetadataHost(mappedDotted[1])
+    }
+    const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16)
+      const lo = parseInt(mappedHex[2], 16)
+      const dotted = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+      return isPrivateOrMetadataHost(dotted)
+    }
+  }
+
+  return false
+}
+
+function isAllowedReadableContentType(contentType: string): boolean {
+  const mime = contentType.split(';')[0].trim().toLowerCase()
+  if (!mime) return false
+  if (
+    mime === 'text/html' ||
+    mime === 'text/plain' ||
+    mime === 'text/xml' ||
+    mime === 'application/xhtml+xml' ||
+    mime === 'application/json' ||
+    mime === 'application/xml'
+  ) {
+    return true
+  }
+  return mime.endsWith('+json') || mime.endsWith('+xml')
+}
+
 export async function fetchReadablePageMobile(url: string): Promise<{ title: string; text: string }> {
   const parsed = new URL(url.trim())
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('仅支持 http / https 网页链接')
   }
+  if (isPrivateOrMetadataHost(parsed.hostname)) {
+    throw new Error('出于安全限制，不允许抓取本地、局域网或云元数据地址')
+  }
   const res = await corsSafeHttp(parsed.toString(), {
     method: 'GET',
     headers: { 'User-Agent': 'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/126.0 Mobile Safari/537.36' },
     responseType: 'base64',
-    timeoutMs: 15000
+    timeoutMs: 15000,
+    maxResponseBytes: MAX_FETCH_PAGE_BYTES
   })
   if (!res.ok) throw new Error(`网页请求失败 HTTP ${res.status}`)
   const ctype = res.headers['content-type'] || ''
+  if (!isAllowedReadableContentType(ctype)) {
+    throw new Error(`不支持的响应内容类型: ${ctype || '未知'}`)
+  }
+  if (res.bytes && res.bytes.byteLength > MAX_FETCH_PAGE_BYTES) {
+    throw new Error('网页响应体积超过 2MB 上限')
+  }
   const html = res.bytes ? decodeBytesWithFallback(res.bytes, ctype) : res.text
-  if (!ctype.includes('html') && !html.includes('<')) {
+  if (!ctype.toLowerCase().includes('html') && !html.includes('<')) {
     return { title: parsed.toString(), text: html.replace(/\s+/g, ' ').trim().slice(0, 60000) }
   }
   const $ = cheerio.load(html)
@@ -533,7 +621,16 @@ export async function executeWebSearchMobile(
       .map((r) => ({ title: r.title || r.url!, url: r.url!, snippet: r.content ?? '' }))
   } else if (config.provider === 'searxng') {
     if (!config.searxngUrl) throw new Error('未配置 SearXNG 地址')
-    const clean = config.searxngUrl.trim().replace(/\/+$/, '')
+    let parsedSearx: URL
+    try {
+      parsedSearx = new URL(config.searxngUrl.trim())
+    } catch {
+      throw new Error('SearXNG 地址格式无效')
+    }
+    if (parsedSearx.protocol !== 'http:' && parsedSearx.protocol !== 'https:') {
+      throw new Error('SearXNG 地址仅支持 http:// 或 https://')
+    }
+    const clean = parsedSearx.toString().replace(/\/+$/, '')
     const res = await corsSafeHttp(`${clean}/search?q=${encodeURIComponent(query)}&format=json`, { timeoutMs: 15000 })
     if (!res.ok) throw new Error(`SearXNG 请求失败: HTTP ${res.status}`)
     const json = JSON.parse(res.text) as { results?: Array<{ title?: string; url?: string; content?: string }> }
@@ -609,8 +706,19 @@ function normalizeWebDAVTarget(config: WebDAVConfig): { base: string; url: strin
   if (remotePath === '/' || remotePath.endsWith('/')) {
     throw new Error('远端路径需包含备份文件名，例如 /ChatOne/chatone-backup.zip')
   }
-  const encodedPath = remotePath
-    .split('/')
+  const segments = remotePath.split('/')
+  for (const seg of segments) {
+    let decoded = seg
+    try {
+      decoded = decodeURIComponent(seg)
+    } catch {
+      // keep raw segment
+    }
+    if (seg === '..' || seg === '.' || decoded === '..' || decoded === '.') {
+      throw new Error('WebDAV 远端路径不允许包含 ".." 或 "." 路径段')
+    }
+  }
+  const encodedPath = segments
     .map((seg) => (seg ? encodeURIComponent(seg) : ''))
     .join('/')
   const base = parsed.toString().replace(/\/+$/, '')
@@ -673,32 +781,55 @@ export async function saveOrShareFileMobile(
   content: string | Uint8Array,
   mimeType: string
 ): Promise<{ saved: boolean; path?: string }> {
-  const safeName = (filename || 'chatone-export.txt').replace(/[\\/:*?"<>|]/g, '_') || 'chatone-export.txt'
+  const cleaned = (filename || 'chatone-export.txt').replace(/[\\/:*?"<>|]/g, '_').replace(/^\.+/, '')
+  const safeName = cleaned && cleaned !== '.' && cleaned !== '..' ? cleaned : 'chatone-export.txt'
   if (isNativeMobile()) {
+    const exportDir = `exports/${randomId()}`
+    const exportPath = `${exportDir}/${safeName}`
+    const cleanupExport = (delayMs: number) => {
+      const runCleanup = () => {
+        void Filesystem.deleteFile({ path: exportPath, directory: Directory.Cache })
+          .catch(() => {})
+          .finally(() => {
+            void Filesystem.rmdir({ path: exportDir, directory: Directory.Cache, recursive: true }).catch(() => {})
+          })
+      }
+      if (delayMs <= 0) {
+        runCleanup()
+      } else {
+        window.setTimeout(runCleanup, delayMs)
+      }
+    }
+
     const isBinary = content instanceof Uint8Array
     if (isBinary) {
       await Filesystem.writeFile({
-        path: safeName,
+        path: exportPath,
         data: uint8ToBase64(content),
-        directory: Directory.Cache
+        directory: Directory.Cache,
+        recursive: true
       })
     } else {
       await Filesystem.writeFile({
-        path: safeName,
+        path: exportPath,
         data: content,
         directory: Directory.Cache,
-        encoding: Encoding.UTF8
+        encoding: Encoding.UTF8,
+        recursive: true
       })
     }
-    const uriRes = await Filesystem.getUri({ path: safeName, directory: Directory.Cache })
+    const uriRes = await Filesystem.getUri({ path: exportPath, directory: Directory.Cache })
     try {
       await Share.share({ title: safeName, url: uriRes.uri, dialogTitle: `导出 ${safeName}` })
+      cleanupExport(EXPORT_CLEANUP_DELAY_MS)
       return { saved: true, path: uriRes.uri }
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err)
       if (msg.toLowerCase().includes('cancel')) {
+        cleanupExport(0)
         return { saved: false }
       }
+      cleanupExport(0)
       throw err
     }
   }
@@ -755,7 +886,8 @@ export class MobileMCPManager {
     headers: Record<string, string>,
     method: string,
     params: Record<string, unknown>,
-    sessionId?: string
+    sessionId?: string,
+    signal?: AbortSignal
   ): Promise<{ result: unknown; sessionId?: string }> {
     const res = await corsSafeHttp(url, {
       method: 'POST',
@@ -766,7 +898,8 @@ export class MobileMCPManager {
         ...headers
       },
       body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }),
-      timeoutMs: 20000
+      timeoutMs: 20000,
+      signal
     })
     if (!res.ok) throw new Error(`MCP 请求失败 HTTP ${res.status}: ${res.text.slice(0, 180)}`)
     const nextSession = res.headers['mcp-session-id'] || sessionId
@@ -854,7 +987,12 @@ export class MobileMCPManager {
     this.emit()
   }
 
-  async callTool(serverId: string, toolName: string, args: Record<string, unknown>): Promise<string> {
+  async callTool(
+    serverId: string,
+    toolName: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal
+  ): Promise<string> {
     const entry = this.servers.get(serverId)
     if (!entry) throw new Error('MCP 服务器未连接')
     const res = await this.rpcCall(
@@ -862,7 +1000,8 @@ export class MobileMCPManager {
       entry.config.headers ?? {},
       'tools/call',
       { name: toolName, arguments: args },
-      entry.sessionId
+      entry.sessionId,
+      signal
     )
     const obj = res.result as { content?: Array<{ type?: string; text?: string }> } | undefined
     if (Array.isArray(obj?.content)) {

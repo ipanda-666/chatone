@@ -253,7 +253,7 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
     desc: '模型仅吐一行短标记，前端自动变为渐变双栏状态条',
     rule: {
       name: '状态栏标签卡片化',
-      pattern: '\\[状态\\|([^\\]|]+)\\|([^\\]]+)\\]',
+      pattern: '\\[状态\\|([^\\]|<>]+)\\|([^\\]<>]+)\\]',
       flags: 'gs',
       enabled: true,
       replacement:
@@ -277,7 +277,7 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
     desc: '把对话中的手机消息渲染成独立短信气泡卡',
     rule: {
       name: '手机短信气泡卡片',
-      pattern: '\\[短信\\|([^\\]|]+)\\|([^\\]]+)\\]',
+      pattern: '\\[短信\\|([^\\]|<>]+)\\|([^\\]<>]+)\\]',
       flags: 'gs',
       enabled: true,
       replacement:
@@ -313,7 +313,7 @@ export const STARTER_REGEX_CARDS: Array<{ label: string; desc: string; rule: Omi
     desc: '把 [选项|选项A|选项B] 渲染为可点击发送的 H5 互动按钮栏',
     rule: {
       name: '互动选项按钮栏',
-      pattern: '\\[选项\\|([^\\]|]+)\\|([^\\]]+)\\]',
+      pattern: '\\[选项\\|([^\\]|"\'<>]+)\\|([^\\]"\'<>]+)\\]',
       flags: 'gs',
       enabled: true,
       replacement:
@@ -359,7 +359,7 @@ export function serializeThemePackage(input: Omit<ChatOneThemePackage, 'format'>
 
 export function parseThemePackage(raw: string): Partial<ChatOneThemePackage> {
   const parsed = JSON.parse(raw) as Record<string, unknown>
-  if (!parsed || typeof parsed !== 'object') {
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     throw new Error('主题包 JSON 格式无效')
   }
   const rules = Array.isArray(parsed.regexRules)
@@ -367,6 +367,7 @@ export function parseThemePackage(raw: string): Partial<ChatOneThemePackage> {
         (r): r is RegexRule =>
           Boolean(r) &&
           typeof r === 'object' &&
+          !Array.isArray(r) &&
           typeof (r as RegexRule).pattern === 'string' &&
           typeof (r as RegexRule).replacement === 'string'
       )

@@ -11,6 +11,7 @@ import {
   Eye,
   EyeOff,
   Globe,
+  HardDrive,
   HardDriveDownload,
   HardDriveUpload,
   Loader2,
@@ -18,6 +19,7 @@ import {
   Plus,
   RefreshCw,
   Settings,
+  ShieldCheck,
   Sliders,
   Smartphone,
   Trash2,
@@ -34,10 +36,37 @@ import type {
   WebSearchConfig
 } from '@shared/types'
 import { GITHUB_RELEASES_PAGE } from '@shared/updater'
-import { useAppStore, type SettingsTab } from '@/store/useAppStore'
-import { getBridge } from '@/lib/bridge'
+import { useAppStore } from '@/store/useAppStore'
+import { getBridge, isDesktopRuntime } from '@/lib/bridge'
+import { getRuntimeKind, isStandalonePwa, isWebRuntime } from '@/lib/runtime'
 import { BeautifyStudio } from '@/components/settings/BeautifyStudio'
 import { cn, formatTime, uid } from '@/lib/utils'
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  let idx = 0
+  let val = bytes
+  while (val >= 1024 && idx < units.length - 1) {
+    val /= 1024
+    idx++
+  }
+  return `${val >= 10 || idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`
+}
+
+function getProviderFingerprint(p: ProviderConfig | null): string {
+  if (!p) return ''
+  return JSON.stringify({
+    id: p.id,
+    name: p.name,
+    protocol: p.protocol,
+    baseUrl: p.baseUrl,
+    apiKey: p.apiKey,
+    enabled: p.enabled,
+    models: p.models,
+    customHeaders: p.customHeaders ?? null
+  })
+}
 
 const CAPABILITY_LABELS: Array<{ key: keyof ModelCapabilities; label: string }> = [
   { key: 'vision', label: '视觉' },
@@ -62,13 +91,17 @@ export function SettingsView() {
   const upsertProvider = useAppStore((s) => s.upsertProvider)
   const deleteProvider = useAppStore((s) => s.deleteProvider)
   const testProvider = useAppStore((s) => s.testProvider)
-  const fetchModels = useAppStore((s) => s.fetchModels)
   const applySnapshot = useAppStore((s) => s.applySnapshot)
   const appUpdate = useAppStore((s) => s.appUpdate)
   const checkForUpdates = useAppStore((s) => s.checkForUpdates)
   const downloadUpdate = useAppStore((s) => s.downloadUpdate)
   const installUpdate = useAppStore((s) => s.installUpdate)
   const cancelUpdateDownload = useAppStore((s) => s.cancelUpdateDownload)
+
+  const runtimeKind = getRuntimeKind()
+  const isDesktop = isDesktopRuntime()
+  const isWeb = isWebRuntime()
+  const isPwa = isStandalonePwa()
 
   const tab = useAppStore((s) => s.settingsTab)
   const setTab = useAppStore((s) => s.setSettingsTab)
@@ -84,6 +117,8 @@ export function SettingsView() {
     latencyMs?: number
   } | null>(null)
   const [fetchingModels, setFetchingModels] = useState(false)
+  const [confirmDeleteProviderId, setConfirmDeleteProviderId] = useState<string | null>(null)
+  const [confirmDeleteModelId, setConfirmDeleteModelId] = useState<string | null>(null)
 
   // Add custom model inline form
   const [newModelId, setNewModelId] = useState('')
@@ -104,6 +139,14 @@ export function SettingsView() {
   const [pairingJson, setPairingJson] = useState<string | null>(null)
   const [pairingCopied, setPairingCopied] = useState(false)
   const [updateInstallErr, setUpdateInstallErr] = useState<string | null>(null)
+  const [storageInfo, setStorageInfo] = useState<{
+    supported: boolean
+    persisted: boolean | null
+    usage?: number
+    quota?: number
+    busy?: boolean
+    message?: string
+  }>({ supported: typeof navigator !== 'undefined' && Boolean(navigator.storage), persisted: null })
   const [platformInfo, setPlatformInfo] = useState<{
     platform: string
     arch: string
@@ -114,10 +157,34 @@ export function SettingsView() {
   const providerSaveTimerRef = useRef<number | null>(null)
   const settingsSaveTimerRef = useRef<number | null>(null)
   const copyTimerRef = useRef<number | null>(null)
+  const providerFocusedRef = useRef(false)
+  const shortcutFocusedRef = useRef(false)
+  const proxyFocusedRef = useRef(false)
+  const tavilyFocusedRef = useRef(false)
+  const searxngFocusedRef = useRef(false)
+  const webdavFocusedRef = useRef(false)
+  const providerDraftRef = useRef<ProviderConfig | null>(null)
+  const webdavDraftRef = useRef<WebDAVConfig>({
+    url: 'https://dav.jianguoyun.com/dav/',
+    username: '',
+    password: '',
+    remotePath: '/ChatOne/chatone-backup.zip'
+  })
+  const upsertProviderRef = useRef(upsertProvider)
+  const updateSettingsRef = useRef(updateSettings)
+  const prevSelectedProviderIdRef = useRef<string>('')
+  const prevProviderFingerprintRef = useRef<string>('')
+
+  upsertProviderRef.current = upsertProvider
+  updateSettingsRef.current = updateSettings
 
   const selectedProvider = useMemo(
     () => providers.find((p) => p.id === selectedProviderId) ?? providers[0] ?? null,
     [providers, selectedProviderId]
+  )
+  const selectedProviderFingerprint = useMemo(
+    () => getProviderFingerprint(selectedProvider),
+    [selectedProvider]
   )
 
   useEffect(() => {
@@ -127,20 +194,41 @@ export function SettingsView() {
   }, [selectedProvider, selectedProviderId])
 
   useEffect(() => {
-    setProviderDraft(selectedProvider ? { ...selectedProvider } : null)
-  }, [selectedProvider?.id, selectedProvider?.models.length])
+    const idChanged = prevSelectedProviderIdRef.current !== (selectedProvider?.id ?? '')
+    const fingerprintChanged = prevProviderFingerprintRef.current !== selectedProviderFingerprint
+    if (idChanged) {
+      prevSelectedProviderIdRef.current = selectedProvider?.id ?? ''
+      prevProviderFingerprintRef.current = selectedProviderFingerprint
+      const nextDraft = selectedProvider ? { ...selectedProvider, models: [...selectedProvider.models] } : null
+      providerDraftRef.current = nextDraft
+      setProviderDraft(nextDraft)
+      setConfirmDeleteProviderId(null)
+      setConfirmDeleteModelId(null)
+      return
+    }
+    if (fingerprintChanged && !providerSaveTimerRef.current && !providerFocusedRef.current) {
+      prevProviderFingerprintRef.current = selectedProviderFingerprint
+      const nextDraft = selectedProvider ? { ...selectedProvider, models: [...selectedProvider.models] } : null
+      providerDraftRef.current = nextDraft
+      setProviderDraft(nextDraft)
+    }
+  }, [selectedProvider, selectedProviderFingerprint])
 
   useEffect(() => {
-    setShortcutDraft(settings.globalShortcut)
-    setProxyDraft(settings.proxyUrl || '')
-    setTavilyKeyDraft(settings.webSearch.tavilyApiKey || '')
-    setSearxngUrlDraft(settings.webSearch.searxngUrl || '')
-  }, [
-    settings.globalShortcut,
-    settings.proxyUrl,
-    settings.webSearch.tavilyApiKey,
-    settings.webSearch.searxngUrl
-  ])
+    if (!shortcutFocusedRef.current) setShortcutDraft(settings.globalShortcut)
+  }, [settings.globalShortcut])
+
+  useEffect(() => {
+    if (!proxyFocusedRef.current) setProxyDraft(settings.proxyUrl || '')
+  }, [settings.proxyUrl])
+
+  useEffect(() => {
+    if (!tavilyFocusedRef.current) setTavilyKeyDraft(settings.webSearch.tavilyApiKey || '')
+  }, [settings.webSearch.tavilyApiKey])
+
+  useEffect(() => {
+    if (!searxngFocusedRef.current) setSearxngUrlDraft(settings.webSearch.searxngUrl || '')
+  }, [settings.webSearch.searxngUrl])
 
   const webdavConfig: WebDAVConfig = settings.webdav ?? {
     url: 'https://dav.jianguoyun.com/dav/',
@@ -149,9 +237,12 @@ export function SettingsView() {
     remotePath: '/ChatOne/chatone-backup.zip'
   }
   const [webdavDraft, setWebdavDraft] = useState<WebDAVConfig>(webdavConfig)
+  webdavDraftRef.current = webdavDraft
 
   useEffect(() => {
-    setWebdavDraft(webdavConfig)
+    if (!settingsSaveTimerRef.current && !webdavFocusedRef.current) {
+      setWebdavDraft(webdavConfig)
+    }
   }, [
     webdavConfig.url,
     webdavConfig.username,
@@ -160,14 +251,43 @@ export function SettingsView() {
     webdavConfig.lastBackupAt
   ])
 
+  const flushPendingSavesOnLeave = () => {
+    if (providerSaveTimerRef.current) {
+      clearTimeout(providerSaveTimerRef.current)
+      providerSaveTimerRef.current = null
+      const pendingProvider = providerDraftRef.current
+      if (pendingProvider) {
+        void upsertProviderRef.current(pendingProvider).catch(() => {})
+      }
+    }
+    if (settingsSaveTimerRef.current) {
+      clearTimeout(settingsSaveTimerRef.current)
+      settingsSaveTimerRef.current = null
+      void updateSettingsRef.current({ webdav: webdavDraftRef.current }).catch(() => {})
+    }
+  }
+
   useEffect(() => {
     getBridge()
       .getPlatformInfo()
       .then(setPlatformInfo)
       .catch(() => undefined)
+    if (isWeb && typeof navigator !== 'undefined' && navigator.storage) {
+      void Promise.all([
+        navigator.storage.persisted?.().catch(() => null) ?? Promise.resolve(null),
+        navigator.storage.estimate?.().catch(() => null) ?? Promise.resolve(null)
+      ]).then(([persisted, est]) => {
+        setStorageInfo((prev) => ({
+          ...prev,
+          supported: true,
+          persisted: typeof persisted === 'boolean' ? persisted : null,
+          usage: est?.usage,
+          quota: est?.quota
+        }))
+      })
+    }
     return () => {
-      if (providerSaveTimerRef.current) clearTimeout(providerSaveTimerRef.current)
-      if (settingsSaveTimerRef.current) clearTimeout(settingsSaveTimerRef.current)
+      flushPendingSavesOnLeave()
       if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     }
   }, [])
@@ -179,36 +299,80 @@ export function SettingsView() {
       clearTimeout(providerSaveTimerRef.current)
       providerSaveTimerRef.current = null
     }
-    const target = override ?? providerDraft
+    const target = override ?? providerDraftRef.current
     if (target) {
-      await upsertProvider(target)
+      prevProviderFingerprintRef.current = getProviderFingerprint(target)
+      await upsertProviderRef.current(target)
     }
   }
 
   const handleProviderChange = (patch: Partial<ProviderConfig>, immediate = false) => {
     if (!currentProvider) return
     const next = { ...currentProvider, ...patch }
+    providerDraftRef.current = next
     setProviderDraft(next)
-    if (providerSaveTimerRef.current) clearTimeout(providerSaveTimerRef.current)
+    if (providerSaveTimerRef.current) {
+      clearTimeout(providerSaveTimerRef.current)
+      providerSaveTimerRef.current = null
+    }
     if (immediate) {
-      void upsertProvider(next)
+      prevProviderFingerprintRef.current = getProviderFingerprint(next)
+      void upsertProviderRef.current(next).catch(() => {})
     } else {
       providerSaveTimerRef.current = window.setTimeout(() => {
-        void upsertProvider(next)
+        providerSaveTimerRef.current = null
+        prevProviderFingerprintRef.current = getProviderFingerprint(next)
+        void upsertProviderRef.current(next).catch(() => {})
       }, 300)
     }
   }
 
   const scheduleWebdavSave = (patch: Partial<WebDAVConfig>, immediate = false) => {
-    const next = { ...webdavDraft, ...patch }
+    const next = { ...webdavDraftRef.current, ...patch }
+    webdavDraftRef.current = next
     setWebdavDraft(next)
-    if (settingsSaveTimerRef.current) clearTimeout(settingsSaveTimerRef.current)
+    if (settingsSaveTimerRef.current) {
+      clearTimeout(settingsSaveTimerRef.current)
+      settingsSaveTimerRef.current = null
+    }
     if (immediate) {
-      void updateSettings({ webdav: next })
+      void updateSettingsRef.current({ webdav: next }).catch(() => {})
     } else {
       settingsSaveTimerRef.current = window.setTimeout(() => {
-        void updateSettings({ webdav: next })
+        settingsSaveTimerRef.current = null
+        void updateSettingsRef.current({ webdav: next }).catch(() => {})
       }, 350)
+    }
+  }
+
+  const handleRequestPersistStorage = async () => {
+    if (typeof navigator === 'undefined' || !navigator.storage?.persist) {
+      setStorageInfo((prev) => ({
+        ...prev,
+        message: '当前浏览器不支持持久化存储 API，建议定期导出 ZIP 备份。'
+      }))
+      return
+    }
+    setStorageInfo((prev) => ({ ...prev, busy: true, message: undefined }))
+    try {
+      const granted = await navigator.storage.persist()
+      const est = await navigator.storage.estimate?.().catch(() => null)
+      setStorageInfo({
+        supported: true,
+        persisted: granted,
+        usage: est?.usage,
+        quota: est?.quota,
+        busy: false,
+        message: granted
+          ? '已获得浏览器持久化存储授权，本地对话不易被自动清理。'
+          : '浏览器暂未授予持久化权限（可将本站加入主屏幕/书签并定期使用后再试，或定期导出 ZIP 备份）。'
+      })
+    } catch (err) {
+      setStorageInfo((prev) => ({
+        ...prev,
+        busy: false,
+        message: err instanceof Error ? err.message : '申请持久化存储失败'
+      }))
     }
   }
 
@@ -249,12 +413,26 @@ export function SettingsView() {
 
   const handleFetchModels = async () => {
     if (!currentProvider) return
+    const targetId = currentProvider.id
+    const snapshot = { ...currentProvider, models: [...currentProvider.models] }
     setFetchingModels(true)
     setTestResult(null)
     try {
-      await flushProviderDraft(currentProvider)
-      const models = await fetchModels(currentProvider)
-      setProviderDraft((prev) => (prev && prev.id === currentProvider.id ? { ...prev, models } : prev))
+      await flushProviderDraft(snapshot)
+      const models = await getBridge().fetchProviderModels(snapshot)
+      const latestStoreProvider = useAppStore.getState().providers.find((p) => p.id === targetId)
+      const activeDraft = providerDraftRef.current
+      const base =
+        activeDraft && activeDraft.id === targetId
+          ? activeDraft
+          : (latestStoreProvider ?? snapshot)
+      const merged: ProviderConfig = { ...base, models }
+      if (activeDraft && activeDraft.id === targetId) {
+        providerDraftRef.current = merged
+        setProviderDraft(merged)
+      }
+      prevProviderFingerprintRef.current = getProviderFingerprint(merged)
+      await upsertProviderRef.current(merged)
       setTestResult({ ok: true, message: `已拉取 ${models.length} 个可用模型` })
     } catch (err) {
       setTestResult({
@@ -413,12 +591,12 @@ export function SettingsView() {
           <h1 className="whitespace-nowrap text-base font-semibold">应用设置</h1>
         </div>
 
-        <nav className="flex max-w-full flex-wrap items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-1">
+        <nav className="chatone-mobile-scroll-x flex w-full flex-nowrap items-center gap-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)] p-1 @lg:w-auto @lg:max-w-full @lg:flex-wrap">
           {[
             { id: 'providers' as const, label: '模型服务商', icon: Cpu },
             { id: 'search' as const, label: '联网搜索', icon: Globe },
             { id: 'beautify' as const, label: '美化与渲染', icon: Palette },
-            { id: 'general' as const, label: '通用与快捷键', icon: Sliders },
+            { id: 'general' as const, label: isDesktop ? '通用与快捷键' : '通用与关于', icon: Sliders },
             { id: 'backup' as const, label: '备份与同步', icon: Cloud }
           ].map((item) => {
             const Icon = item.icon
@@ -428,7 +606,7 @@ export function SettingsView() {
                 key={item.id}
                 type="button"
                 onClick={() => {
-                  void flushProviderDraft()
+                  void flushProviderDraft().catch(() => {})
                   setTab(item.id)
                 }}
                 className={cn(
@@ -450,20 +628,38 @@ export function SettingsView() {
       <div className="min-h-0 flex-1 overflow-hidden">
         {tab === 'providers' && (
           <div className="flex h-full flex-col overflow-hidden @2xl:flex-row">
-            {/* Providers Sidebar */}
-            <aside className="flex max-h-[230px] shrink-0 flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] @2xl:max-h-none @2xl:w-60 @2xl:border-r @2xl:border-b-0 @3xl:w-64">
-              <div className="flex shrink-0 items-center justify-between border-b border-[var(--border-subtle)] px-3.5 py-2.5">
+            {/* Providers Sidebar (compact grid/dropdown strip on narrow screens) */}
+            <aside className="flex shrink-0 flex-col border-b border-[var(--border-subtle)] bg-[var(--bg-sidebar)] @2xl:w-60 @2xl:border-r @2xl:border-b-0 @3xl:w-64">
+              <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-3.5 py-2.5">
                 <span className="whitespace-nowrap text-xs font-semibold text-[var(--text-secondary)]">服务商列表</span>
-                <button
-                  type="button"
-                  onClick={() => void handleAddCustomProvider()}
-                  className="chatone-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium"
-                >
-                  <Plus className="h-3 w-3 shrink-0" />
-                  自定义
-                </button>
+                <div className="flex items-center gap-2">
+                  <select
+                    aria-label="快速切换服务商"
+                    value={currentProvider?.id ?? ''}
+                    onChange={(e) => {
+                      void flushProviderDraft().catch(() => {})
+                      setSelectedProviderId(e.target.value)
+                      setTestResult(null)
+                    }}
+                    className="h-7 max-w-[160px] rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 text-[11px] outline-none @2xl:hidden"
+                  >
+                    {providers.map((p) => (
+                      <option key={p.id} value={p.id}>
+                        {p.name} ({p.models.length})
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    onClick={() => void handleAddCustomProvider().catch(() => {})}
+                    className="chatone-btn-primary inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 py-1 text-[11px] font-medium"
+                  >
+                    <Plus className="h-3 w-3 shrink-0" />
+                    自定义
+                  </button>
+                </div>
               </div>
-              <div className="min-h-0 flex-1 space-y-1 overflow-y-auto p-2.5">
+              <div className="hidden min-h-0 flex-1 space-y-1 overflow-y-auto p-2.5 @2xl:block">
                 {providers.map((p) => {
                   const active = currentProvider?.id === p.id
                   return (
@@ -471,7 +667,7 @@ export function SettingsView() {
                       key={p.id}
                       type="button"
                       onClick={() => {
-                        void flushProviderDraft()
+                        void flushProviderDraft().catch(() => {})
                         setSelectedProviderId(p.id)
                         setTestResult(null)
                       }}
@@ -499,8 +695,40 @@ export function SettingsView() {
                 })}
               </div>
 
+              {/* Compact horizontal chip strip on narrow screens */}
+              <div className="chatone-mobile-scroll-x flex gap-1.5 px-3 py-2 @2xl:hidden">
+                {providers.map((p) => {
+                  const active = currentProvider?.id === p.id
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        void flushProviderDraft().catch(() => {})
+                        setSelectedProviderId(p.id)
+                        setTestResult(null)
+                      }}
+                      className={cn(
+                        'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] transition',
+                        active
+                          ? 'chatone-accent-pill font-semibold'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)]'
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          'h-1.5 w-1.5 shrink-0 rounded-full',
+                          p.enabled ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-700'
+                        )}
+                      />
+                      <span>{p.name}</span>
+                    </button>
+                  )
+                })}
+              </div>
+
               {/* Global Default Model Picker */}
-              <div className="shrink-0 space-y-2 border-t border-[var(--border-subtle)] p-2.5 @2xl:p-3">
+              <div className="shrink-0 space-y-1.5 border-t border-[var(--border-subtle)] p-2.5 @2xl:space-y-2 @2xl:p-3">
                 <div className="text-[11px] font-semibold text-[var(--text-muted)]">全局默认模型</div>
                 <div className="grid grid-cols-2 gap-2 @2xl:grid-cols-1">
                   <select
@@ -511,7 +739,7 @@ export function SettingsView() {
                       void updateSettings({
                         defaultProviderId: pid,
                         defaultModelId: p?.models[0]?.id ?? ''
-                      })
+                      }).catch(() => {})
                     }}
                     className="h-8 w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-2 text-xs outline-none"
                   >
@@ -525,7 +753,7 @@ export function SettingsView() {
                   </select>
                   <select
                     value={settings.defaultModelId || ''}
-                    onChange={(e) => void updateSettings({ defaultModelId: e.target.value })}
+                    onChange={(e) => void updateSettings({ defaultModelId: e.target.value }).catch(() => {})}
                     className="h-8 w-full min-w-0 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-2 text-xs outline-none"
                   >
                     {(defaultProvider?.models ?? []).map((m) => (
@@ -542,14 +770,31 @@ export function SettingsView() {
             <div className="min-h-0 flex-1 overflow-y-auto p-4 @lg:p-6">
               {currentProvider && (
                 <div className="mx-auto max-w-3xl space-y-6">
+                  {isWeb && (
+                    <details className="rounded-xl border border-amber-400/35 bg-amber-50/70 px-3.5 py-2.5 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
+                      <summary className="cursor-pointer font-medium">
+                        网页版直连说明（浏览器 CORS 跨域限制）
+                      </summary>
+                      <p className="mt-1.5 leading-relaxed text-[11px] opacity-90">
+                        在浏览器网页版中直接请求模型 API 或 WebDAV 会受到目标服务器 CORS 策略约束。若出现连接或跨域报错，请使用已开启 CORS 的中转接口地址，或前往「通用与关于」下载桌面端 / Android 客户端获得完整直连能力。
+                      </p>
+                    </details>
+                  )}
+
                   <section className="chatone-card rounded-2xl p-4 @lg:p-5">
                     <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[var(--border-subtle)] pb-4">
                       <div className="flex min-w-0 flex-1 items-center gap-2">
                         <input
                           type="text"
                           value={currentProvider.name}
+                          onFocus={() => {
+                            providerFocusedRef.current = true
+                          }}
                           onChange={(e) => handleProviderChange({ name: e.target.value })}
-                          onBlur={() => void flushProviderDraft()}
+                          onBlur={() => {
+                            providerFocusedRef.current = false
+                            void flushProviderDraft().catch(() => {})
+                          }}
                           className="min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-1.5 py-0.5 text-base font-semibold outline-none hover:border-[var(--border-subtle)] focus:border-teal-600"
                         />
                         {currentProvider.isBuiltin && (
@@ -571,16 +816,43 @@ export function SettingsView() {
                           />
                           启用服务商
                         </label>
-                        {!currentProvider.isBuiltin && (
-                          <button
-                            type="button"
-                            onClick={() => void deleteProvider(currentProvider.id)}
-                            className="rounded-lg p-1.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
-                            title="删除自定义服务商"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        )}
+                        {!currentProvider.isBuiltin &&
+                          (confirmDeleteProviderId === currentProvider.id ? (
+                            <div className="inline-flex items-center gap-1.5 rounded-lg border border-rose-300/70 bg-rose-50 px-2 py-1 dark:border-rose-500/40 dark:bg-rose-950/60">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const idToDelete = currentProvider.id
+                                  setConfirmDeleteProviderId(null)
+                                  void deleteProvider(idToDelete).catch((err) =>
+                                    setTestResult({
+                                      ok: false,
+                                      message: err instanceof Error ? err.message : '删除服务商失败'
+                                    })
+                                  )
+                                }}
+                                className="whitespace-nowrap text-[11px] font-medium text-rose-600 hover:underline dark:text-rose-300"
+                              >
+                                确认删除
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteProviderId(null)}
+                                className="whitespace-nowrap text-[11px] text-zinc-500 hover:text-zinc-800 dark:text-zinc-400"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmDeleteProviderId(currentProvider.id)}
+                              className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-lg p-1.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                              title="删除自定义服务商"
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          ))}
                       </div>
                     </div>
 
@@ -614,8 +886,14 @@ export function SettingsView() {
                         <input
                           type="url"
                           value={currentProvider.baseUrl}
+                          onFocus={() => {
+                            providerFocusedRef.current = true
+                          }}
                           onChange={(e) => handleProviderChange({ baseUrl: e.target.value })}
-                          onBlur={() => void flushProviderDraft()}
+                          onBlur={() => {
+                            providerFocusedRef.current = false
+                            void flushProviderDraft().catch(() => {})
+                          }}
                           placeholder="https://api.openai.com/v1"
                           className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 font-mono text-xs outline-none focus:border-teal-600"
                         />
@@ -629,8 +907,14 @@ export function SettingsView() {
                           <input
                             type={showApiKey ? 'text' : 'password'}
                             value={currentProvider.apiKey}
+                            onFocus={() => {
+                              providerFocusedRef.current = true
+                            }}
                             onChange={(e) => handleProviderChange({ apiKey: e.target.value })}
-                            onBlur={() => void flushProviderDraft()}
+                            onBlur={() => {
+                              providerFocusedRef.current = false
+                              void flushProviderDraft().catch(() => {})
+                            }}
                             placeholder={
                               currentProvider.protocol === 'ollama'
                                 ? 'Ollama 本地模型可留空'
@@ -802,14 +1086,36 @@ export function SettingsView() {
                                 )}
                               </div>
                             </div>
-                            <button
-                              type="button"
-                              onClick={() => void handleRemoveModel(m.id)}
-                              className="rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
-                              title="移除模型"
-                            >
-                              <Trash2 className="h-3.5 w-3.5" />
-                            </button>
+                            {confirmDeleteModelId === m.id ? (
+                              <div className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-rose-300/70 bg-rose-50 px-2 py-0.5 dark:border-rose-500/40 dark:bg-rose-950/60">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDeleteModelId(null)
+                                    void handleRemoveModel(m.id).catch(() => {})
+                                  }}
+                                  className="whitespace-nowrap text-[11px] font-medium text-rose-600 hover:underline dark:text-rose-300"
+                                >
+                                  确认移除
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDeleteModelId(null)}
+                                  className="whitespace-nowrap text-[11px] text-zinc-500 hover:text-zinc-800 dark:text-zinc-400"
+                                >
+                                  取消
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteModelId(m.id)}
+                                className="inline-flex min-w-7 min-h-7 shrink-0 items-center justify-center rounded-md p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                                title="移除模型"
+                              >
+                                <Trash2 className="h-3.5 w-3.5" />
+                              </button>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -859,12 +1165,16 @@ export function SettingsView() {
                     <input
                       type="password"
                       value={tavilyKeyDraft}
+                      onFocus={() => {
+                        tavilyFocusedRef.current = true
+                      }}
                       onChange={(e) => setTavilyKeyDraft(e.target.value)}
-                      onBlur={() =>
+                      onBlur={() => {
+                        tavilyFocusedRef.current = false
                         void updateSettings({
                           webSearch: { ...settings.webSearch, tavilyApiKey: tavilyKeyDraft }
-                        })
-                      }
+                        }).catch(() => {})
+                      }}
                       placeholder="tvly-..."
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
@@ -879,12 +1189,16 @@ export function SettingsView() {
                     <input
                       type="url"
                       value={searxngUrlDraft}
+                      onFocus={() => {
+                        searxngFocusedRef.current = true
+                      }}
                       onChange={(e) => setSearxngUrlDraft(e.target.value)}
-                      onBlur={() =>
+                      onBlur={() => {
+                        searxngFocusedRef.current = false
                         void updateSettings({
                           webSearch: { ...settings.webSearch, searxngUrl: searxngUrlDraft }
-                        })
-                      }
+                        }).catch(() => {})
+                      }}
                       placeholder="https://searx.example.com"
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
@@ -1014,253 +1328,369 @@ export function SettingsView() {
                     />
                   </label>
 
-                  <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+                  {isDesktop && (
+                    <>
+                      <label className="flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 p-3 dark:border-zinc-800">
+                        <div>
+                          <div className="font-medium">关闭窗口时最小化到系统托盘</div>
+                          <div className="text-[11px] text-zinc-500">
+                            保持后台连接与全局快捷键随时唤醒
+                          </div>
+                        </div>
+                        <input
+                          type="checkbox"
+                          checked={settings.minimizeToTray}
+                          onChange={(e) =>
+                            void updateSettings({ minimizeToTray: e.target.checked }).catch(() => {})
+                          }
+                          className="h-4 w-4 rounded accent-teal-600"
+                        />
+                      </label>
+
+                      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1.5 block font-medium text-zinc-500">
+                            全局唤起快捷键（失焦保存）
+                          </label>
+                          <input
+                            type="text"
+                            value={shortcutDraft}
+                            onFocus={() => {
+                              shortcutFocusedRef.current = true
+                            }}
+                            onChange={(e) => setShortcutDraft(e.target.value)}
+                            onBlur={async () => {
+                              shortcutFocusedRef.current = false
+                              const normalized = shortcutDraft.trim() || 'CommandOrControl+Shift+Space'
+                              if (normalized !== settings.globalShortcut) {
+                                await updateSettings({ globalShortcut: normalized }).catch(() => {})
+                                const info = await getBridge().getPlatformInfo().catch(() => null)
+                                if (info) setPlatformInfo(info)
+                              }
+                            }}
+                            placeholder="CommandOrControl+Shift+Space"
+                            className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                          />
+                          {platformInfo?.shortcutError && (
+                            <div className="mt-1.5 flex items-start gap-1 text-[11px] text-amber-600 dark:text-amber-400">
+                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                              <span>{platformInfo.shortcutError}</span>
+                            </div>
+                          )}
+                        </div>
+
+                        <div>
+                          <label className="mb-1.5 block font-medium text-zinc-500">
+                            HTTP/SOCKS 代理地址（失焦保存）
+                          </label>
+                          <input
+                            type="text"
+                            value={proxyDraft}
+                            onFocus={() => {
+                              proxyFocusedRef.current = true
+                            }}
+                            onChange={(e) => setProxyDraft(e.target.value)}
+                            onBlur={() => {
+                              proxyFocusedRef.current = false
+                              if (proxyDraft.trim() !== (settings.proxyUrl || '')) {
+                                void updateSettings({ proxyUrl: proxyDraft.trim() }).catch(() => {})
+                              }
+                            }}
+                            placeholder="http://127.0.0.1:7890"
+                            className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                          />
+                        </div>
+                      </div>
+                    </>
+                  )}
+                </div>
+              </section>
+
+              {/* App Updates / Web PWA Status Card */}
+              {isWeb ? (
+                <section className="chatone-card rounded-2xl p-4 @lg:p-6 space-y-4">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
                     <div>
-                      <div className="font-medium">关闭窗口时最小化到系统托盘</div>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Globe className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                        <h2 className="text-sm font-semibold">
+                          网页版（{isPwa ? 'PWA 独立应用' : 'Web / PWA'}）
+                        </h2>
+                        <span className="rounded-md bg-[var(--bg-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                          v{appUpdate.currentVersion || platformInfo?.version || '1.0.0'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-zinc-500">
+                        刷新页面或通过 PWA 自动获取最新网页版；本地对话与设置保存在当前浏览器存储中，建议开启持久化存储并定期导出 ZIP 备份。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void getBridge()
+                          .openExternal(GITHUB_RELEASES_PAGE)
+                          .catch(() => {})
+                      }
+                      className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border border-zinc-200 px-3 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      下载桌面版 / Android 客户端
+                    </button>
+                  </div>
+
+                  <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/40 p-3.5 text-xs space-y-2.5">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex items-center gap-2">
+                        {storageInfo.persisted ? (
+                          <ShieldCheck className="h-4 w-4 shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        ) : (
+                          <HardDrive className="h-4 w-4 shrink-0 text-zinc-500" />
+                        )}
+                        <div>
+                          <div className="font-medium text-[var(--text-primary)]">
+                            浏览器本地持久化存储：
+                            <span
+                              className={cn(
+                                'ml-1',
+                                storageInfo.persisted === true
+                                  ? 'text-emerald-600 dark:text-emerald-400'
+                                  : 'text-amber-600 dark:text-amber-400'
+                              )}
+                            >
+                              {storageInfo.persisted === true
+                                ? '已授权'
+                                : storageInfo.persisted === false
+                                  ? '未授权'
+                                  : '未知'}
+                            </span>
+                          </div>
+                          {storageInfo.usage !== undefined && storageInfo.quota !== undefined && (
+                            <div className="text-[11px] text-zinc-500">
+                              估算已用空间：{formatBytes(storageInfo.usage)} /{' '}
+                              {formatBytes(storageInfo.quota)}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={storageInfo.busy || storageInfo.persisted === true}
+                        onClick={() => void handleRequestPersistStorage()}
+                        className="chatone-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
+                      >
+                        {storageInfo.busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                        {storageInfo.persisted === true
+                          ? '已保护本地数据'
+                          : '申请浏览器持久化存储'}
+                      </button>
+                    </div>
+                    {storageInfo.message && (
+                      <p className="text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                        {storageInfo.message}
+                      </p>
+                    )}
+                  </div>
+                </section>
+              ) : (
+                <section className="chatone-card rounded-2xl p-4 @lg:p-6">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <ArrowUpCircle className="h-4 w-4 text-teal-600 dark:text-teal-400" />
+                        <h2 className="text-sm font-semibold">应用版本与自动更新</h2>
+                        <span className="rounded-md bg-[var(--bg-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
+                          v{appUpdate.currentVersion || platformInfo?.version || '1.0.0'}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs text-zinc-500">
+                        通过 GitHub Releases 检测新版本，支持 Windows/macOS/Linux 与 Android APK 应用内下载更新。
+                      </p>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={
+                          appUpdate.stage === 'checking' ||
+                          appUpdate.stage === 'downloading' ||
+                          appUpdate.stage === 'installing'
+                        }
+                        onClick={() => {
+                          setUpdateInstallErr(null)
+                          void checkForUpdates(true).catch((err) => {
+                            setUpdateInstallErr(
+                              err instanceof Error ? err.message : '检查更新失败'
+                            )
+                          })
+                        }}
+                        className="chatone-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
+                      >
+                        {appUpdate.stage === 'checking' ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <RefreshCw className="h-3.5 w-3.5" />
+                        )}
+                        {appUpdate.stage === 'checking' ? '正在检查...' : '检查更新'}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void getBridge()
+                            .openExternal(appUpdate.releaseUrl || GITHUB_RELEASES_PAGE)
+                            .catch(() => {})
+                        }
+                        className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        发布页
+                      </button>
+                    </div>
+                  </div>
+
+                  <label className="mt-4 flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+                    <div>
+                      <div className="font-medium">自动检查新版本（启动及每 24 小时）</div>
                       <div className="text-[11px] text-zinc-500">
-                        保持后台连接与全局快捷键随时唤醒
+                        启动后及每 24 小时静默检测 GitHub Releases 是否有新版可用，不自动下载大体积安装包
                       </div>
                     </div>
                     <input
                       type="checkbox"
-                      checked={settings.minimizeToTray}
-                      onChange={(e) => void updateSettings({ minimizeToTray: e.target.checked })}
+                      checked={settings.autoCheckUpdates !== false}
+                      onChange={(e) =>
+                        void updateSettings({ autoCheckUpdates: e.target.checked }).catch(() => {})
+                      }
                       className="h-4 w-4 rounded accent-teal-600"
                     />
                   </label>
 
-                  <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
-                    <div>
-                      <label className="mb-1.5 block font-medium text-zinc-500">
-                        全局唤起快捷键（失焦保存）
-                      </label>
-                      <input
-                        type="text"
-                        value={shortcutDraft}
-                        onChange={(e) => setShortcutDraft(e.target.value)}
-                        onBlur={async () => {
-                          const normalized = shortcutDraft.trim() || 'CommandOrControl+Shift+Space'
-                          if (normalized !== settings.globalShortcut) {
-                            await updateSettings({ globalShortcut: normalized })
-                            const info = await getBridge().getPlatformInfo().catch(() => null)
-                            if (info) setPlatformInfo(info)
-                          }
-                        }}
-                        placeholder="CommandOrControl+Shift+Space"
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
-                      />
-                      {platformInfo?.shortcutError && (
-                        <div className="mt-1.5 flex items-start gap-1 text-[11px] text-amber-600 dark:text-amber-400">
-                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                          <span>{platformInfo.shortcutError}</span>
-                        </div>
-                      )}
-                    </div>
+                  <div className="mt-3 space-y-3 text-xs">
+                    {appUpdate.checkedAt && (
+                      <div className="text-[11px] text-zinc-400">
+                        上次检查：{formatTime(appUpdate.checkedAt)}
+                        {appUpdate.mode ? ` · 通道：${appUpdate.mode}` : ''}
+                      </div>
+                    )}
 
-                    <div>
-                      <label className="mb-1.5 block font-medium text-zinc-500">
-                        HTTP/SOCKS 代理地址（失焦保存）
-                      </label>
-                      <input
-                        type="text"
-                        value={proxyDraft}
-                        onChange={(e) => setProxyDraft(e.target.value)}
-                        onBlur={() => {
-                          if (proxyDraft.trim() !== (settings.proxyUrl || '')) {
-                            void updateSettings({ proxyUrl: proxyDraft.trim() })
-                          }
-                        }}
-                        placeholder="http://127.0.0.1:7890"
-                        className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
-                      />
-                    </div>
-                  </div>
-                </div>
-              </section>
-
-              {/* App Updates (GitHub Releases) */}
-              <section className="chatone-card rounded-2xl p-4 @lg:p-6">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <ArrowUpCircle className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-                      <h2 className="text-sm font-semibold">应用版本与自动更新</h2>
-                      <span className="rounded-md bg-[var(--bg-muted)] px-2 py-0.5 font-mono text-[11px] text-[var(--text-secondary)]">
-                        v{appUpdate.currentVersion || platformInfo?.version || '1.0.0'}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-xs text-zinc-500">
-                      通过 GitHub Releases 检测新版本，支持 Windows/macOS/Linux 与 Android APK 应用内下载更新。
-                    </p>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={
-                        appUpdate.stage === 'checking' ||
-                        appUpdate.stage === 'downloading' ||
-                        appUpdate.stage === 'installing'
-                      }
-                      onClick={() => {
-                        setUpdateInstallErr(null)
-                        void checkForUpdates(true)
-                      }}
-                      className="chatone-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
-                    >
-                      {appUpdate.stage === 'checking' ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <RefreshCw className="h-3.5 w-3.5" />
-                      )}
-                      {appUpdate.stage === 'checking' ? '正在检查...' : '检查更新'}
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void getBridge().openExternal(
-                          appUpdate.releaseUrl || GITHUB_RELEASES_PAGE
-                        )
-                      }
-                      className="inline-flex h-8 shrink-0 items-center gap-1 rounded-lg border border-zinc-200 px-2.5 text-xs font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
-                    >
-                      <ExternalLink className="h-3.5 w-3.5" />
-                      发布页
-                    </button>
-                  </div>
-                </div>
-
-                <label className="mt-4 flex cursor-pointer items-center justify-between rounded-xl border border-zinc-200 p-3 text-xs dark:border-zinc-800">
-                  <div>
-                    <div className="font-medium">自动检查新版本（启动及每 24 小时）</div>
-                    <div className="text-[11px] text-zinc-500">
-                      启动后及每 24 小时静默检测 GitHub Releases 是否有新版可用，不自动下载大体积安装包
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={settings.autoCheckUpdates !== false}
-                    onChange={(e) => void updateSettings({ autoCheckUpdates: e.target.checked })}
-                    className="h-4 w-4 rounded accent-teal-600"
-                  />
-                </label>
-
-                <div className="mt-3 space-y-3 text-xs">
-                  {appUpdate.checkedAt && (
-                    <div className="text-[11px] text-zinc-400">
-                      上次检查：{formatTime(appUpdate.checkedAt)}
-                      {appUpdate.mode ? ` · 通道：${appUpdate.mode}` : ''}
-                    </div>
-                  )}
-
-                  {appUpdate.stage === 'up-to-date' && (
-                    <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
-                      <Check className="h-4 w-4 shrink-0" />
-                      <span>
-                        当前已是最新版本 (v{appUpdate.latestVersion || appUpdate.currentVersion})
-                      </span>
-                    </div>
-                  )}
-
-                  {(appUpdate.stage === 'available' ||
-                    appUpdate.stage === 'downloading' ||
-                    appUpdate.stage === 'downloaded' ||
-                    appUpdate.stage === 'installing') && (
-                    <div className="space-y-3 rounded-xl border border-amber-300/70 bg-amber-50/60 p-3.5 dark:border-amber-500/30 dark:bg-amber-500/10">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <div className="font-semibold text-amber-900 dark:text-amber-200">
-                          发现新版本 v{appUpdate.latestVersion}
-                        </div>
-                        <span className="text-[11px] text-amber-700 dark:text-amber-300">
-                          {appUpdate.stage === 'downloaded'
-                            ? '安装包已就绪'
-                            : appUpdate.stage === 'downloading'
-                              ? `下载中 ${appUpdate.progressPercent ?? 0}%`
-                              : appUpdate.stage === 'installing'
-                                ? '正在拉起安装程序...'
-                                : '可立即下载更新'}
+                    {appUpdate.stage === 'up-to-date' && (
+                      <div className="flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50/70 px-3.5 py-2.5 text-emerald-800 dark:border-emerald-500/30 dark:bg-emerald-500/10 dark:text-emerald-300">
+                        <Check className="h-4 w-4 shrink-0" />
+                        <span>
+                          当前已是最新版本 (v{appUpdate.latestVersion || appUpdate.currentVersion})
                         </span>
                       </div>
+                    )}
 
-                      {appUpdate.releaseNotes && (
-                        <div className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-amber-200/70 bg-white/75 p-2.5 text-[11px] leading-relaxed text-zinc-700 dark:border-amber-500/20 dark:bg-zinc-900/70 dark:text-zinc-300">
-                          {appUpdate.releaseNotes}
-                        </div>
-                      )}
-
-                      {appUpdate.stage === 'downloading' && (
-                        <div className="space-y-1.5">
-                          <div className="h-2 w-full overflow-hidden rounded-full bg-amber-200/80 dark:bg-amber-950/60">
-                            <div
-                              className="h-full rounded-full bg-teal-600 transition-all duration-200"
-                              style={{ width: `${appUpdate.progressPercent ?? 0}%` }}
-                            />
+                    {(appUpdate.stage === 'available' ||
+                      appUpdate.stage === 'downloading' ||
+                      appUpdate.stage === 'downloaded' ||
+                      appUpdate.stage === 'installing') && (
+                      <div className="space-y-3 rounded-xl border border-amber-300/70 bg-amber-50/60 p-3.5 dark:border-amber-500/30 dark:bg-amber-500/10">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="font-semibold text-amber-900 dark:text-amber-200">
+                            发现新版本 v{appUpdate.latestVersion}
                           </div>
-                          <div className="flex justify-end">
+                          <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                            {appUpdate.stage === 'downloaded'
+                              ? '安装包已就绪'
+                              : appUpdate.stage === 'downloading'
+                                ? `下载中 ${appUpdate.progressPercent ?? 0}%`
+                                : appUpdate.stage === 'installing'
+                                  ? '正在拉起安装程序...'
+                                  : '可立即下载更新'}
+                          </span>
+                        </div>
+
+                        {appUpdate.releaseNotes && (
+                          <div className="max-h-36 overflow-y-auto whitespace-pre-wrap rounded-lg border border-amber-200/70 bg-white/75 p-2.5 text-[11px] leading-relaxed text-zinc-700 dark:border-amber-500/20 dark:bg-zinc-900/70 dark:text-zinc-300">
+                            {appUpdate.releaseNotes}
+                          </div>
+                        )}
+
+                        {appUpdate.stage === 'downloading' && (
+                          <div className="space-y-1.5">
+                            <div className="h-2 w-full overflow-hidden rounded-full bg-amber-200/80 dark:bg-amber-950/60">
+                              <div
+                                className="h-full rounded-full bg-teal-600 transition-all duration-200"
+                                style={{ width: `${appUpdate.progressPercent ?? 0}%` }}
+                              />
+                            </div>
+                            <div className="flex justify-end">
+                              <button
+                                type="button"
+                                onClick={() => void cancelUpdateDownload().catch(() => {})}
+                                className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                              >
+                                <X className="h-3 w-3" />
+                                取消下载
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {appUpdate.stage === 'available' && (
+                          <div className="flex flex-wrap items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => void cancelUpdateDownload()}
-                              className="inline-flex items-center gap-1 rounded-lg border border-zinc-300 bg-white px-2.5 py-1 text-[11px] font-medium text-zinc-700 hover:bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-800 dark:text-zinc-200"
+                              onClick={() => {
+                                setUpdateInstallErr(null)
+                                void downloadUpdate().catch((err) => {
+                                  setUpdateInstallErr(
+                                    err instanceof Error ? err.message : '下载更新失败'
+                                  )
+                                })
+                              }}
+                              className="chatone-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
                             >
-                              <X className="h-3 w-3" />
-                              取消下载
+                              <Download className="h-3.5 w-3.5" />
+                              下载更新包
                             </button>
                           </div>
-                        </div>
-                      )}
+                        )}
 
-                      {appUpdate.stage === 'available' && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setUpdateInstallErr(null)
-                              void downloadUpdate()
-                            }}
-                            className="chatone-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
-                          >
-                            <Download className="h-3.5 w-3.5" />
-                            下载更新包
-                          </button>
-                        </div>
-                      )}
-
-                      {appUpdate.stage === 'downloaded' && (
-                        <div className="flex flex-wrap items-center gap-2">
-                          <button
-                            type="button"
-                            onClick={async () => {
-                              setUpdateInstallErr(null)
-                              const res = await installUpdate()
-                              if (!res.ok && res.error) {
-                                setUpdateInstallErr(res.error)
-                              }
-                            }}
-                            className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
-                          >
-                            <ArrowUpCircle className="h-3.5 w-3.5" />
-                            立即安装更新
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  )}
-
-                  {(appUpdate.stage === 'error' || updateInstallErr) && (
-                    <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/75 px-3.5 py-2.5 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
-                      <div className="min-w-0 flex-1 break-words">
-                        {updateInstallErr || appUpdate.error || '更新检查失败'}
+                        {appUpdate.stage === 'downloaded' && (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <button
+                              type="button"
+                              onClick={async () => {
+                                setUpdateInstallErr(null)
+                                try {
+                                  const res = await installUpdate()
+                                  if (!res.ok && res.error) {
+                                    setUpdateInstallErr(res.error)
+                                  }
+                                } catch (err) {
+                                  setUpdateInstallErr(
+                                    err instanceof Error ? err.message : '安装更新失败'
+                                  )
+                                }
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-medium text-white hover:bg-emerald-500"
+                            >
+                              <ArrowUpCircle className="h-3.5 w-3.5" />
+                              立即安装更新
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    </div>
-                  )}
-                </div>
-              </section>
+                    )}
+
+                    {(appUpdate.stage === 'error' || updateInstallErr) && (
+                      <div className="flex items-start gap-2 rounded-xl border border-rose-200 bg-rose-50/75 px-3.5 py-2.5 text-rose-700 dark:border-rose-500/30 dark:bg-rose-500/10 dark:text-rose-300">
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                        <div className="min-w-0 flex-1 break-words">
+                          {updateInstallErr || appUpdate.error || '更新检查失败'}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                </section>
+              )}
 
               {platformInfo && (
                 <div className="chatone-card rounded-xl px-4 py-3 text-xs text-[var(--text-muted)]">
-                  运行环境：{platformInfo.platform} ({platformInfo.arch}) · v
+                  运行环境：{runtimeKind} ({platformInfo.platform} / {platformInfo.arch}) · v
                   {platformInfo.version}
                 </div>
               )}
@@ -1289,9 +1719,9 @@ export function SettingsView() {
 
               {/* Local ZIP Backup */}
               <section className="chatone-card rounded-2xl p-5">
-                <h2 className="text-sm font-semibold">本地 ZIP 全量备份与恢复</h2>
+                <h2 className="text-sm font-semibold">本地备份与恢复（ZIP / 配对 JSON）</h2>
                 <p className="mt-1 text-xs text-zinc-500">
-                  将设置、服务商、预设、对话记录、知识库与 MCP 配置打包为 ZIP 归档。
+                  将设置、服务商、预设、对话记录、知识库与 MCP 配置打包为 ZIP 归档；导入时自动识别完整 ZIP 备份或桌面端配对 JSON。
                 </p>
                 <div className="mt-4 flex flex-wrap gap-2.5">
                   <button
@@ -1310,14 +1740,14 @@ export function SettingsView() {
                     className="inline-flex items-center gap-1.5 rounded-xl border border-zinc-200 px-4 py-2 text-xs font-medium text-zinc-700 hover:bg-zinc-50 disabled:opacity-50 dark:border-zinc-700 dark:text-zinc-200 dark:hover:bg-zinc-800"
                   >
                     <HardDriveUpload className="h-3.5 w-3.5" />
-                    导入 ZIP 备份 / 配对 JSON
+                    导入 ZIP / 配对 JSON
                   </button>
                 </div>
               </section>
 
               {/* WebDAV / 坚果云 */}
               <section className="chatone-card rounded-2xl p-5">
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-semibold">WebDAV 云同步 (支持坚果云)</h2>
                     <p className="mt-0.5 text-xs text-zinc-500">
@@ -1331,14 +1761,31 @@ export function SettingsView() {
                   )}
                 </div>
 
+                {isWeb && (
+                  <details className="mt-3 rounded-xl border border-amber-400/35 bg-amber-50/70 px-3 py-2 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
+                    <summary className="cursor-pointer font-medium">
+                      网页版 WebDAV 跨域提示
+                    </summary>
+                    <p className="mt-1 text-[11px] leading-relaxed opacity-90">
+                      多数网盘 WebDAV 服务（如坚果云）未对浏览器开放 CORS。网页版请改用支持 CORS 的反代地址，或下载桌面端 / Android 客户端进行云同步。
+                    </p>
+                  </details>
+                )}
+
                 <div className="mt-4 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
                   <div>
                     <label className="mb-1 block font-medium text-zinc-500">WebDAV 地址</label>
                     <input
                       type="url"
                       value={webdavDraft.url}
+                      onFocus={() => {
+                        webdavFocusedRef.current = true
+                      }}
                       onChange={(e) => scheduleWebdavSave({ url: e.target.value })}
-                      onBlur={() => scheduleWebdavSave({}, true)}
+                      onBlur={() => {
+                        webdavFocusedRef.current = false
+                        scheduleWebdavSave({}, true)
+                      }}
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
                   </div>
@@ -1347,8 +1794,14 @@ export function SettingsView() {
                     <input
                       type="text"
                       value={webdavDraft.remotePath}
+                      onFocus={() => {
+                        webdavFocusedRef.current = true
+                      }}
                       onChange={(e) => scheduleWebdavSave({ remotePath: e.target.value })}
-                      onBlur={() => scheduleWebdavSave({}, true)}
+                      onBlur={() => {
+                        webdavFocusedRef.current = false
+                        scheduleWebdavSave({}, true)
+                      }}
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
                   </div>
@@ -1357,8 +1810,14 @@ export function SettingsView() {
                     <input
                       type="text"
                       value={webdavDraft.username}
+                      onFocus={() => {
+                        webdavFocusedRef.current = true
+                      }}
                       onChange={(e) => scheduleWebdavSave({ username: e.target.value })}
-                      onBlur={() => scheduleWebdavSave({}, true)}
+                      onBlur={() => {
+                        webdavFocusedRef.current = false
+                        scheduleWebdavSave({}, true)
+                      }}
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
                   </div>
@@ -1367,8 +1826,14 @@ export function SettingsView() {
                     <input
                       type="password"
                       value={webdavDraft.password}
+                      onFocus={() => {
+                        webdavFocusedRef.current = true
+                      }}
                       onChange={(e) => scheduleWebdavSave({ password: e.target.value })}
-                      onBlur={() => scheduleWebdavSave({}, true)}
+                      onBlur={() => {
+                        webdavFocusedRef.current = false
+                        scheduleWebdavSave({}, true)
+                      }}
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
                     />
                   </div>
@@ -1400,22 +1865,13 @@ export function SettingsView() {
               <section className="chatone-card rounded-2xl p-5">
                 <div className="flex items-center gap-2">
                   <Smartphone className="h-4 w-4 text-teal-600 dark:text-teal-400" />
-                  <h2 className="text-sm font-semibold">桌面 / 移动端配对同步 (Mobile Pairing)</h2>
+                  <h2 className="text-sm font-semibold">桌面 / 移动端配对导出 (Mobile Pairing)</h2>
                 </div>
                 <p className="mt-1 text-xs text-zinc-500">
-                  桌面端可导出包含服务商接口与预设配置的 JSON 文件；移动端可直接一键导入该配对 JSON 或完整 ZIP 备份。
+                  生成仅含服务商接口与预设配置的轻量 JSON 配对文件，便于迁移到另一台设备；如需导入配对文件，请直接使用上方「导入 ZIP / 配对 JSON」。
                 </p>
 
                 <div className="mt-4 flex flex-wrap gap-2.5">
-                  <button
-                    type="button"
-                    disabled={backupBusy}
-                    onClick={() => void handleImportZip()}
-                    className="chatone-btn-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-medium disabled:opacity-50"
-                  >
-                    <HardDriveUpload className="h-3.5 w-3.5" />
-                    导入桌面端配对 JSON / ZIP 备份
-                  </button>
                   <button
                     type="button"
                     disabled={backupBusy}

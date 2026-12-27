@@ -1,26 +1,106 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
-import mermaid from 'mermaid'
 import { Check, Code2, Copy, Download, Eye, RefreshCw, X } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
 import { cn, uid } from '@/lib/utils'
 
+type MermaidApi = typeof import('mermaid').default
+
+let mermaidPromise: Promise<MermaidApi> | null = null
+
+function loadMermaid(): Promise<MermaidApi> {
+  if (!mermaidPromise) {
+    mermaidPromise = import('mermaid')
+      .then((mod) => mod.default)
+      .catch((err) => {
+        mermaidPromise = null
+        throw err
+      })
+  }
+  return mermaidPromise
+}
+
+const FORBIDDEN_SVG_TAGS = new Set([
+  'script',
+  'foreignobject',
+  'iframe',
+  'object',
+  'embed',
+  'applet',
+  'meta',
+  'link',
+  'base'
+])
+
+function sanitizeSvgNode(node: Node): void {
+  for (const child of Array.from(node.childNodes)) {
+    if (child.nodeType === Node.COMMENT_NODE) {
+      child.parentNode?.removeChild(child)
+      continue
+    }
+    if (child.nodeType !== Node.ELEMENT_NODE) continue
+    const el = child as Element
+    const localTag = (el.localName || el.tagName).toLowerCase()
+    if (FORBIDDEN_SVG_TAGS.has(localTag)) {
+      el.parentNode?.removeChild(el)
+      continue
+    }
+    for (const attr of Array.from(el.attributes)) {
+      const name = attr.name.toLowerCase()
+      const localName = (attr.localName || attr.name).toLowerCase()
+      if (name.startsWith('on')) {
+        el.removeAttribute(attr.name)
+        continue
+      }
+      if (localName === 'href') {
+        const cleaned = attr.value.replace(/[\u0000-\u0020\u007f-\u009f]+/g, '')
+        if (!cleaned.startsWith('#')) {
+          el.removeAttribute(attr.name)
+        }
+        continue
+      }
+      if (name === 'style' && /url\s*\(|@import|expression\s*\(|javascript:|vbscript:/i.test(attr.value)) {
+        el.removeAttribute(attr.name)
+      }
+    }
+    if (localTag === 'style' && el.textContent) {
+      el.textContent = el.textContent
+        .replace(/@import[^;]*;?/gi, '')
+        .replace(/url\s*\(\s*["']?(?!#)[^)]*\)/gi, 'none')
+        .replace(/(?:javascript|vbscript)\s*:/gi, 'invalid:')
+      continue
+    }
+    sanitizeSvgNode(el)
+  }
+}
+
 function sanitizeSvgMarkup(svg: string): string {
-  return svg
-    .replace(/<script[\s\S]*?<\/script>/gi, '')
-    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/javascript:/gi, '')
+  if (!svg || typeof DOMParser === 'undefined') return ''
+  const doc = new DOMParser().parseFromString(svg, 'image/svg+xml')
+  if (doc.querySelector('parsererror')) return ''
+  const root = doc.documentElement
+  if (!root || (root.localName || root.tagName).toLowerCase() !== 'svg') return ''
+  sanitizeSvgNode(root)
+  return new XMLSerializer().serializeToString(root)
 }
 
 function buildHtmlSrcDoc(code: string, isDark: boolean): string {
   const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;" />`
   const trimmed = code.trim()
-  if (/<!doctype|<html/i.test(trimmed)) {
-    if (/<head>/i.test(trimmed)) {
-      return trimmed.replace(/<head>/i, `<head>\n${cspMeta}`)
+  if (/<!doctype|<html\b/i.test(trimmed)) {
+    if (/<head\b[^>]*>/i.test(trimmed)) {
+      return trimmed.replace(
+        /<head\b([^>]*)>/i,
+        (_match, attrs: string) => `<head${attrs}>\n${cspMeta}`
+      )
     }
-    return trimmed
+    if (/<html\b[^>]*>/i.test(trimmed)) {
+      return trimmed.replace(
+        /<html\b([^>]*)>/i,
+        (_match, attrs: string) => `<html${attrs}>\n<head>${cspMeta}</head>`
+      )
+    }
+    return `${cspMeta}\n${trimmed}`
   }
   return `<!doctype html>
 <html>
@@ -124,11 +204,14 @@ export const ArtifactDrawer: React.FC = () => {
     const renderDiagram = async () => {
       try {
         setMermaidError(null)
+        const mermaid = await loadMermaid()
+        if (cancelled) return
         mermaid.initialize({
           startOnLoad: false,
           theme: isDark ? 'dark' : 'default',
           securityLevel: 'strict',
-          suppressErrorRendering: true
+          suppressErrorRendering: true,
+          htmlLabels: false
         })
         const { svg } = await mermaid.render(tempId, artifact.code)
         if (!cancelled) {
@@ -186,7 +269,13 @@ export const ArtifactDrawer: React.FC = () => {
   }
 
   return (
-    <aside className="max-2xl:absolute max-2xl:right-0 max-2xl:top-0 max-2xl:bottom-0 flex h-full w-[420px] max-w-[calc(100vw-64px)] 2xl:max-w-[42vw] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl 2xl:shadow-none z-[42]">
+    <>
+      <div
+        className="fixed inset-0 z-[41] bg-black/40 backdrop-blur-[1px] 2xl:hidden"
+        onClick={closeArtifact}
+        aria-hidden="true"
+      />
+      <aside className="max-2xl:fixed max-2xl:right-0 max-2xl:top-0 max-2xl:bottom-0 flex h-full w-full max-w-[95vw] md:max-w-[540px] 2xl:w-[420px] 2xl:max-w-[42vw] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl 2xl:shadow-none z-[42] chatone-safe-top chatone-safe-bottom">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="min-w-0 flex-1">
@@ -299,5 +388,6 @@ export const ArtifactDrawer: React.FC = () => {
         )}
       </div>
     </aside>
+    </>
   )
 }

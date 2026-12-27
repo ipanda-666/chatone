@@ -15,9 +15,9 @@ def computeVersionCode = { String ver ->
         int major = parts.size() > 0 ? parts[0].toInteger() : 1
         int minor = parts.size() > 1 ? parts[1].toInteger() : 0
         int patch = parts.size() > 2 ? parts[2].toInteger() : 0
-        return Math.max(1, major * 10000 + minor * 100 + patch)
+        return Math.max(1, major * 1_000_000 + minor * 1_000 + patch)
     } catch (Exception ignored) {
-        return 10000
+        return 1_000_000
     }
 }
 def releaseVersionCodeProp = project.findProperty('CHATONE_VERSION_CODE') ?: System.getenv('CHATONE_VERSION_CODE')
@@ -51,7 +51,8 @@ android {
                 storePassword ksPass.toString()
                 keyAlias ksAlias.toString()
                 keyPassword ksKeyPass.toString()
-                enableV1Signing true
+                // V1 (JAR) signing is unnecessary for minSdkVersion >= 26 (Android 8.0+)
+                // enableV1Signing true
                 enableV2Signing true
                 enableV3Signing true
             }

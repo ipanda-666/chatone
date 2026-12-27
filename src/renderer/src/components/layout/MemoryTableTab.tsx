@@ -1,4 +1,4 @@
-import React, { useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   ChevronDown,
@@ -6,6 +6,7 @@ import {
   Download,
   Loader2,
   Maximize2,
+  Pencil,
   Plus,
   RefreshCw,
   Settings2,
@@ -42,6 +43,14 @@ function summarizeRowPreview(table: MemoryTable, cells: Record<string, string>):
   return firstVal ? firstVal.slice(0, 32) : '（空行）'
 }
 
+interface PendingCellPatch {
+  convId: string
+  tableId: string
+  rowId: string
+  colId: string
+  value: string
+}
+
 export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) => {
   const settings = useAppStore((s) => s.settings)
   const providers = useAppStore((s) => s.providers)
@@ -54,12 +63,20 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
   const undoCount = useAppStore((s) =>
     conversation ? (s.memoryTableUndoByConv[conversation.id]?.length ?? 0) : 0
   )
+  const lastUndo = useAppStore((s) => {
+    if (!conversation) return undefined
+    const stack = s.memoryTableUndoByConv[conversation.id]
+    return stack && stack.length > 0 ? stack[stack.length - 1] : undefined
+  })
   const bgStatus = useAppStore((s) =>
     conversation ? s.memoryTableStatusByConv[conversation.id] : undefined
   )
 
+  const convId = conversation?.id ?? null
   const [selectedTableId, setSelectedTableId] = useState<string | null>(null)
   const [editingRowId, setEditingRowId] = useState<string | null>(null)
+  const [renamingTableId, setRenamingTableId] = useState<string | null>(null)
+  const [renameDraft, setRenameDraft] = useState('')
   const [colEditorOpen, setColEditorOpen] = useState(false)
   const [newColName, setNewColName] = useState('')
   const [newColType, setNewColType] = useState<MemoryTableColumnType>('text')
@@ -67,10 +84,90 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
   const [updating, setUpdating] = useState(false)
   const [pendingOps, setPendingOps] = useState<MemoryTableDiffOp[]>([])
   const [pendingCursorMsgId, setPendingCursorMsgId] = useState<string | undefined>(undefined)
+  const [pendingBatchInfo, setPendingBatchInfo] = useState<{
+    hasMore: boolean
+    remainingCount: number
+  } | null>(null)
   const [selectedOpIds, setSelectedOpIds] = useState<Record<string, boolean>>({})
+  const [cellDrafts, setCellDrafts] = useState<Record<string, string>>({})
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
+  const activeConvIdRef = useRef<string | null>(convId)
+  const reqSeqRef = useRef(0)
+  const draftsRef = useRef<Map<string, PendingCellPatch>>(new Map())
+  const flushTimerRef = useRef<number | null>(null)
+
+  const flushCellDrafts = useCallback(() => {
+    if (flushTimerRef.current !== null) {
+      clearTimeout(flushTimerRef.current)
+      flushTimerRef.current = null
+    }
+    if (draftsRef.current.size === 0) return
+
+    const grouped = new Map<string, PendingCellPatch[]>()
+    for (const patch of draftsRef.current.values()) {
+      const list = grouped.get(patch.convId) ?? []
+      list.push(patch)
+      grouped.set(patch.convId, list)
+    }
+    draftsRef.current.clear()
+    setCellDrafts({})
+
+    const store = useAppStore.getState()
+    const now = Date.now()
+    for (const [targetConvId, patches] of grouped.entries()) {
+      const curConv = store.conversations.find((c) => c.id === targetConvId)
+      if (!curConv?.memoryTables) continue
+      const nextTables = curConv.memoryTables.map((t) => {
+        const tablePatches = patches.filter((p) => p.tableId === t.id)
+        if (tablePatches.length === 0) return t
+        return {
+          ...t,
+          rows: t.rows.map((r) => {
+            const rowPatches = tablePatches.filter((p) => p.rowId === r.id)
+            if (rowPatches.length === 0) return r
+            const nextCells = { ...r.cells }
+            for (const p of rowPatches) nextCells[p.colId] = p.value
+            return { ...r, cells: nextCells, updatedAt: now }
+          }),
+          updatedAt: now
+        }
+      })
+      void store
+        .updateConversationMemoryTables(targetConvId, nextTables, {
+          pushUndo: true,
+          undoKind: 'manual',
+          undoLabel: '单元格编辑'
+        })
+        .catch(() => {})
+    }
+  }, [])
+
+  useEffect(() => {
+    activeConvIdRef.current = convId
+    reqSeqRef.current += 1
+    setPendingOps([])
+    setPendingCursorMsgId(undefined)
+    setPendingBatchInfo(null)
+    setSelectedOpIds({})
+    setUpdating(false)
+    setEditingRowId(null)
+    setRenamingTableId(null)
+    setRenameDraft('')
+    setSelectedTableId(null)
+    setNotice(null)
+    setError(null)
+    return () => {
+      flushCellDrafts()
+    }
+  }, [convId, flushCellDrafts])
+
+  useEffect(() => {
+    return () => {
+      flushCellDrafts()
+    }
+  }, [flushCellDrafts])
 
   const tables = conversation?.memoryTables ?? []
   const activeTable = useMemo(() => {
@@ -102,47 +199,86 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
     )
   }
 
-  const saveTables = async (next: MemoryTable[], pushUndo = false) => {
-    await updateConversationMemoryTables(conversation.id, next, { pushUndo })
+  const getLatestTables = () =>
+    useAppStore.getState().conversations.find((c) => c.id === conversation.id)?.memoryTables ?? tables
+
+  const saveTables = async (next: MemoryTable[], pushUndo = false, undoLabel?: string) => {
+    try {
+      await updateConversationMemoryTables(conversation.id, next, {
+        pushUndo,
+        undoKind: 'manual',
+        ...(undoLabel ? { undoLabel } : {})
+      })
+    } catch (err) {
+      setError(err instanceof Error ? err.message : '保存记忆表失败')
+    }
   }
 
   const handleApplyTemplate = async (tplId: MemoryTableTemplateId) => {
+    flushCellDrafts()
     const created = createTablesFromTemplate(tplId, uid)
-    await saveTables([...tables, ...created], tables.length > 0)
+    const latest = getLatestTables()
+    await saveTables([...latest, ...created], latest.length > 0, '应用模板')
     if (created[0]) setSelectedTableId(created[0].id)
     setNotice(`已添加「${MEMORY_TABLE_TEMPLATES.find((t) => t.id === tplId)?.name ?? ''}」模板（${created.length} 张表）`)
     setError(null)
   }
 
   const handleCreateEmpty = async () => {
-    const nextTable = createEmptyMemoryTable(`记忆表 ${tables.length + 1}`, uid)
-    await saveTables([...tables, nextTable], false)
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const nextTable = createEmptyMemoryTable(`记忆表 ${latest.length + 1}`, uid)
+    await saveTables([...latest, nextTable], latest.length > 0, '新建表')
     setSelectedTableId(nextTable.id)
     setColEditorOpen(true)
     setNotice('已新建空白记忆表')
     setError(null)
   }
 
-  const handleDeleteTable = async (tableId: string) => {
-    const next = tables.filter((t) => t.id !== tableId)
-    await saveTables(next, true)
+  const handleCommitRename = async () => {
+    if (!renamingTableId) return
+    const nextName = renameDraft.trim().slice(0, 40)
+    const targetId = renamingTableId
+    setRenamingTableId(null)
+    if (!nextName) return
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const next = latest.map((t) =>
+      t.id === targetId ? { ...t, name: nextName, updatedAt: Date.now() } : t
+    )
+    await saveTables(next, true, '重命名表')
+    setNotice(`已重命名为「${nextName}」`)
+  }
+
+  const handleDeleteTable = async (tableId: string, tableName: string) => {
+    if (!window.confirm(`确定删除记忆表「${tableName}」吗？（删除后仍可点击撤销恢复）`)) return
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const next = latest.filter((t) => t.id !== tableId)
+    await saveTables(next, true, '删除表')
     if (selectedTableId === tableId) setSelectedTableId(next[0]?.id ?? null)
     setNotice('已删除记忆表（可点击撤销恢复）')
   }
 
   const handleToggleTableEnabled = async (tableId: string) => {
-    const next = tables.map((t) =>
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const next = latest.map((t) =>
       t.id === tableId ? { ...t, enabled: !t.enabled, updatedAt: Date.now() } : t
     )
     await saveTables(next, false)
   }
 
   const handleAddRow = async (table: MemoryTable) => {
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const curTable = latest.find((t) => t.id === table.id)
+    if (!curTable) return
     const newRowId = uid()
     const cells: Record<string, string> = {}
-    for (const c of table.columns) cells[c.id] = ''
-    const next = tables.map((t) =>
-      t.id === table.id
+    for (const c of curTable.columns) cells[c.id] = ''
+    const next = latest.map((t) =>
+      t.id === curTable.id
         ? {
             ...t,
             rows: [...t.rows, { id: newRowId, cells, updatedAt: Date.now() }],
@@ -150,49 +286,49 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
           }
         : t
     )
-    await saveTables(next, false)
+    await saveTables(next, true, '新增行')
     setEditingRowId(newRowId)
   }
 
   const handleUpdateCell = (tableId: string, rowId: string, colId: string, val: string) => {
-    const next = tables.map((t) =>
-      t.id === tableId
-        ? {
-            ...t,
-            rows: t.rows.map((r) =>
-              r.id === rowId
-                ? { ...r, cells: { ...r.cells, [colId]: val }, updatedAt: Date.now() }
-                : r
-            ),
-            updatedAt: Date.now()
-          }
-        : t
-    )
-    void saveTables(next, false)
+    const key = `${conversation.id}::${tableId}::${rowId}::${colId}`
+    draftsRef.current.set(key, { convId: conversation.id, tableId, rowId, colId, value: val })
+    setCellDrafts((prev) => ({ ...prev, [key]: val }))
+    if (flushTimerRef.current !== null) clearTimeout(flushTimerRef.current)
+    flushTimerRef.current = window.setTimeout(() => {
+      flushCellDrafts()
+    }, 300)
   }
 
   const handleDeleteRow = async (tableId: string, rowId: string) => {
-    const next = tables.map((t) =>
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const next = latest.map((t) =>
       t.id === tableId
         ? { ...t, rows: t.rows.filter((r) => r.id !== rowId), updatedAt: Date.now() }
         : t
     )
-    await saveTables(next, true)
+    await saveTables(next, true, '删除行')
     if (editingRowId === rowId) setEditingRowId(null)
   }
 
-  const handleClearRows = async (tableId: string) => {
-    const next = tables.map((t) =>
+  const handleClearRows = async (tableId: string, tableName: string) => {
+    if (!window.confirm(`确定清空「${tableName}」的所有数据行吗？（可点击撤销恢复）`)) return
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const next = latest.map((t) =>
       t.id === tableId ? { ...t, rows: [], updatedAt: Date.now() } : t
     )
-    await saveTables(next, true)
+    await saveTables(next, true, '清空表')
     setNotice('已清空当前表格数据（可点击撤销恢复）')
   }
 
   const handleAddColumn = async (tableId: string) => {
     const name = newColName.trim()
     if (!name) return
-    const next = tables.map((t) =>
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const next = latest.map((t) =>
       t.id === tableId
         ? {
             ...t,
@@ -201,15 +337,18 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
           }
         : t
     )
-    await saveTables(next, false)
+    await saveTables(next, true, '新增列')
     setNewColName('')
     setNewColType('text')
   }
 
-  const handleRemoveColumn = async (tableId: string, colId: string) => {
-    const target = tables.find((t) => t.id === tableId)
+  const handleRemoveColumn = async (tableId: string, colId: string, colName: string) => {
+    flushCellDrafts()
+    const latest = getLatestTables()
+    const target = latest.find((t) => t.id === tableId)
     if (!target || target.columns.length <= 1) return
-    const next = tables.map((t) =>
+    if (!window.confirm(`确定删除列「${colName}」及其数据吗？`)) return
+    const next = latest.map((t) =>
       t.id === tableId
         ? {
             ...t,
@@ -223,57 +362,99 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
           }
         : t
     )
-    await saveTables(next, true)
+    await saveTables(next, true, '删除列')
   }
 
   const handleAiUpdate = async (fullRescan = false) => {
-    if (updating) return
+    if (updating || bgStatus?.busy) return
+    flushCellDrafts()
+    const reqConvId = conversation.id
+    const seq = ++reqSeqRef.current
     setUpdating(true)
     setError(null)
     setNotice(null)
+    setPendingBatchInfo(null)
     try {
-      const { ops, latestMsgId } = await generateMemoryTableDiffOps(conversation.id, { fullRescan })
+      const { ops, latestMsgId, hasMore, remainingCount } = await generateMemoryTableDiffOps(
+        reqConvId,
+        { fullRescan }
+      )
+      if (activeConvIdRef.current !== reqConvId || reqSeqRef.current !== seq) return
+
       if (ops.length === 0) {
         if (latestMsgId) {
-          await updateConversationMemoryTables(conversation.id, tables, {
-            pushUndo: false,
-            nextCursorMsgId: latestMsgId
-          })
+          // Read latest tables from store so edits made during AI analysis are never overwritten
+          const curTables = useAppStore
+            .getState()
+            .conversations.find((c) => c.id === reqConvId)?.memoryTables
+          if (curTables) {
+            await updateConversationMemoryTables(reqConvId, curTables, {
+              pushUndo: false,
+              nextCursorMsgId: latestMsgId
+            })
+          }
         }
-        setNotice('没有检测到需要更新的表格变更')
+        setPendingBatchInfo(hasMore ? { hasMore, remainingCount } : null)
+        setNotice(
+          hasMore
+            ? `本批 20 条无变更，尚有 ${remainingCount} 条待分析，可再次点击「AI 更新表格」继续`
+            : '没有检测到需要更新的表格变更'
+        )
         return
       }
       setPendingOps(ops)
       setPendingCursorMsgId(latestMsgId)
+      setPendingBatchInfo(hasMore ? { hasMore, remainingCount } : null)
       const sel: Record<string, boolean> = {}
       for (const op of ops) sel[op.id] = true
       setSelectedOpIds(sel)
       setNotice(`发现 ${ops.length} 项变更建议，请勾选确认后写入`)
     } catch (err) {
+      if (activeConvIdRef.current !== reqConvId || reqSeqRef.current !== seq) return
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setUpdating(false)
+      if (activeConvIdRef.current === reqConvId && reqSeqRef.current === seq) {
+        setUpdating(false)
+      }
     }
   }
 
   const handleConfirmOps = async () => {
+    flushCellDrafts()
+    const reqConvId = conversation.id
     const chosen = pendingOps.filter((op) => selectedOpIds[op.id])
+    const remainingInfo = pendingBatchInfo
     if (chosen.length === 0) {
       setPendingOps([])
+      setPendingCursorMsgId(undefined)
+      setPendingBatchInfo(null)
       return
     }
-    await applyMemoryTableOps(conversation.id, chosen, pendingCursorMsgId)
-    setPendingOps([])
-    setSelectedOpIds({})
-    setNotice(`已应用 ${chosen.length} 项表格变更（可随时撤销）`)
+    try {
+      await applyMemoryTableOps(reqConvId, chosen, pendingCursorMsgId)
+      if (activeConvIdRef.current !== reqConvId) return
+      setPendingOps([])
+      setPendingCursorMsgId(undefined)
+      setSelectedOpIds({})
+      setNotice(
+        remainingInfo?.hasMore
+          ? `已应用 ${chosen.length} 项变更；还有 ${remainingInfo.remainingCount} 条消息待更新，可再次点击继续分析`
+          : `已应用 ${chosen.length} 项表格变更（可随时撤回）`
+      )
+    } catch (err) {
+      if (activeConvIdRef.current !== reqConvId) return
+      setError(err instanceof Error ? err.message : '应用变更失败')
+    }
   }
 
   const handleExportJson = async () => {
+    flushCellDrafts()
     try {
+      const latest = getLatestTables()
       const safeTitle = (conversation.title || 'chat').replace(/[\\/:*?"<>|]/g, '_').slice(0, 30)
       const res = await getBridge().exportTextFile(
         `chatone-tables-${safeTitle}.json`,
-        JSON.stringify({ tables }, null, 2),
+        JSON.stringify({ tables: latest }, null, 2),
         'application/json'
       )
       if (res.saved) setNotice('已导出记忆表 JSON')
@@ -283,8 +464,10 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
   }
 
   const handleExportMarkdown = async () => {
+    flushCellDrafts()
     try {
-      const md = tables
+      const latest = getLatestTables()
+      const md = latest
         .map(formatSingleTableMarkdown)
         .filter(Boolean)
         .join('\n\n')
@@ -305,19 +488,25 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
   }
 
   const handleImportFile = async (file: File) => {
+    flushCellDrafts()
+    const reqConvId = conversation.id
     try {
       const text = await file.text()
+      if (activeConvIdRef.current !== reqConvId) return
       const imported = parseImportedMemoryTablesJson(text, uid)
       if (imported.length === 0) {
         setError('未在 JSON 中找到有效的记忆表结构')
         return
       }
-      await saveTables([...tables, ...imported], tables.length > 0)
+      const latest = getLatestTables()
+      await saveTables([...latest, ...imported], latest.length > 0, '导入表')
       setSelectedTableId(imported[0].id)
       setNotice(`已导入 ${imported.length} 张记忆表`)
       setError(null)
     } catch {
-      setError('导入失败：JSON 格式无效')
+      if (activeConvIdRef.current === reqConvId) {
+        setError('导入失败：JSON 格式无效')
+      }
     }
   }
 
@@ -408,22 +597,25 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
           <div className="flex flex-wrap items-center gap-1.5">
             <button
               type="button"
-              disabled={updating || conversation.messages.length === 0}
+              disabled={updating || Boolean(bgStatus?.busy) || conversation.messages.length === 0}
               onClick={() => void handleAiUpdate(false)}
               className="chatone-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-45"
-              title="增量读取新对话，生成变更建议并勾选确认后写入"
+              title="增量读取新对话（每批最多 20 条），生成变更建议并勾选确认后写入"
             >
               {updating ? (
                 <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
               ) : (
                 <Sparkles className="h-3.5 w-3.5 shrink-0" />
               )}
-              <span>{updating ? '分析中...' : 'AI 更新表格'}</span>
+              <span>{updating ? '分析中...' : bgStatus?.busy ? '后台更新中...' : 'AI 更新表格'}</span>
             </button>
             <button
               type="button"
-              onClick={() => setMemoryTableModalOpen(true)}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] px-2.5 py-2 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+              onClick={() => {
+                flushCellDrafts()
+                setMemoryTableModalOpen(true)
+              }}
+              className="inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] px-2.5 py-2 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
               title="打开宽屏表格视图"
             >
               <Maximize2 className="h-3.5 w-3.5" />
@@ -432,19 +624,28 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
             {undoCount > 0 && (
               <button
                 type="button"
-                onClick={() => void undoConversationMemoryTables(conversation.id)}
-                className="inline-flex items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] px-2.5 py-2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
-                title={`撤销上一次变更（剩余 ${undoCount} 步）`}
+                onClick={() => {
+                  flushCellDrafts()
+                  void undoConversationMemoryTables(conversation.id).catch((err) => {
+                    setError(err instanceof Error ? err.message : '撤销失败')
+                  })
+                }}
+                className="inline-flex min-h-8 items-center gap-1 whitespace-nowrap rounded-xl border border-[var(--border-subtle)] px-2.5 py-2 text-[11px] font-medium text-amber-700 hover:bg-amber-500/10 dark:text-amber-300"
+                title={
+                  lastUndo?.kind === 'ai'
+                    ? '撤回本次 AI 批量更新'
+                    : `撤销${lastUndo?.label || '上次变更'}（剩余 ${undoCount} 步）`
+                }
               >
                 <Undo2 className="h-3.5 w-3.5" />
-                撤销
+                {lastUndo?.kind === 'ai' ? '撤回AI' : '撤销'}
               </button>
             )}
             <button
               type="button"
               onClick={() => setAutoPanelOpen((v) => !v)}
               className={cn(
-                'rounded-xl border p-2 transition-colors',
+                'inline-flex min-w-8 min-h-8 items-center justify-center rounded-xl border p-2 transition-colors',
                 autoPanelOpen || settings.memoryTableAutoUpdate
                   ? 'border-teal-600/40 bg-teal-600/10 text-teal-700 dark:text-teal-300'
                   : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:bg-[var(--bg-muted)]'
@@ -609,6 +810,8 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                   type="button"
                   onClick={() => {
                     setPendingOps([])
+                    setPendingCursorMsgId(undefined)
+                    setPendingBatchInfo(null)
                     setSelectedOpIds({})
                   }}
                   className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
@@ -616,6 +819,11 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                   放弃
                 </button>
               </div>
+              {pendingBatchInfo?.hasMore && (
+                <div className="rounded-lg border border-amber-400/40 bg-amber-500/10 px-2.5 py-1.5 text-[10px] text-amber-800 dark:text-amber-300">
+                  本次处理 20 条，还有 {pendingBatchInfo.remainingCount} 条待更新，应用后可继续分析。
+                </div>
+              )}
               <div className="max-h-56 space-y-1.5 overflow-y-auto">
                 {pendingOps.map((op) => {
                   const targetTable = tables.find((t) => t.id === op.tableId)
@@ -724,6 +932,8 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                   key={t.id}
                   type="button"
                   onClick={() => {
+                    flushCellDrafts()
+                    setRenamingTableId(null)
                     setSelectedTableId(t.id)
                     setEditingRowId(null)
                   }}
@@ -755,23 +965,64 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
           {activeTable && (
             <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
-                  <input
-                    type="checkbox"
-                    checked={activeTable.enabled}
-                    onChange={() => void handleToggleTableEnabled(activeTable.id)}
-                    className="h-3.5 w-3.5 rounded accent-teal-600"
-                    title="勾选后该表非空内容会注入模型上下文"
-                  />
-                  <span className="truncate font-semibold text-[var(--text-primary)]">
-                    {activeTable.name}
-                  </span>
-                </label>
+                {renamingTableId === activeTable.id ? (
+                  <div className="flex min-w-0 flex-1 items-center gap-1">
+                    <input
+                      autoFocus
+                      type="text"
+                      value={renameDraft}
+                      onChange={(e) => setRenameDraft(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault()
+                          void handleCommitRename()
+                        } else if (e.key === 'Escape') {
+                          setRenamingTableId(null)
+                        }
+                      }}
+                      onBlur={() => void handleCommitRename()}
+                      className="h-7 min-w-0 flex-1 rounded-md border border-teal-600 bg-[var(--bg-surface)] px-2 text-xs outline-none"
+                    />
+                    <button
+                      type="button"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => void handleCommitRename()}
+                      className="inline-flex min-w-7 min-h-7 shrink-0 items-center justify-center rounded text-emerald-600 hover:bg-emerald-500/10"
+                      title="保存表名"
+                    >
+                      <Check className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={activeTable.enabled}
+                      onChange={() => void handleToggleTableEnabled(activeTable.id)}
+                      className="h-3.5 w-3.5 rounded accent-teal-600"
+                      title="勾选后该表非空内容会注入模型上下文"
+                    />
+                    <span className="truncate font-semibold text-[var(--text-primary)]">
+                      {activeTable.name}
+                    </span>
+                  </label>
+                )}
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
+                    onClick={() => {
+                      setRenamingTableId(activeTable.id)
+                      setRenameDraft(activeTable.name)
+                    }}
+                    className="inline-flex min-w-7 min-h-7 items-center justify-center rounded-lg p-1 text-zinc-400 hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+                    title="重命名表"
+                  >
+                    <Pencil className="h-3 w-3" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setColEditorOpen((v) => !v)}
-                    className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+                    className="inline-flex min-h-7 items-center gap-0.5 rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[10px] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
                   >
                     {colEditorOpen ? (
                       <ChevronDown className="h-3 w-3" />
@@ -783,7 +1034,7 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                   <button
                     type="button"
                     onClick={() => void handleAddRow(activeTable)}
-                    className="inline-flex items-center gap-0.5 rounded-lg bg-teal-600/12 px-2 py-0.5 text-[10px] font-medium text-teal-800 hover:bg-teal-600/20 dark:bg-teal-400/15 dark:text-teal-200"
+                    className="inline-flex min-h-7 items-center gap-0.5 rounded-lg bg-teal-600/12 px-2 py-0.5 text-[10px] font-medium text-teal-800 hover:bg-teal-600/20 dark:bg-teal-400/15 dark:text-teal-200"
                   >
                     <Plus className="h-3 w-3" />
                     加行
@@ -791,8 +1042,8 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                   {activeTable.rows.length > 0 && (
                     <button
                       type="button"
-                      onClick={() => void handleClearRows(activeTable.id)}
-                      className="rounded-lg px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-amber-700"
+                      onClick={() => void handleClearRows(activeTable.id, activeTable.name)}
+                      className="min-h-7 rounded-lg px-1.5 py-0.5 text-[10px] text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-amber-700"
                       title="清空本表所有行（可撤销）"
                     >
                       清空
@@ -800,8 +1051,8 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                   )}
                   <button
                     type="button"
-                    onClick={() => void handleDeleteTable(activeTable.id)}
-                    className="rounded p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                    onClick={() => void handleDeleteTable(activeTable.id, activeTable.name)}
+                    className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
                     title="删除整张表"
                   >
                     <Trash2 className="h-3 w-3" />
@@ -824,8 +1075,8 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                         {activeTable.columns.length > 1 && (
                           <button
                             type="button"
-                            onClick={() => void handleRemoveColumn(activeTable.id, col.id)}
-                            className="text-zinc-400 hover:text-rose-600"
+                            onClick={() => void handleRemoveColumn(activeTable.id, col.id, col.name)}
+                            className="inline-flex min-w-5 min-h-5 items-center justify-center text-zinc-400 hover:text-rose-600"
                             title="删除该列"
                           >
                             <X className="h-2.5 w-2.5" />
@@ -902,7 +1153,7 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                           <button
                             type="button"
                             onClick={() => void handleDeleteRow(activeTable.id, row.id)}
-                            className="rounded p-0.5 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                            className="inline-flex min-w-7 min-h-7 items-center justify-center rounded p-1 text-zinc-400 hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
                             title="删除行"
                           >
                             <Trash2 className="h-3 w-3" />
@@ -911,23 +1162,31 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
 
                         {expanded && (
                           <div className="space-y-2 border-t border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
-                            {activeTable.columns.map((col) => (
-                              <div key={col.id} className="space-y-0.5">
-                                <label className="block text-[10px] text-[var(--text-muted)]">
-                                  {col.name}
-                                  {col.type === 'number' ? '（数值）' : ''}
-                                </label>
-                                <input
-                                  type="text"
-                                  inputMode={col.type === 'number' ? 'decimal' : 'text'}
-                                  value={row.cells[col.id] ?? ''}
-                                  onChange={(e) =>
-                                    handleUpdateCell(activeTable.id, row.id, col.id, e.target.value)
-                                  }
-                                  className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/45 px-2.5 text-xs outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
-                                />
-                              </div>
-                            ))}
+                            {activeTable.columns.map((col) => {
+                              const draftKey = `${conversation.id}::${activeTable.id}::${row.id}::${col.id}`
+                              const cellVal =
+                                draftKey in cellDrafts
+                                  ? cellDrafts[draftKey]
+                                  : (row.cells[col.id] ?? '')
+                              return (
+                                <div key={col.id} className="space-y-0.5">
+                                  <label className="block text-[10px] text-[var(--text-muted)]">
+                                    {col.name}
+                                    {col.type === 'number' ? '（数值）' : ''}
+                                  </label>
+                                  <input
+                                    type="text"
+                                    inputMode={col.type === 'number' ? 'decimal' : 'text'}
+                                    value={cellVal}
+                                    onChange={(e) =>
+                                      handleUpdateCell(activeTable.id, row.id, col.id, e.target.value)
+                                    }
+                                    onBlur={flushCellDrafts}
+                                    className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/45 px-2.5 text-xs outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
+                                  />
+                                </div>
+                              )
+                            })}
                           </div>
                         )}
                       </div>

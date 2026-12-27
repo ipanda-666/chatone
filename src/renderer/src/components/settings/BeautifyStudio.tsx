@@ -93,26 +93,65 @@ export function BeautifyStudio() {
   const [aiBusy, setAiBusy] = useState(false)
   const [aiStatus, setAiStatus] = useState<{ ok: boolean; text: string } | null>(null)
   const [previousCss, setPreviousCss] = useState<string | null>(null)
-  const [copiedContract, setCopiedContract] = useState(false)
-  const [copiedH5Contract, setCopiedH5Contract] = useState(false)
+  const [copiedContract, setCopiedContract] = useState<'idle' | 'copied' | 'error'>('idle')
+  const [copiedH5Contract, setCopiedH5Contract] = useState<'idle' | 'copied' | 'error'>('idle')
   const [themeNotice, setThemeNotice] = useState<string | null>(null)
+  const [editingWallpaperUrl, setEditingWallpaperUrl] = useState(false)
   const [advancedCssOpen, setAdvancedCssOpen] = useState(() => Boolean(settings.customCss?.trim()))
 
   const cssSaveTimerRef = useRef<number | null>(null)
+  const cssDraftRef = useRef(customCssDraft)
+  const persistedCssRef = useRef(settings.customCss || '')
+  const updateSettingsRef = useRef(updateSettings)
+  const contractTimerRef = useRef<number | null>(null)
+  const h5ContractTimerRef = useRef<number | null>(null)
+  const themeNoticeTimerRef = useRef<number | null>(null)
   const wallpaperInputRef = useRef<HTMLInputElement>(null)
   const themeImportRef = useRef<HTMLInputElement>(null)
 
+  cssDraftRef.current = customCssDraft
+  persistedCssRef.current = settings.customCss || ''
+  updateSettingsRef.current = updateSettings
+
+  const flushCssDraft = () => {
+    if (cssSaveTimerRef.current) {
+      clearTimeout(cssSaveTimerRef.current)
+      cssSaveTimerRef.current = null
+    }
+    if (cssDraftRef.current !== persistedCssRef.current) {
+      persistedCssRef.current = cssDraftRef.current
+      void updateSettingsRef.current({ customCss: cssDraftRef.current }).catch(() => {})
+    }
+  }
+
+  const showThemeNotice = (msg: string, ms = 2600) => {
+    setThemeNotice(msg)
+    if (themeNoticeTimerRef.current) clearTimeout(themeNoticeTimerRef.current)
+    themeNoticeTimerRef.current = window.setTimeout(() => {
+      themeNoticeTimerRef.current = null
+      setThemeNotice(null)
+    }, ms)
+  }
+
   useEffect(() => {
-    setCustomCssDraft(settings.customCss || '')
+    if (!cssSaveTimerRef.current) {
+      setCustomCssDraft(settings.customCss || '')
+    }
   }, [settings.customCss])
 
   useEffect(() => {
     setWallpaperDraft(settings.wallpaperUrl || '')
+    if (!(settings.wallpaperUrl || '').startsWith('data:image/')) {
+      setEditingWallpaperUrl(false)
+    }
   }, [settings.wallpaperUrl])
 
   useEffect(() => {
     return () => {
-      if (cssSaveTimerRef.current) clearTimeout(cssSaveTimerRef.current)
+      flushCssDraft()
+      if (contractTimerRef.current) clearTimeout(contractTimerRef.current)
+      if (h5ContractTimerRef.current) clearTimeout(h5ContractTimerRef.current)
+      if (themeNoticeTimerRef.current) clearTimeout(themeNoticeTimerRef.current)
     }
   }, [])
 
@@ -169,15 +208,45 @@ export function BeautifyStudio() {
   }
 
   const handleCopyContract = () => {
-    void navigator.clipboard.writeText(CHATONE_STYLE_CONTRACT_PROMPT)
-    setCopiedContract(true)
-    window.setTimeout(() => setCopiedContract(false), 1800)
+    void navigator.clipboard
+      .writeText(CHATONE_STYLE_CONTRACT_PROMPT)
+      .then(() => {
+        setCopiedContract('copied')
+        if (contractTimerRef.current) clearTimeout(contractTimerRef.current)
+        contractTimerRef.current = window.setTimeout(() => {
+          contractTimerRef.current = null
+          setCopiedContract('idle')
+        }, 1800)
+      })
+      .catch(() => {
+        setCopiedContract('error')
+        if (contractTimerRef.current) clearTimeout(contractTimerRef.current)
+        contractTimerRef.current = window.setTimeout(() => {
+          contractTimerRef.current = null
+          setCopiedContract('idle')
+        }, 2000)
+      })
   }
 
   const handleCopyH5Contract = () => {
-    void navigator.clipboard.writeText(CHATONE_H5_CARD_CONTRACT)
-    setCopiedH5Contract(true)
-    window.setTimeout(() => setCopiedH5Contract(false), 1800)
+    void navigator.clipboard
+      .writeText(CHATONE_H5_CARD_CONTRACT)
+      .then(() => {
+        setCopiedH5Contract('copied')
+        if (h5ContractTimerRef.current) clearTimeout(h5ContractTimerRef.current)
+        h5ContractTimerRef.current = window.setTimeout(() => {
+          h5ContractTimerRef.current = null
+          setCopiedH5Contract('idle')
+        }, 1800)
+      })
+      .catch(() => {
+        setCopiedH5Contract('error')
+        if (h5ContractTimerRef.current) clearTimeout(h5ContractTimerRef.current)
+        h5ContractTimerRef.current = window.setTimeout(() => {
+          h5ContractTimerRef.current = null
+          setCopiedH5Contract('idle')
+        }, 2000)
+      })
   }
 
   const handleExportThemePackage = async () => {
@@ -190,7 +259,7 @@ export function BeautifyStudio() {
       wallpaperBlur: settings.wallpaperBlur,
       wallpaperScrim: settings.wallpaperScrim,
       wallpaperFit: settings.wallpaperFit,
-      customCss: settings.customCss || '',
+      customCss: cssDraftRef.current,
       regexRules: settings.regexRules ?? []
     })
     try {
@@ -200,12 +269,10 @@ export function BeautifyStudio() {
         'application/json;charset=utf-8'
       )
       if (res.saved) {
-        setThemeNotice('已导出完整皮肤包（含皮肤、壁纸、CSS 与正则卡片）')
-        window.setTimeout(() => setThemeNotice(null), 2600)
+        showThemeNotice('已导出完整皮肤包（含皮肤、壁纸、CSS 与正则卡片）', 2600)
       }
     } catch (err) {
-      setThemeNotice(err instanceof Error ? err.message : '导出皮肤包失败')
-      window.setTimeout(() => setThemeNotice(null), 3000)
+      showThemeNotice(err instanceof Error ? err.message : '导出皮肤包失败', 3000)
     }
   }
 
@@ -216,6 +283,10 @@ export function BeautifyStudio() {
     try {
       const text = await file.text()
       const pkg = parseThemePackage(text)
+      if (cssSaveTimerRef.current) {
+        clearTimeout(cssSaveTimerRef.current)
+        cssSaveTimerRef.current = null
+      }
       await updateSettings({
         themePackId: pkg.themePackId ?? 'default',
         wallpaperUrl: pkg.wallpaperUrl ?? '',
@@ -226,13 +297,14 @@ export function BeautifyStudio() {
         customCss: pkg.customCss ?? '',
         ...(pkg.regexRules ? { regexRules: pkg.regexRules } : {})
       })
+      cssDraftRef.current = pkg.customCss ?? ''
+      persistedCssRef.current = pkg.customCss ?? ''
       setCustomCssDraft(pkg.customCss ?? '')
       setWallpaperDraft(pkg.wallpaperUrl ?? '')
-      setThemeNotice(`已导入并应用皮肤包「${pkg.name || '导入皮肤'}」`)
-      window.setTimeout(() => setThemeNotice(null), 2600)
+      setEditingWallpaperUrl(false)
+      showThemeNotice(`已导入并应用皮肤包「${pkg.name || '导入皮肤'}」`, 2600)
     } catch (err) {
-      setThemeNotice(err instanceof Error ? err.message : '导入皮肤包失败')
-      window.setTimeout(() => setThemeNotice(null), 3000)
+      showThemeNotice(err instanceof Error ? err.message : '导入皮肤包失败', 3000)
     }
   }
 
@@ -408,28 +480,61 @@ export function BeautifyStudio() {
           <div className="flex flex-wrap gap-2">
             <input
               type="text"
-              value={wallpaperDraft.startsWith('data:image/') ? '[已选择本地图片]' : wallpaperDraft}
-              onChange={(e) => {
-                if (wallpaperDraft.startsWith('data:image/')) return
-                setWallpaperDraft(e.target.value)
-              }}
-              onBlur={() => {
-                if (!wallpaperDraft.startsWith('data:image/') && wallpaperDraft !== (settings.wallpaperUrl || '')) {
-                  void updateSettings({ wallpaperUrl: wallpaperDraft.trim() })
+              value={
+                wallpaperDraft.startsWith('data:image/') && !editingWallpaperUrl
+                  ? '[已选择本地图片 · 点击可替换为 URL]'
+                  : wallpaperDraft
+              }
+              onFocus={() => {
+                if (wallpaperDraft.startsWith('data:image/')) {
+                  setEditingWallpaperUrl(true)
+                  setWallpaperDraft('')
                 }
               }}
-              placeholder="或粘贴图片 URL（https://...） / CSS 渐变..."
+              onChange={(e) => {
+                const raw = e.target.value
+                if (wallpaperDraft.startsWith('data:image/') && !editingWallpaperUrl) {
+                  setEditingWallpaperUrl(true)
+                  setWallpaperDraft(raw.replace('[已选择本地图片 · 点击可替换为 URL]', ''))
+                  return
+                }
+                setWallpaperDraft(raw)
+              }}
+              onBlur={() => {
+                if (editingWallpaperUrl && !wallpaperDraft.trim()) {
+                  setEditingWallpaperUrl(false)
+                  setWallpaperDraft(settings.wallpaperUrl || '')
+                  return
+                }
+                if (
+                  !wallpaperDraft.startsWith('data:image/') &&
+                  wallpaperDraft.trim() !== (settings.wallpaperUrl || '')
+                ) {
+                  setEditingWallpaperUrl(false)
+                  void updateSettings({ wallpaperUrl: wallpaperDraft.trim() }).catch(() => {})
+                }
+              }}
+              placeholder={
+                editingWallpaperUrl && (settings.wallpaperUrl || '').startsWith('data:image/')
+                  ? '输入或粘贴新图片 URL（留空失焦将保留原本地图片）'
+                  : '或粘贴图片 URL（https://...） / CSS 渐变...'
+              }
               className="h-9 min-w-[200px] flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 text-xs outline-none focus:border-teal-600"
             />
-            {!wallpaperDraft.startsWith('data:image/') && wallpaperDraft !== (settings.wallpaperUrl || '') && (
-              <button
-                type="button"
-                onClick={() => void updateSettings({ wallpaperUrl: wallpaperDraft.trim() })}
-                className="chatone-btn-primary whitespace-nowrap rounded-xl px-3.5 text-xs font-medium"
-              >
-                应用壁纸
-              </button>
-            )}
+            {!wallpaperDraft.startsWith('data:image/') &&
+              wallpaperDraft.trim() !== '' &&
+              wallpaperDraft.trim() !== (settings.wallpaperUrl || '') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingWallpaperUrl(false)
+                    void updateSettings({ wallpaperUrl: wallpaperDraft.trim() }).catch(() => {})
+                  }}
+                  className="chatone-btn-primary whitespace-nowrap rounded-xl px-3.5 text-xs font-medium"
+                >
+                  应用壁纸
+                </button>
+              )}
           </div>
 
           <div className="grid grid-cols-1 gap-4 pt-1 @sm:grid-cols-2 text-xs">
@@ -527,14 +632,20 @@ export function BeautifyStudio() {
             <button
               type="button"
               onClick={handleCopyContract}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-teal-600/40 hover:text-teal-700 dark:hover:text-teal-300"
+              className="inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-teal-600/40 hover:text-teal-700 dark:hover:text-teal-300"
             >
-              {copiedContract ? (
+              {copiedContract === 'copied' ? (
                 <Check className="h-3.5 w-3.5 text-emerald-500" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
-              <span>{copiedContract ? '已复制元素规范' : '复制规范给外部 AI'}</span>
+              <span>
+                {copiedContract === 'copied'
+                  ? '已复制元素规范'
+                  : copiedContract === 'error'
+                    ? '复制失败'
+                    : '复制规范给外部 AI'}
+              </span>
             </button>
           </div>
 
@@ -617,21 +728,16 @@ export function BeautifyStudio() {
                 <CustomCssEditor
                   value={customCssDraft}
                   onChange={(css) => {
+                    cssDraftRef.current = css
                     setCustomCssDraft(css)
                     if (cssSaveTimerRef.current) clearTimeout(cssSaveTimerRef.current)
                     cssSaveTimerRef.current = window.setTimeout(() => {
-                      void updateSettings({ customCss: css })
+                      cssSaveTimerRef.current = null
+                      persistedCssRef.current = css
+                      void updateSettingsRef.current({ customCss: css }).catch(() => {})
                     }, 350)
                   }}
-                  onBlur={() => {
-                    if (cssSaveTimerRef.current) {
-                      clearTimeout(cssSaveTimerRef.current)
-                      cssSaveTimerRef.current = null
-                    }
-                    if (customCssDraft !== (settings.customCss || '')) {
-                      void updateSettings({ customCss: customCssDraft })
-                    }
-                  }}
+                  onBlur={flushCssDraft}
                 />
               </div>
             )}
@@ -650,14 +756,20 @@ export function BeautifyStudio() {
             <button
               type="button"
               onClick={handleCopyH5Contract}
-              className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
+              className="inline-flex min-h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-subtle)] px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:border-[var(--accent)]/50 hover:text-[var(--text-primary)]"
             >
-              {copiedH5Contract ? (
+              {copiedH5Contract === 'copied' ? (
                 <Check className="h-3.5 w-3.5 text-emerald-500" />
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
-              <span>{copiedH5Contract ? '已复制 H5 规范' : '复制 H5 互动卡片规范'}</span>
+              <span>
+                {copiedH5Contract === 'copied'
+                  ? '已复制 H5 规范'
+                  : copiedH5Contract === 'error'
+                    ? '复制失败'
+                    : '复制 H5 互动卡片规范'}
+              </span>
             </button>
           </div>
 

@@ -171,7 +171,13 @@ export const WorkPanel: React.FC = () => {
   }
 
   return (
-    <aside className="max-2xl:absolute max-2xl:right-0 max-2xl:top-0 max-2xl:bottom-0 max-2xl:z-[42] max-2xl:shadow-2xl flex h-full w-80 max-w-[calc(100vw-64px)] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-lg 2xl:shadow-none z-20">
+    <>
+      <div
+        aria-hidden="true"
+        onClick={() => setWorkPanelOpen(false)}
+        className="fixed inset-0 z-[41] bg-black/35 backdrop-blur-[1px] 2xl:hidden"
+      />
+      <aside className="max-2xl:absolute max-2xl:right-0 max-2xl:top-0 max-2xl:bottom-0 max-2xl:z-[42] max-2xl:shadow-2xl flex h-full w-full max-w-[92vw] md:max-w-[320px] flex-shrink-0 flex-col border-l border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-lg 2xl:shadow-none z-20">
       {/* Header */}
       <div className="flex items-center justify-between gap-2 border-b border-[var(--border-subtle)] px-4 py-3">
         <div className="flex min-w-0 items-center gap-2">
@@ -301,5 +307,6 @@ export const WorkPanel: React.FC = () => {
         )}
       </div>
     </aside>
+    </>
   )
 }

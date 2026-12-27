@@ -1,4 +1,5 @@
-import { createWriteStream, existsSync, mkdirSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { createWriteStream, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { unlink } from 'node:fs/promises'
 import { basename, join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -10,10 +11,105 @@ import {
   compareSemver,
   GITHUB_LATEST_API,
   GITHUB_RELEASES_PAGE,
+  isTrustedReleaseDownloadUrl,
+  parseSha256Sums,
+  pickMatchingAssetHash,
   stripReleaseNotes,
+  UPDATE_CHECK_INTERVAL_MS,
   type GitHubAsset,
   type GitHubReleaseResponse
 } from '@shared/updater'
+
+const MAX_FALLBACK_REDIRECTS = 5
+const FAILURE_BACKOFF_MS = [15 * 60 * 1000, 60 * 60 * 1000, 6 * 60 * 60 * 1000] as const
+
+export interface ProxyAuthConfig {
+  host: string
+  port: number
+  username: string
+  password: string
+}
+
+interface UpdateMeta {
+  lastSuccessfulCheckAt?: number
+  lastKnownVersion?: string
+}
+
+export function matchesProxyAuthTarget(
+  authHost: string | undefined,
+  authPort: number | undefined,
+  target: ProxyAuthConfig
+): boolean {
+  if (!authHost) return false
+  const normAuthHost = authHost.trim().replace(/^\[|\]$/g, '').toLowerCase()
+  const normTargetHost = target.host.trim().replace(/^\[|\]$/g, '').toLowerCase()
+  if (!normAuthHost || normAuthHost !== normTargetHost) return false
+  if (target.port > 0 && Number.isFinite(authPort) && Number(authPort) > 0) {
+    return Number(authPort) === target.port
+  }
+  return true
+}
+
+function safeDecodeFileName(parsed: URL, fallbackName: string): string {
+  try {
+    const rawBase = basename(parsed.pathname) || fallbackName
+    const decoded = decodeURIComponent(rawBase)
+    const cleaned = decoded.replace(/[\\/:*?"<>|]/g, '_').trim()
+    return cleaned || fallbackName
+  } catch {
+    const rawBase = basename(parsed.pathname).replace(/[\\/:*?"<>|]/g, '_').trim()
+    return rawBase || fallbackName
+  }
+}
+
+async function fetchTrustedWithRedirects(
+  initialUrl: string,
+  opts: { signal?: AbortSignal; userAgent: string }
+): Promise<{ response: Response; finalUrl: URL }> {
+  let currentUrl = initialUrl.trim()
+  for (let hop = 0; hop <= MAX_FALLBACK_REDIRECTS; hop++) {
+    let parsed: URL
+    try {
+      parsed = new URL(currentUrl)
+    } catch {
+      throw new Error('更新下载地址无效')
+    }
+    if (!isTrustedReleaseDownloadUrl(parsed.toString())) {
+      throw new Error('出于安全限制，已阻止访问非受信的更新下载源')
+    }
+
+    const res = await fetch(parsed.toString(), {
+      headers: { 'User-Agent': opts.userAgent },
+      redirect: 'manual',
+      signal: opts.signal
+    })
+
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location')
+      await res.body?.cancel().catch(() => {})
+      if (!location) {
+        throw new Error(`更新下载重定向缺少 Location 头 (HTTP ${res.status})`)
+      }
+      if (hop === MAX_FALLBACK_REDIRECTS) {
+        throw new Error(`更新下载重定向次数过多（超过 ${MAX_FALLBACK_REDIRECTS} 次）`)
+      }
+      let nextUrl: URL
+      try {
+        nextUrl = new URL(location, parsed)
+      } catch {
+        throw new Error('更新下载重定向地址无效')
+      }
+      if (!isTrustedReleaseDownloadUrl(nextUrl.toString())) {
+        throw new Error('出于安全限制，已阻止重定向到非受信的更新下载源')
+      }
+      currentUrl = nextUrl.toString()
+      continue
+    }
+
+    return { response: res, finalUrl: parsed }
+  }
+  throw new Error('更新下载重定向次数过多')
+}
 
 function isPortableWindows(): boolean {
   return (
@@ -53,14 +149,25 @@ function pickGithubAssetForPlatform(assets: GitHubAsset[]): GitHubAsset | undefi
   if (process.platform === 'linux') {
     const pkgTypePath = join(process.resourcesPath ?? '', 'package-type')
     const pkgType = existsSync(pkgTypePath) ? 'deb' : process.env.APPIMAGE ? 'appimage' : ''
+    const archTokens =
+      process.arch === 'arm64'
+        ? ['arm64', 'aarch64']
+        : process.arch === 'x64'
+          ? ['x64', 'x86_64', 'amd64']
+          : [process.arch.toLowerCase()]
+    const hasArch = (n: string) => archTokens.some((tok) => n.includes(tok))
     if (pkgType === 'deb') {
       return (
+        lowerMatch((n) => n.endsWith('.deb') && hasArch(n)) ??
         lowerMatch((n) => n.endsWith('.deb')) ??
+        lowerMatch((n) => n.endsWith('.appimage') && hasArch(n)) ??
         lowerMatch((n) => n.endsWith('.appimage'))
       )
     }
     return (
+      lowerMatch((n) => n.endsWith('.appimage') && hasArch(n)) ??
       lowerMatch((n) => n.endsWith('.appimage')) ??
+      lowerMatch((n) => n.endsWith('.deb') && hasArch(n)) ??
       lowerMatch((n) => n.endsWith('.deb'))
     )
   }
@@ -72,25 +179,119 @@ export class AppUpdaterManager {
   private state: AppUpdateState
   private listener?: (state: AppUpdateState) => void
   private onBeforeQuitForInstall?: () => void
+  private onPrepareQuitForInstall?: () => Promise<void>
   private nativeCancellationToken: CancellationToken | null = null
   private fallbackAbortCtrl: AbortController | null = null
   private fallbackDownloadedPath: string | null = null
   private checkingPromise: Promise<AppUpdateState> | null = null
   private downloadingPromise: Promise<AppUpdateState> | null = null
+  private downloadGeneration = 0
+  private activeCheckIsSilent = false
+  private sha256SumsUrl: string | null = null
+  private expectedAssetName: string | null = null
+  private expectedSha256: string | null = null
+  private proxyAuth: ProxyAuthConfig | null = null
+  private lastSuccessfulCheckAt = 0
+  private lastKnownVersion: string | undefined
+  private consecutiveFailures = 0
+  private lastFailedAt = 0
 
   constructor(opts?: {
     onStateChange?: (state: AppUpdateState) => void
     onBeforeQuitForInstall?: () => void
+    onPrepareQuitForInstall?: () => Promise<void>
   }) {
     this.listener = opts?.onStateChange
     this.onBeforeQuitForInstall = opts?.onBeforeQuitForInstall
+    this.onPrepareQuitForInstall = opts?.onPrepareQuitForInstall
+    this.loadMeta()
     this.state = {
       stage: 'idle',
       currentVersion: app.getVersion(),
       mode: this.canUseNativeUpdater() ? 'electron-updater' : 'github-release',
-      canInstallInApp: this.canUseNativeUpdater()
+      canInstallInApp: this.canUseNativeUpdater(),
+      ...(this.lastSuccessfulCheckAt > 0 ? { checkedAt: this.lastSuccessfulCheckAt } : {})
     }
     this.configureNativeUpdater()
+  }
+
+  private getMetaPath(): string | null {
+    try {
+      return join(app.getPath('userData'), 'update-meta.json')
+    } catch {
+      return null
+    }
+  }
+
+  private loadMeta(): void {
+    const file = this.getMetaPath()
+    if (!file || !existsSync(file)) return
+    try {
+      const parsed = JSON.parse(readFileSync(file, 'utf8')) as UpdateMeta
+      if (
+        typeof parsed.lastSuccessfulCheckAt === 'number' &&
+        Number.isFinite(parsed.lastSuccessfulCheckAt) &&
+        parsed.lastSuccessfulCheckAt > 0
+      ) {
+        this.lastSuccessfulCheckAt = parsed.lastSuccessfulCheckAt
+      }
+      if (typeof parsed.lastKnownVersion === 'string' && parsed.lastKnownVersion.trim()) {
+        this.lastKnownVersion = parsed.lastKnownVersion.trim()
+      }
+    } catch {
+      // ignore corrupted update-meta.json
+    }
+  }
+
+  private saveMeta(): void {
+    const file = this.getMetaPath()
+    if (!file) return
+    const payload: UpdateMeta = {
+      ...(this.lastSuccessfulCheckAt > 0
+        ? { lastSuccessfulCheckAt: this.lastSuccessfulCheckAt }
+        : {}),
+      ...(this.lastKnownVersion ? { lastKnownVersion: this.lastKnownVersion } : {})
+    }
+    try {
+      writeFileSync(file, JSON.stringify(payload, null, 2), 'utf8')
+    } catch {
+      // ignore update meta write errors
+    }
+  }
+
+  private recordCheckSuccess(latestVersion?: string): void {
+    this.consecutiveFailures = 0
+    this.lastFailedAt = 0
+    this.lastSuccessfulCheckAt = Date.now()
+    if (latestVersion?.trim()) {
+      this.lastKnownVersion = latestVersion.trim()
+    }
+    this.saveMeta()
+  }
+
+  getLastSuccessfulCheckAt(): number {
+    return this.lastSuccessfulCheckAt
+  }
+
+  recordCheckFailure(): void {
+    this.consecutiveFailures = Math.min(this.consecutiveFailures + 1, FAILURE_BACKOFF_MS.length)
+    this.lastFailedAt = Date.now()
+  }
+
+  getNextAllowedAutoCheckAt(): number {
+    if (this.lastFailedAt > 0 && this.consecutiveFailures > 0) {
+      const delay =
+        FAILURE_BACKOFF_MS[Math.min(this.consecutiveFailures - 1, FAILURE_BACKOFF_MS.length - 1)]
+      return this.lastFailedAt + delay
+    }
+    if (this.lastSuccessfulCheckAt > 0) {
+      return this.lastSuccessfulCheckAt + UPDATE_CHECK_INTERVAL_MS
+    }
+    return 0
+  }
+
+  setProxyAuth(auth: ProxyAuthConfig | null): void {
+    this.proxyAuth = auth
   }
 
   private canUseNativeUpdater(): boolean {
@@ -111,7 +312,18 @@ export class AppUpdaterManager {
       this.onBeforeQuitForInstall?.()
     })
 
+    autoUpdater.on('login', (authInfo, callback) => {
+      if (
+        authInfo.isProxy &&
+        this.proxyAuth &&
+        matchesProxyAuthTarget(authInfo.host, authInfo.port, this.proxyAuth)
+      ) {
+        callback(this.proxyAuth.username, this.proxyAuth.password)
+      }
+    })
+
     autoUpdater.on('checking-for-update', () => {
+      if (this.activeCheckIsSilent) return
       this.updateState({
         stage: 'checking',
         error: undefined,
@@ -122,6 +334,7 @@ export class AppUpdaterManager {
     })
 
     autoUpdater.on('update-available', (info) => {
+      this.recordCheckSuccess(info.version)
       this.updateState({
         stage: 'available',
         latestVersion: info.version,
@@ -130,11 +343,12 @@ export class AppUpdaterManager {
         mode: 'electron-updater',
         canInstallInApp: true,
         error: undefined,
-        checkedAt: Date.now()
+        checkedAt: this.lastSuccessfulCheckAt
       })
     })
 
     autoUpdater.on('update-not-available', (info) => {
+      this.recordCheckSuccess(info.version)
       this.updateState({
         stage: 'up-to-date',
         latestVersion: info.version,
@@ -143,11 +357,12 @@ export class AppUpdaterManager {
         mode: 'electron-updater',
         canInstallInApp: true,
         error: undefined,
-        checkedAt: Date.now()
+        checkedAt: this.lastSuccessfulCheckAt
       })
     })
 
     autoUpdater.on('download-progress', (prog) => {
+      if (this.nativeCancellationToken === null) return
       this.updateState({
         stage: 'downloading',
         progressPercent: Math.max(0, Math.min(100, Math.round(prog.percent ?? 0))),
@@ -156,6 +371,7 @@ export class AppUpdaterManager {
     })
 
     autoUpdater.on('update-downloaded', (ev) => {
+      if (this.nativeCancellationToken === null && this.downloadingPromise === null) return
       this.updateState({
         stage: 'downloaded',
         latestVersion: ev.version,
@@ -176,6 +392,7 @@ export class AppUpdaterManager {
     })
 
     autoUpdater.on('error', (err) => {
+      if (this.activeCheckIsSilent) return
       const msg = err instanceof Error ? err.message : String(err)
       this.updateState({
         stage: 'error',
@@ -218,6 +435,10 @@ export class AppUpdaterManager {
     })
 
     if (res.status === 404) {
+      this.sha256SumsUrl = null
+      this.expectedAssetName = null
+      this.expectedSha256 = null
+      this.recordCheckSuccess(app.getVersion())
       return this.updateState({
         stage: 'up-to-date',
         latestVersion: app.getVersion(),
@@ -225,7 +446,7 @@ export class AppUpdaterManager {
         mode: 'github-release',
         canInstallInApp: false,
         error: undefined,
-        checkedAt: Date.now()
+        checkedAt: this.lastSuccessfulCheckAt
       })
     }
 
@@ -237,6 +458,10 @@ export class AppUpdaterManager {
     const rawTag = (release.tag_name || release.name || '').trim()
     const latestVersion = rawTag.replace(/^v/i, '')
     if (!latestVersion) {
+      this.sha256SumsUrl = null
+      this.expectedAssetName = null
+      this.expectedSha256 = null
+      this.recordCheckSuccess(app.getVersion())
       return this.updateState({
         stage: 'up-to-date',
         latestVersion: app.getVersion(),
@@ -244,35 +469,73 @@ export class AppUpdaterManager {
         mode: 'github-release',
         canInstallInApp: false,
         error: undefined,
-        checkedAt: Date.now()
+        checkedAt: this.lastSuccessfulCheckAt
       })
     }
 
-    const asset = pickGithubAssetForPlatform(release.assets ?? [])
+    const assets = release.assets ?? []
+    const asset = pickGithubAssetForPlatform(assets)
+    const trustedDownloadUrl =
+      asset?.browser_download_url && isTrustedReleaseDownloadUrl(asset.browser_download_url)
+        ? asset.browser_download_url
+        : undefined
+    const sumsAsset = assets.find((a) => a.name.toLowerCase() === 'sha256sums.txt')
+    const trustedSumsUrl =
+      sumsAsset?.browser_download_url && isTrustedReleaseDownloadUrl(sumsAsset.browser_download_url)
+        ? sumsAsset.browser_download_url
+        : null
+
+    this.sha256SumsUrl = trustedSumsUrl
+    this.expectedAssetName = trustedDownloadUrl ? asset?.name ?? null : null
+    this.expectedSha256 = null
+
     const hasNewer = compareSemver(latestVersion, app.getVersion()) > 0
+    this.recordCheckSuccess(latestVersion)
     return this.updateState({
       stage: hasNewer ? 'available' : 'up-to-date',
       latestVersion,
       releaseNotes: stripReleaseNotes(release.body),
       releaseUrl: release.html_url || GITHUB_RELEASES_PAGE,
-      downloadUrl: asset?.browser_download_url,
+      downloadUrl: trustedDownloadUrl,
       mode: 'github-release',
       canInstallInApp: false,
       progressPercent: undefined,
       error: undefined,
-      checkedAt: Date.now()
+      checkedAt: this.lastSuccessfulCheckAt
     })
   }
 
   async checkForUpdates(manual = true): Promise<AppUpdateState> {
+    if (!manual) {
+      if (
+        this.state.stage === 'available' ||
+        this.state.stage === 'downloaded' ||
+        this.state.stage === 'downloading' ||
+        this.state.stage === 'installing'
+      ) {
+        return this.getState()
+      }
+    } else if (
+      this.state.stage === 'downloading' ||
+      this.state.stage === 'downloaded' ||
+      this.state.stage === 'installing'
+    ) {
+      return this.getState()
+    }
+
     if (this.checkingPromise) return this.checkingPromise
 
+    const isSilent = !manual
+    this.activeCheckIsSilent = isSilent
+
     this.checkingPromise = (async () => {
-      this.updateState({
-        stage: 'checking',
-        error: undefined,
-        progressPercent: undefined
-      })
+      if (!isSilent) {
+        this.updateState({
+          stage: 'checking',
+          error: undefined,
+          progressPercent: undefined
+        })
+      }
 
       try {
         if (this.canUseNativeUpdater()) {
@@ -282,11 +545,8 @@ export class AppUpdaterManager {
               return this.getState()
             }
           } catch (nativeErr) {
-            if (!manual) {
-              this.updateState({
-                stage: 'error',
-                error: nativeErr instanceof Error ? nativeErr.message : String(nativeErr)
-              })
+            if (isSilent) {
+              this.recordCheckFailure()
               return this.getState()
             }
             // Fall through to GitHub Release API if latest.yml/updater config failed
@@ -300,13 +560,17 @@ export class AppUpdaterManager {
 
         return await this.checkViaGitHubApi()
       } catch (err) {
+        this.recordCheckFailure()
+        if (isSilent) {
+          return this.getState()
+        }
         const message = err instanceof Error ? err.message : String(err)
         return this.updateState({
           stage: 'error',
-          error: message,
-          checkedAt: Date.now()
+          error: message
         })
       } finally {
+        this.activeCheckIsSilent = false
         this.checkingPromise = null
       }
     })()
@@ -317,18 +581,23 @@ export class AppUpdaterManager {
   async downloadUpdate(): Promise<AppUpdateState> {
     if (this.downloadingPromise) return this.downloadingPromise
 
-    this.downloadingPromise = (async () => {
+    const gen = ++this.downloadGeneration
+    const promise = (async () => {
       if (this.state.mode === 'electron-updater' && this.canUseNativeUpdater()) {
-        this.nativeCancellationToken = new CancellationToken()
+        const token = new CancellationToken()
+        this.nativeCancellationToken = token
         this.updateState({
           stage: 'downloading',
           progressPercent: 0,
           error: undefined
         })
         try {
-          await autoUpdater.downloadUpdate(this.nativeCancellationToken)
+          await autoUpdater.downloadUpdate(token)
           return this.getState()
         } catch (err) {
+          if (gen !== this.downloadGeneration || token.cancelled) {
+            return this.getState()
+          }
           const msg = err instanceof Error ? err.message : String(err)
           if (msg.toLowerCase().includes('cancelled') || msg.toLowerCase().includes('canceled')) {
             return this.updateState({
@@ -342,12 +611,18 @@ export class AppUpdaterManager {
           if (process.platform === 'darwin') {
             try {
               const ghState = await this.checkViaGitHubApi()
+              if (gen !== this.downloadGeneration) {
+                return this.getState()
+              }
               if (ghState.downloadUrl) {
-                return await this.downloadViaFallbackUrl(ghState.downloadUrl)
+                return await this.downloadViaFallbackUrl(ghState.downloadUrl, gen)
               }
             } catch {
               // ignore fallback check failure and surface original error
             }
+          }
+          if (gen !== this.downloadGeneration) {
+            return this.getState()
           }
           return this.updateState({
             stage: 'error',
@@ -355,15 +630,17 @@ export class AppUpdaterManager {
             progressPercent: undefined
           })
         } finally {
-          this.nativeCancellationToken = null
+          if (this.nativeCancellationToken === token) {
+            this.nativeCancellationToken = null
+          }
         }
       }
 
       if (this.state.downloadUrl) {
-        return await this.downloadViaFallbackUrl(this.state.downloadUrl)
+        return await this.downloadViaFallbackUrl(this.state.downloadUrl, gen)
       }
 
-      if (this.state.releaseUrl) {
+      if (this.state.releaseUrl && isTrustedReleaseDownloadUrl(this.state.releaseUrl)) {
         await shell.openExternal(this.state.releaseUrl)
         return this.getState()
       }
@@ -373,21 +650,53 @@ export class AppUpdaterManager {
         error: '没有可用的更新下载地址，请先检查更新'
       })
     })().finally(() => {
-      this.downloadingPromise = null
+      if (this.downloadGeneration === gen && this.downloadingPromise === promise) {
+        this.downloadingPromise = null
+      }
     })
 
-    return this.downloadingPromise
+    this.downloadingPromise = promise
+    return promise
   }
 
-  private async downloadViaFallbackUrl(downloadUrl: string): Promise<AppUpdateState> {
+  private async resolveExpectedSha256(
+    assetFileName: string,
+    signal: AbortSignal
+  ): Promise<string> {
+    if (this.expectedSha256) return this.expectedSha256
+    if (!this.sha256SumsUrl || !isTrustedReleaseDownloadUrl(this.sha256SumsUrl)) {
+      throw new Error('未找到发布版本的 SHA256SUMS.txt 校验文件，出于安全考虑已中止下载，请前往 GitHub 发布页手动核验')
+    }
+    const { response } = await fetchTrustedWithRedirects(this.sha256SumsUrl, {
+      signal,
+      userAgent: `ChatOne/${app.getVersion()}`
+    })
+    if (!response.ok) {
+      await response.body?.cancel().catch(() => {})
+      throw new Error(`下载 SHA256SUMS.txt 校验文件失败: HTTP ${response.status}`)
+    }
+    const sumsText = await response.text()
+    const sums = parseSha256Sums(sumsText)
+    const matched = pickMatchingAssetHash(sums, assetFileName)
+    if (!matched) {
+      throw new Error(`SHA256SUMS.txt 中未找到 ${assetFileName} 的校验哈希，已中止下载，请前往 GitHub 发布页手动核验`)
+    }
+    this.expectedSha256 = matched
+    return matched
+  }
+
+  private async downloadViaFallbackUrl(
+    downloadUrl: string,
+    gen: number
+  ): Promise<AppUpdateState> {
     let parsed: URL
     try {
-      parsed = new URL(downloadUrl)
+      parsed = new URL(downloadUrl.trim())
     } catch {
       return this.updateState({ stage: 'error', error: '更新下载地址无效' })
     }
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      return this.updateState({ stage: 'error', error: '不支持的更新下载协议' })
+    if (!isTrustedReleaseDownloadUrl(parsed.toString())) {
+      return this.updateState({ stage: 'error', error: '出于安全限制，仅允许从受信 GitHub HTTPS 域名下载更新' })
     }
 
     const ctrl = new AbortController()
@@ -398,10 +707,11 @@ export class AppUpdaterManager {
     if (!existsSync(downloadsDir)) {
       mkdirSync(downloadsDir, { recursive: true })
     }
-    const rawName = decodeURIComponent(basename(parsed.pathname) || `ChatOne-${this.state.latestVersion || 'update'}`)
-    const safeName = rawName.replace(/[\\/:*?"<>|]/g, '_') || 'ChatOne-update'
+    const fallbackName = `ChatOne-${this.state.latestVersion || 'update'}`
+    const safeName = safeDecodeFileName(parsed, fallbackName)
+    const expectedLookupName = this.expectedAssetName || safeName
     const destPath = join(downloadsDir, safeName)
-    const tmpPath = `${destPath}.download`
+    const tmpPath = `${destPath}.${gen}.download`
 
     this.updateState({
       stage: 'downloading',
@@ -410,19 +720,28 @@ export class AppUpdaterManager {
     })
 
     try {
-      const res = await fetch(parsed.toString(), {
-        headers: { 'User-Agent': `ChatOne/${app.getVersion()}` },
-        signal: ctrl.signal
+      const expectedHash = await this.resolveExpectedSha256(expectedLookupName, ctrl.signal)
+      if (gen !== this.downloadGeneration || ctrl.signal.aborted) {
+        return this.getState()
+      }
+
+      const { response: res } = await fetchTrustedWithRedirects(parsed.toString(), {
+        signal: ctrl.signal,
+        userAgent: `ChatOne/${app.getVersion()}`
       })
       if (!res.ok || !res.body) {
+        await res.body?.cancel().catch(() => {})
         throw new Error(`下载更新失败: HTTP ${res.status}`)
       }
       const totalBytes = Number(res.headers.get('content-length') || 0)
       let receivedBytes = 0
       let lastPct = -1
+      const hasher = createHash('sha256')
 
       const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
       nodeStream.on('data', (chunk: Buffer) => {
+        if (gen !== this.downloadGeneration) return
+        hasher.update(chunk)
         receivedBytes += chunk.byteLength
         if (totalBytes > 0) {
           const pct = Math.max(0, Math.min(99, Math.round((receivedBytes / totalBytes) * 100)))
@@ -434,7 +753,16 @@ export class AppUpdaterManager {
       })
 
       await pipeline(nodeStream, createWriteStream(tmpPath), { signal: ctrl.signal })
-      const { renameSync } = await import('node:fs')
+      if (gen !== this.downloadGeneration || ctrl.signal.aborted) {
+        await unlink(tmpPath).catch(() => {})
+        return this.getState()
+      }
+
+      const actualHash = hasher.digest('hex').toLowerCase()
+      if (actualHash !== expectedHash.toLowerCase()) {
+        throw new Error('更新包 SHA-256 校验失败，已自动删除临时文件，请前往 GitHub 发布页核验')
+      }
+
       renameSync(tmpPath, destPath)
       this.fallbackDownloadedPath = destPath
 
@@ -445,12 +773,8 @@ export class AppUpdaterManager {
       })
     } catch (err) {
       await unlink(tmpPath).catch(() => {})
-      if (ctrl.signal.aborted) {
-        return this.updateState({
-          stage: this.state.latestVersion ? 'available' : 'idle',
-          progressPercent: undefined,
-          error: undefined
-        })
+      if (gen !== this.downloadGeneration || ctrl.signal.aborted) {
+        return this.getState()
       }
       return this.updateState({
         stage: 'error',
@@ -465,6 +789,8 @@ export class AppUpdaterManager {
   }
 
   async cancelDownload(): Promise<void> {
+    this.downloadGeneration++
+    this.downloadingPromise = null
     if (this.nativeCancellationToken) {
       this.nativeCancellationToken.cancel()
       this.nativeCancellationToken = null
@@ -488,6 +814,13 @@ export class AppUpdaterManager {
     if (this.state.mode === 'electron-updater' && this.canUseNativeUpdater()) {
       this.onBeforeQuitForInstall?.()
       this.updateState({ stage: 'installing', error: undefined })
+      if (this.onPrepareQuitForInstall) {
+        try {
+          await this.onPrepareQuitForInstall()
+        } catch {
+          // ignore cleanup failure before quitAndInstall
+        }
+      }
       setImmediate(() => {
         autoUpdater.quitAndInstall(false, true)
       })
@@ -502,11 +835,19 @@ export class AppUpdaterManager {
         this.updateState({ stage: 'downloaded', error: openErr })
         return { ok: false, error: openErr }
       }
+      if (isPortableWindows()) {
+        shell.showItemInFolder(this.fallbackDownloadedPath)
+      }
+      this.updateState({ stage: 'downloaded', error: undefined })
       return { ok: true }
     }
 
-    if (this.state.downloadUrl || this.state.releaseUrl) {
-      await shell.openExternal(this.state.downloadUrl || this.state.releaseUrl!)
+    if (this.state.downloadUrl && isTrustedReleaseDownloadUrl(this.state.downloadUrl)) {
+      await shell.openExternal(this.state.downloadUrl)
+      return { ok: true }
+    }
+    if (this.state.releaseUrl && isTrustedReleaseDownloadUrl(this.state.releaseUrl)) {
+      await shell.openExternal(this.state.releaseUrl)
       return { ok: true }
     }
 
