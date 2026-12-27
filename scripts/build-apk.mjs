@@ -1,5 +1,5 @@
 import { execSync } from 'node:child_process'
-import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { chmodSync, copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
 
@@ -148,7 +148,7 @@ console.log('[1/4] Building mobile web bundle...')
 execSync('pnpm run build:mobile', { cwd: rootDir, stdio: 'inherit', env })
 
 console.log('[2/4] Syncing Capacitor Android project...')
-execSync('npx cap sync android', { cwd: rootDir, stdio: 'inherit', env })
+execSync('pnpm exec cap sync android', { cwd: rootDir, stdio: 'inherit', env })
 
 const localPropsPath = join(androidDir, 'local.properties')
 const escapedSdk = androidSdk.replace(/\\/g, '\\\\').replace(/:/g, '\\:')
@@ -157,6 +157,9 @@ writeFileSync(localPropsPath, `sdk.dir=${escapedSdk}\n`, 'utf8')
 const gradleTask = isDebugMode ? 'assembleDebug' : 'assembleRelease'
 console.log(`[3/4] Running Gradle ${gradleTask} (v${appVersion})...`)
 const gradlew = process.platform === 'win32' ? 'gradlew.bat' : './gradlew'
+if (process.platform !== 'win32') {
+  chmodSync(join(androidDir, 'gradlew'), 0o755)
+}
 const gradleArgs = [gradleTask, '--no-daemon']
 if (javaHome) {
   gradleArgs.push(`-Dorg.gradle.java.installations.paths=${javaHome}`)

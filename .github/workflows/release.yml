@@ -65,13 +65,13 @@ jobs:
         include:
           - name: windows
             os: windows-latest
-            cmd: npx electron-builder --win --publish never
+            cmd: pnpm exec electron-builder --win --publish never
           - name: macos
             os: macos-latest
-            cmd: npx electron-builder --mac --publish never
+            cmd: pnpm exec electron-builder --mac --publish never
           - name: linux
             os: ubuntu-latest
-            cmd: npx electron-builder --linux --publish never
+            cmd: pnpm exec electron-builder --linux --publish never
     runs-on: ${{ matrix.os }}
     env:
       npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
