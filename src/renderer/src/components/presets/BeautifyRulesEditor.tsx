@@ -1,7 +1,19 @@
 import { useState } from 'react'
-import { Check, ChevronDown, ChevronRight, Copy, Palette, Plus, Sparkles, Trash2, Wand2 } from 'lucide-react'
-import type { RegexRule } from '@shared/types'
-import { applyDisplayRegexRules } from '@/lib/displayPipeline'
+import {
+  ArrowDown,
+  ArrowUp,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Palette,
+  Plus,
+  Sparkles,
+  Trash2,
+  Wand2
+} from 'lucide-react'
+import { applySafeRegexRules, isSuspiciousRegexPattern } from '@shared/promptAssembly'
+import type { RegexRule, RegexRuleScope } from '@shared/types'
 import {
   CARD_OUTPUT_SYSTEM_HINT,
   CHATONE_STYLE_CONTRACT_PROMPT,
@@ -14,12 +26,28 @@ interface RegexRulesEditorProps {
   rules: RegexRule[]
   onChange: (next: RegexRule[]) => void
   compact?: boolean
+  onInsertCardHint?: (hintText: string) => 'inserted' | 'exists'
 }
 
-export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorProps) {
+const SCOPE_OPTIONS: Array<{ value: RegexRuleScope; label: string; short: string }> = [
+  { value: 'display', label: '仅界面显示（省 Token）', short: '仅显示' },
+  { value: 'prompt', label: '仅发送给模型（清洗历史）', short: '仅发模型' },
+  { value: 'both', label: '显示 + 发送都生效', short: '双向' }
+]
+
+function scopeBadge(scope?: RegexRuleScope): string {
+  return SCOPE_OPTIONS.find((o) => o.value === (scope ?? 'display'))?.short ?? '仅显示'
+}
+
+export function RegexRulesEditor({
+  rules,
+  onChange,
+  compact,
+  onInsertCardHint
+}: RegexRulesEditorProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
   const [testOpen, setTestOpen] = useState(false)
-  const [copiedCardHint, setCopiedCardHint] = useState(false)
+  const [hintStatus, setHintStatus] = useState<'copied' | 'inserted' | 'exists' | null>(null)
   const [sampleInput, setSampleInput] = useState(
     '[状态|体力 95/100|当前位置：晨雾客栈 · 心情平稳]\n\n<think_box>他嘴上说着无所谓，袖口却悄悄攥紧了那枚旧铜钱。</think_box>'
   )
@@ -30,14 +58,15 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
 
   const addRule = (preset?: Omit<RegexRule, 'id'>) => {
     const newRule: RegexRule = preset
-      ? { ...preset, id: uid() }
+      ? { ...preset, id: uid(), scope: preset.scope ?? 'display' }
       : {
           id: uid(),
           name: `美化规则 ${rules.length + 1}`,
           pattern: '',
           flags: 'gs',
           replacement: '',
-          enabled: true
+          enabled: true,
+          scope: 'display'
         }
     onChange([...rules, newRule])
     setExpandedIds((prev) => ({ ...prev, [newRule.id]: true }))
@@ -47,39 +76,72 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
     onChange(rules.map((r) => (r.id === id ? { ...r, ...patch } : r)))
   }
 
+  const moveRule = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta
+    if (target < 0 || target >= rules.length) return
+    const next = [...rules]
+    const [item] = next.splice(idx, 1)
+    next.splice(target, 0, item)
+    onChange(next)
+  }
+
   const removeRule = (id: string) => {
     onChange(rules.filter((r) => r.id !== id))
   }
 
-  const testResult = testOpen ? applyDisplayRegexRules(sampleInput, rules) : null
+  const testDisplay = testOpen ? applySafeRegexRules(sampleInput, rules, 'display') : null
+  const testPrompt = testOpen ? applySafeRegexRules(sampleInput, rules, 'prompt') : null
 
-  const handleCopyCardHint = () => {
+  const handleCardHintAction = () => {
+    if (onInsertCardHint) {
+      const status = onInsertCardHint(CARD_OUTPUT_SYSTEM_HINT)
+      setHintStatus(status)
+      window.setTimeout(() => setHintStatus(null), 2000)
+      return
+    }
     void navigator.clipboard.writeText(CARD_OUTPUT_SYSTEM_HINT)
-    setCopiedCardHint(true)
-    window.setTimeout(() => setCopiedCardHint(false), 1800)
+    setHintStatus('copied')
+    window.setTimeout(() => setHintStatus(null), 1800)
   }
+
+  const hintLabel =
+    hintStatus === 'inserted'
+      ? '已写入预设'
+      : hintStatus === 'exists'
+        ? '预设中已存在'
+        : hintStatus === 'copied'
+          ? '已复制输出指令'
+          : onInsertCardHint
+            ? '一键写入当前预设'
+            : '复制省Token卡片指令'
 
   return (
     <div className="space-y-2.5">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-medium text-[var(--text-secondary)]">
           <Wand2 className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400" />
-          <span>展示层正则美化 ({rules.length})</span>
+          <span>正则美化 / 清洗 ({rules.length})</span>
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
-            onClick={handleCopyCardHint}
-            title="复制后可贴进预设系统提示词，让模型只输出超短标签即可渲染成 H5 卡片"
+            onClick={handleCardHintAction}
+            title={
+              onInsertCardHint
+                ? '自动把省 Token 卡片输出指令写入当前预设系统提示词（自动防重复）'
+                : '复制后可贴进预设系统提示词，让模型只输出超短标签即可渲染成 H5 卡片'
+            }
             className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] px-2 py-1 text-[11px] text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] whitespace-nowrap"
           >
-            {copiedCardHint ? (
+            {hintStatus ? (
               <Check className="h-3 w-3 text-emerald-500" />
+            ) : onInsertCardHint ? (
+              <Sparkles className="h-3 w-3 text-teal-600 dark:text-teal-400" />
             ) : (
               <Copy className="h-3 w-3" />
             )}
-            <span>{copiedCardHint ? '已复制输出指令' : '复制省Token卡片指令'}</span>
+            <span>{hintLabel}</span>
           </button>
           <button
             type="button"
@@ -128,18 +190,22 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
 
       {rules.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-3 py-4 text-center text-[11px] text-[var(--text-muted)]">
-          仅在界面展示时按正则把模型输出的简短标记替换为 HTML/CSS 卡片，发给模型的历史记录仍保持精简原样（省 Token）。
+          支持按作用范围配置：仅在界面渲染精美 H5 卡片（省 Token），或在发回模型前自动清洗历史冗余标签。
         </div>
       ) : (
         <div className="space-y-2">
-          {rules.map((rule) => {
+          {rules.map((rule, idx) => {
             const expanded = expandedIds[rule.id] ?? false
             let regexError: string | null = null
             if (rule.pattern) {
-              try {
-                new RegExp(rule.pattern, rule.flags || 'gs')
-              } catch (err) {
-                regexError = err instanceof Error ? err.message : '正则语法错误'
+              if (isSuspiciousRegexPattern(rule.pattern)) {
+                regexError = '检测到可能导致卡顿的嵌套量词，运行时将自动跳过'
+              } else {
+                try {
+                  new RegExp(rule.pattern, rule.flags || 'gs')
+                } catch (err) {
+                  regexError = err instanceof Error ? err.message : '正则语法错误'
+                }
               }
             }
 
@@ -153,7 +219,7 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
                     : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/40 opacity-75'
                 )}
               >
-                <div className="flex items-center gap-2 px-2.5 py-2">
+                <div className="flex items-center gap-1.5 px-2.5 py-2">
                   <button
                     type="button"
                     role="switch"
@@ -187,19 +253,51 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
                     </span>
                     {regexError && (
                       <span className="shrink-0 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-600 dark:text-rose-400">
-                        语法有误
+                        需检查
                       </span>
                     )}
                   </button>
 
-                  <button
-                    type="button"
-                    onClick={() => removeRule(rule.id)}
-                    className="shrink-0 rounded p-0.5 text-[var(--text-muted)] hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
-                    title="删除规则"
-                  >
-                    <Trash2 className="h-3 w-3" />
-                  </button>
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <span
+                      className={cn(
+                        'whitespace-nowrap rounded px-1.5 py-0.5 text-[10px]',
+                        rule.scope === 'prompt'
+                          ? 'bg-sky-500/12 text-sky-700 dark:text-sky-300'
+                          : rule.scope === 'both'
+                            ? 'bg-purple-500/12 text-purple-700 dark:text-purple-300'
+                            : 'bg-[var(--bg-muted)] text-[var(--text-muted)]'
+                      )}
+                    >
+                      {scopeBadge(rule.scope)}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveRule(idx, -1)}
+                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] disabled:opacity-30"
+                      title="上移（按顺序执行）"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === rules.length - 1}
+                      onClick={() => moveRule(idx, 1)}
+                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-[var(--bg-muted)] disabled:opacity-30"
+                      title="下移（按顺序执行）"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removeRule(rule.id)}
+                      className="rounded p-0.5 text-[var(--text-muted)] hover:bg-rose-50 hover:text-rose-600 dark:hover:bg-rose-500/15"
+                      title="删除规则"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                    </button>
+                  </div>
                 </div>
 
                 {expanded && (
@@ -216,30 +314,45 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
                       </div>
 
                       <div className={compact ? '' : 'sm:col-span-2'}>
-                        <div className="flex gap-1.5">
-                          <div className="min-w-0 flex-1">
-                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                              匹配正则 Pattern
-                            </label>
-                            <input
-                              type="text"
-                              value={rule.pattern}
-                              onChange={(e) => updateRule(rule.id, { pattern: e.target.value })}
-                              placeholder="例如：\\[状态\\|([^\\]]+)\\]"
-                              className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 px-2.5 font-mono text-xs outline-none focus:border-teal-600"
-                            />
-                          </div>
-                          <div className="w-16 shrink-0">
-                            <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Flags</label>
-                            <input
-                              type="text"
-                              value={rule.flags ?? 'gs'}
-                              onChange={(e) => updateRule(rule.id, { flags: e.target.value })}
-                              placeholder="gs"
-                              className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 px-2 font-mono text-xs outline-none focus:border-teal-600"
-                            />
-                          </div>
-                        </div>
+                        <label className="mb-1 block text-[11px] text-[var(--text-muted)]">作用范围</label>
+                        <select
+                          value={rule.scope ?? 'display'}
+                          onChange={(e) =>
+                            updateRule(rule.id, { scope: e.target.value as RegexRuleScope })
+                          }
+                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 px-2.5 text-xs outline-none focus:border-teal-600"
+                        >
+                          {SCOPE_OPTIONS.map((opt) => (
+                            <option key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                    </div>
+
+                    <div className="flex gap-1.5">
+                      <div className="min-w-0 flex-1">
+                        <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
+                          匹配正则 Pattern
+                        </label>
+                        <input
+                          type="text"
+                          value={rule.pattern}
+                          onChange={(e) => updateRule(rule.id, { pattern: e.target.value })}
+                          placeholder="例如：\[状态\|([^\]]+)\]"
+                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 px-2.5 font-mono text-xs outline-none focus:border-teal-600"
+                        />
+                      </div>
+                      <div className="w-16 shrink-0">
+                        <label className="mb-1 block text-[11px] text-[var(--text-muted)]">Flags</label>
+                        <input
+                          type="text"
+                          value={rule.flags ?? 'gs'}
+                          onChange={(e) => updateRule(rule.id, { flags: e.target.value })}
+                          placeholder="gs"
+                          className="h-8 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/50 px-2 font-mono text-xs outline-none focus:border-teal-600"
+                        />
                       </div>
                     </div>
 
@@ -251,7 +364,7 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
 
                     <div>
                       <label className="mb-1 block text-[11px] text-[var(--text-muted)]">
-                        替换模板（支持 $1, $2 捕获组、HTML/CSS 卡片代码或 Markdown）
+                        替换模板（支持 $1, $2 捕获组、HTML/CSS 卡片代码或留空删除）
                       </label>
                       <textarea
                         rows={4}
@@ -272,7 +385,7 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
       {testOpen && (
         <div className="space-y-2 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 p-3">
           <label className="block text-[11px] font-medium text-[var(--text-secondary)]">
-            输入测试文本（验证展示层正则替换与内联渲染结果）
+            输入测试文本（同时预览显示层渲染与发送给模型的清洗结果）
           </label>
           <textarea
             rows={2}
@@ -282,11 +395,30 @@ export function RegexRulesEditor({ rules, onChange, compact }: RegexRulesEditorP
           />
           <div className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2.5">
             <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--text-muted)]">
-              <span>渲染预览</span>
-              <span>{testResult?.matched ? '已命中规则 ✓' : '未命中任何启用规则'}</span>
+              <span>界面渲染预览（display / both）</span>
+              <span>
+                {testDisplay?.matched
+                  ? `已命中：${testDisplay.matchedRuleNames.join('、')}`
+                  : '未命中显示规则'}
+              </span>
             </div>
-            <MarkdownRenderer content={testResult?.output ?? sampleInput} />
+            <MarkdownRenderer content={testDisplay?.output ?? sampleInput} />
           </div>
+          {testPrompt && (testPrompt.matched || testPrompt.skippedRuleNames.length > 0) && (
+            <div className="rounded-lg border border-sky-500/25 bg-sky-500/[0.05] p-2.5">
+              <div className="mb-1 flex items-center justify-between text-[10px] text-sky-700 dark:text-sky-300">
+                <span>发送给模型的文本（prompt / both）</span>
+                <span>
+                  {testPrompt.matched
+                    ? `已清洗：${testPrompt.matchedRuleNames.join('、')}`
+                    : `已跳过：${testPrompt.skippedRuleNames.join('、')}`}
+                </span>
+              </div>
+              <pre className="whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--text-secondary)]">
+                {testPrompt.output || '（已清空）'}
+              </pre>
+            </div>
+          )}
         </div>
       )}
     </div>

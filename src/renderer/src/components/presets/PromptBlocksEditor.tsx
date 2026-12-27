@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import {
   ArrowDown,
   ArrowUp,
@@ -9,6 +9,7 @@ import {
   Trash2,
   Zap
 } from 'lucide-react'
+import { validateTriggerKeywordPattern, type TriggerHitResult } from '@shared/promptAssembly'
 import type {
   KeywordTrigger,
   PromptEntry,
@@ -283,13 +284,66 @@ interface TriggersEditorProps {
   triggers: KeywordTrigger[]
   onChange: (next: KeywordTrigger[]) => void
   compact?: boolean
+  hitResults?: Record<string, TriggerHitResult>
 }
 
-export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersEditorProps) {
+function splitKeywordsInput(raw: string): string[] {
+  return raw
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean)
+}
+
+export function KeywordTriggersEditor({
+  triggers,
+  onChange,
+  compact,
+  hitResults
+}: TriggersEditorProps) {
   const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({})
+  const [advancedIds, setAdvancedIds] = useState<Record<string, boolean>>({})
+  const [keywordDrafts, setKeywordDrafts] = useState<Record<string, string>>({})
+  const [excludeDrafts, setExcludeDrafts] = useState<Record<string, string>>({})
+
+  // Sync drafts when triggers are replaced externally (e.g. switching conversation/preset)
+  useEffect(() => {
+    setKeywordDrafts((prev) => {
+      const next: Record<string, string> = {}
+      let changed = false
+      for (const t of triggers) {
+        if (t.id in prev) {
+          const parsedDraft = splitKeywordsInput(prev[t.id]).join('\0')
+          const parsedProp = t.keywords.join('\0')
+          next[t.id] = parsedDraft === parsedProp ? prev[t.id] : t.keywords.join(', ')
+          if (next[t.id] !== prev[t.id]) changed = true
+        }
+      }
+      if (Object.keys(prev).length !== Object.keys(next).length) changed = true
+      return changed ? next : prev
+    })
+    setExcludeDrafts((prev) => {
+      const next: Record<string, string> = {}
+      let changed = false
+      for (const t of triggers) {
+        if (t.id in prev) {
+          const propList = t.excludeKeywords ?? []
+          const parsedDraft = splitKeywordsInput(prev[t.id]).join('\0')
+          const parsedProp = propList.join('\0')
+          next[t.id] = parsedDraft === parsedProp ? prev[t.id] : propList.join(', ')
+          if (next[t.id] !== prev[t.id]) changed = true
+        }
+      }
+      if (Object.keys(prev).length !== Object.keys(next).length) changed = true
+      return changed ? next : prev
+    })
+  }, [triggers])
 
   const toggleExpand = (id: string) => {
     setExpandedIds((prev) => ({ ...prev, [id]: !prev[id] }))
+  }
+
+  const toggleAdvanced = (id: string) => {
+    setAdvancedIds((prev) => ({ ...prev, [id]: !prev[id] }))
   }
 
   const addTrigger = () => {
@@ -312,16 +366,52 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
     onChange(triggers.map((t) => (t.id === id ? { ...t, ...patch } : t)))
   }
 
+  const moveTrigger = (idx: number, delta: -1 | 1) => {
+    const target = idx + delta
+    if (target < 0 || target >= triggers.length) return
+    const next = [...triggers]
+    const [item] = next.splice(idx, 1)
+    next.splice(target, 0, item)
+    onChange(next)
+  }
+
   const removeTrigger = (id: string) => {
     onChange(triggers.filter((t) => t.id !== id))
+    setKeywordDrafts((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
+    setExcludeDrafts((prev) => {
+      const next = { ...prev }
+      delete next[id]
+      return next
+    })
   }
+
+  const hitCount = hitResults
+    ? triggers.filter((t) => hitResults[t.id]?.matched).length
+    : 0
 
   return (
     <div className="space-y-2">
-      <div className="flex items-center justify-between">
+      <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-600 dark:text-zinc-300">
           <Zap className="h-3.5 w-3.5 text-amber-500" />
           <span>关键词自动触发 ({triggers.length})</span>
+          {hitResults && triggers.length > 0 && (
+            <span
+              className={cn(
+                'rounded-full px-1.5 py-0.5 text-[10px] font-medium',
+                hitCount > 0
+                  ? 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                  : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400'
+              )}
+              title="根据当前对话最新消息实时计算的命中数"
+            >
+              {hitCount > 0 ? `已命中 ${hitCount}` : '未命中'}
+            </span>
+          )}
         </div>
         <button
           type="button"
@@ -339,8 +429,21 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
         </div>
       ) : (
         <div className="space-y-2">
-          {triggers.map((trig) => {
+          {triggers.map((trig, idx) => {
             const expanded = expandedIds[trig.id] ?? false
+            const hasAdvancedValue = Boolean(
+              (trig.excludeKeywords && trig.excludeKeywords.length > 0) ||
+                (trig.stickyTurns && trig.stickyTurns > 0)
+            )
+            const advancedOpen = advancedIds[trig.id] ?? hasAdvancedValue
+            const rawKwText = keywordDrafts[trig.id] ?? trig.keywords.join(', ')
+            const rawExText = excludeDrafts[trig.id] ?? (trig.excludeKeywords ?? []).join(', ')
+            const keywordErrors = [
+              ...splitKeywordsInput(rawKwText).map(validateTriggerKeywordPattern),
+              ...splitKeywordsInput(rawExText).map(validateTriggerKeywordPattern)
+            ].filter((e): e is string => Boolean(e))
+            const hit = hitResults?.[trig.id]
+
             return (
               <div
                 key={trig.id}
@@ -351,7 +454,7 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
                     : 'border-zinc-200/70 bg-zinc-50/70 opacity-75 dark:border-zinc-800 dark:bg-zinc-900/40'
                 )}
               >
-                <div className="flex items-center gap-2 px-2.5 py-2">
+                <div className="flex items-center gap-1.5 px-2.5 py-2">
                   <button
                     type="button"
                     role="switch"
@@ -381,21 +484,57 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
                     ) : (
                       <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
                     )}
+                    {hit && (
+                      <span
+                        title={hit.reason}
+                        className={cn(
+                          'h-2 w-2 shrink-0 rounded-full',
+                          hit.matched
+                            ? 'bg-emerald-500 ring-2 ring-emerald-500/25'
+                            : hit.excludedBy
+                              ? 'bg-amber-500'
+                              : 'bg-zinc-300 dark:bg-zinc-600'
+                        )}
+                      />
+                    )}
                     <span className="truncate text-xs font-medium text-zinc-800 dark:text-zinc-100">
                       {trig.name || '关键词规则'}
                     </span>
-                    {trig.keywords.length > 0 && (
-                      <span className="max-w-[120px] shrink-0 truncate rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
-                        {trig.keywords.slice(0, 3).join(', ')}
-                        {trig.keywords.length > 3 ? ` +${trig.keywords.length - 3}` : ''}
+                    {keywordErrors.length > 0 && (
+                      <span className="shrink-0 whitespace-nowrap rounded bg-rose-500/15 px-1.5 py-0.5 text-[10px] text-rose-600 dark:text-rose-400">
+                        正则有误
+                      </span>
+                    )}
+                    {!keywordErrors.length && trig.keywords.length > 0 && (
+                      <span className="max-w-[100px] shrink-0 truncate rounded bg-amber-50 px-1.5 py-0.5 text-[10px] text-amber-700 dark:bg-amber-500/15 dark:text-amber-300">
+                        {trig.keywords.slice(0, 2).join(', ')}
+                        {trig.keywords.length > 2 ? ` +${trig.keywords.length - 2}` : ''}
                       </span>
                     )}
                   </button>
 
-                  <div className="flex shrink-0 items-center gap-1">
-                    <span className="whitespace-nowrap rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
+                  <div className="flex shrink-0 items-center gap-0.5">
+                    <span className="hidden @sm:inline whitespace-nowrap rounded bg-zinc-100 px-1.5 py-0.5 text-[10px] text-zinc-500 dark:bg-zinc-800 dark:text-zinc-400">
                       {positionBadge(trig.position, trig.depth)}
                     </span>
+                    <button
+                      type="button"
+                      disabled={idx === 0}
+                      onClick={() => moveTrigger(idx, -1)}
+                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      title="上移"
+                    >
+                      <ArrowUp className="h-3 w-3" />
+                    </button>
+                    <button
+                      type="button"
+                      disabled={idx === triggers.length - 1}
+                      onClick={() => moveTrigger(idx, 1)}
+                      className="rounded p-0.5 text-zinc-400 hover:bg-zinc-100 disabled:opacity-30 dark:hover:bg-zinc-800"
+                      title="下移"
+                    >
+                      <ArrowDown className="h-3 w-3" />
+                    </button>
                     <button
                       type="button"
                       onClick={() => removeTrigger(trig.id)}
@@ -409,6 +548,25 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
 
                 {expanded && (
                   <div className="space-y-2.5 border-t border-zinc-100 p-3 text-xs dark:border-zinc-800">
+                    {hit && (
+                      <div
+                        className={cn(
+                          'flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[11px]',
+                          hit.matched
+                            ? 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                            : 'bg-zinc-100/80 text-zinc-500 dark:bg-zinc-800/70 dark:text-zinc-400'
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            'h-1.5 w-1.5 rounded-full',
+                            hit.matched ? 'bg-emerald-500' : 'bg-zinc-400'
+                          )}
+                        />
+                        <span>当前状态：{hit.reason}</span>
+                      </div>
+                    )}
+
                     <div className={cn('grid gap-2', compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-2')}>
                       <div>
                         <label className="mb-1 block text-[11px] text-zinc-500">规则名称</label>
@@ -427,20 +585,30 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
                         </label>
                         <input
                           type="text"
-                          value={trig.keywords.join(', ')}
-                          onChange={(e) =>
-                            updateTrigger(trig.id, {
-                              keywords: e.target.value
-                                .split(/[,，]/)
-                                .map((s) => s.trim())
-                                .filter(Boolean)
+                          value={rawKwText}
+                          onChange={(e) => {
+                            const val = e.target.value
+                            setKeywordDrafts((prev) => ({ ...prev, [trig.id]: val }))
+                            updateTrigger(trig.id, { keywords: splitKeywordsInput(val) })
+                          }}
+                          onBlur={() => {
+                            setKeywordDrafts((prev) => {
+                              const next = { ...prev }
+                              delete next[trig.id]
+                              return next
                             })
-                          }
+                          }}
                           placeholder="如：数据库, SQL, /select\s+/i"
                           className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs outline-none focus:border-amber-500 dark:border-zinc-700 dark:bg-zinc-800"
                         />
                       </div>
                     </div>
+
+                    {keywordErrors.length > 0 && (
+                      <div className="rounded-lg bg-rose-500/10 px-2.5 py-1 text-[11px] text-rose-600 dark:text-rose-400">
+                        {keywordErrors[0]}
+                      </div>
+                    )}
 
                     <div className={cn('grid gap-2', compact ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-4')}>
                       <div>
@@ -511,6 +679,69 @@ export function KeywordTriggersEditor({ triggers, onChange, compact }: TriggersE
                             }
                             className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
                           />
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Folded optional advanced settings */}
+                    <div>
+                      <button
+                        type="button"
+                        onClick={() => toggleAdvanced(trig.id)}
+                        className="inline-flex items-center gap-1 text-[11px] text-zinc-500 hover:text-zinc-800 dark:text-zinc-400 dark:hover:text-zinc-200"
+                      >
+                        {advancedOpen ? (
+                          <ChevronDown className="h-3 w-3" />
+                        ) : (
+                          <ChevronRight className="h-3 w-3" />
+                        )}
+                        <span>高级选项（排除词 / 持续生效轮数）</span>
+                      </button>
+
+                      {advancedOpen && (
+                        <div className={cn('mt-2 grid gap-2', compact ? 'grid-cols-1' : 'grid-cols-1 sm:grid-cols-3')}>
+                          <div className={compact ? '' : 'sm:col-span-2'}>
+                            <label className="mb-1 block text-[11px] text-zinc-500">
+                              排除词（命中任一则跳过本规则）
+                            </label>
+                            <input
+                              type="text"
+                              value={rawExText}
+                              onChange={(e) => {
+                                const val = e.target.value
+                                setExcludeDrafts((prev) => ({ ...prev, [trig.id]: val }))
+                                const parsed = splitKeywordsInput(val)
+                                updateTrigger(trig.id, {
+                                  excludeKeywords: parsed.length > 0 ? parsed : undefined
+                                })
+                              }}
+                              onBlur={() => {
+                                setExcludeDrafts((prev) => {
+                                  const next = { ...prev }
+                                  delete next[trig.id]
+                                  return next
+                                })
+                              }}
+                              placeholder="如：回忆, 梦境"
+                              className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2.5 text-xs outline-none focus:border-amber-500 dark:border-zinc-700 dark:bg-zinc-800"
+                            />
+                          </div>
+                          <div>
+                            <label className="mb-1 block text-[11px] text-zinc-500">
+                              命中后持续轮数
+                            </label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={20}
+                              value={trig.stickyTurns ?? 0}
+                              onChange={(e) => {
+                                const val = Math.max(0, Math.round(Number(e.target.value) || 0))
+                                updateTrigger(trig.id, { stickyTurns: val > 0 ? val : undefined })
+                              }}
+                              className="h-8 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-2 text-xs outline-none dark:border-zinc-700 dark:bg-zinc-800"
+                            />
+                          </div>
                         </div>
                       )}
                     </div>

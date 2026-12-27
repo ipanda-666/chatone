@@ -18,6 +18,7 @@ interface MarkdownRendererProps {
   streaming?: boolean
   disableInlineHtml?: boolean
   conversationId?: string
+  collapseInlineCards?: boolean
 }
 
 function extractText(node: React.ReactNode): string {
@@ -241,7 +242,7 @@ const CodeBlockWrapper: React.FC<CodeBlockWrapperProps> = ({ language, rawCode, 
 }
 
 export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
-  ({ content, className, streaming, disableInlineHtml, conversationId }) => {
+  ({ content, className, streaming, disableInlineHtml, conversationId, collapseInlineCards }) => {
     const inlineHtmlMode = useAppStore((s) => s.settings.inlineHtmlMode ?? 'all-html')
     const segments = useMemo(
       () =>
@@ -312,6 +313,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               html={seg.html}
               label={seg.label}
               conversationId={conversationId}
+              defaultCollapsed={collapseInlineCards}
             />
           ) : (
             <ReactMarkdown

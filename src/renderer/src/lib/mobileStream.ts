@@ -1,12 +1,18 @@
 import { applyPromptVariables } from '@shared/presets'
+import {
+  applySafeRegexRules,
+  buildUserTextWithAttachments,
+  collectActiveInjections,
+  compactOldHtmlBoilerplate,
+  formatTurnNoteBlock,
+  selectMemoriesAndTablesForInjection
+} from '@shared/promptAssembly'
 import type {
   ChatMessage,
   ChatStreamEvent,
   ChatStreamRequest,
   KBCitation,
   ModelInfo,
-  PromptPosition,
-  PromptRole,
   ProviderConfig,
   SearchCitation,
   ToolCallRecord
@@ -66,13 +72,6 @@ function parseToolArgs(raw: string, toolName: string): Record<string, unknown> {
   }
 }
 
-interface ActiveInjection {
-  role: PromptRole
-  position: PromptPosition
-  depth: number
-  content: string
-}
-
 function uid(): string {
   return typeof crypto !== 'undefined' && crypto.randomUUID
     ? crypto.randomUUID()
@@ -100,17 +99,6 @@ function buildHeaders(provider: ProviderConfig, extra?: Record<string, string>):
   return headers
 }
 
-function buildUserTextWithAttachments(msg: ChatMessage): string {
-  const parts: string[] = []
-  if (msg.content) parts.push(msg.content)
-  for (const att of msg.attachments ?? []) {
-    if (att.type === 'file' && att.extractedText) {
-      parts.push(`\n\n[附件文件: ${att.name}]\n\`\`\`\n${att.extractedText}\n\`\`\``)
-    }
-  }
-  return parts.join('\n')
-}
-
 function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | null {
   const m = dataUrl.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]+)$/)
   if (!m) return null
@@ -124,58 +112,6 @@ function sanitizeToolName(raw: string): string {
 function isOpenAIReasoningModel(modelId: string): boolean {
   const lower = modelId.toLowerCase()
   return /^o[1-9](?:$|[-_])/.test(lower) || lower.includes('/o1') || lower.includes('/o3') || lower.includes('/o4')
-}
-
-function matchesTriggerKeyword(keyword: string, haystack: string): boolean {
-  const kw = keyword.trim()
-  if (!kw) return false
-  const regexMatch = kw.match(/^\/(.+)\/([gimsuy]*)$/)
-  if (regexMatch) {
-    try {
-      return new RegExp(regexMatch[1], regexMatch[2].replace(/[gy]/g, '')).test(haystack)
-    } catch {
-      return false
-    }
-  }
-  return haystack.toLowerCase().includes(kw.toLowerCase())
-}
-
-function collectActiveInjections(
-  settings: ChatStreamRequest['settings'],
-  nonSystemMessages: ChatMessage[],
-  osName: string,
-  modelId: string
-): ActiveInjection[] {
-  const result: ActiveInjection[] = []
-  const varExtra = { model: modelId, user: '用户' }
-  for (const entry of settings.entries ?? []) {
-    if (!entry.enabled || !entry.content?.trim()) continue
-    const resolved = applyPromptVariables(entry.content.trim(), osName, varExtra)
-    if (resolved) {
-      result.push({
-        role: entry.role || 'system',
-        position: entry.position || 'top',
-        depth: Math.max(0, Math.round(entry.depth ?? 0)),
-        content: resolved
-      })
-    }
-  }
-  for (const trig of settings.triggers ?? []) {
-    if (!trig.enabled || !trig.content?.trim() || !trig.keywords?.length) continue
-    const scanDepth = Math.max(1, Math.round(trig.scanDepth ?? 4))
-    const recent = nonSystemMessages.slice(-scanDepth).map(buildUserTextWithAttachments).join('\n')
-    if (!recent || !trig.keywords.some((kw) => matchesTriggerKeyword(kw, recent))) continue
-    const resolved = applyPromptVariables(trig.content.trim(), osName, varExtra)
-    if (resolved) {
-      result.push({
-        role: trig.role || 'system',
-        position: trig.position || 'depth',
-        depth: Math.max(0, Math.round(trig.depth ?? 1)),
-        content: resolved
-      })
-    }
-  }
-  return result
 }
 
 function sanitizeGeminiSchema(schema: unknown): Record<string, unknown> | undefined {
@@ -413,7 +349,12 @@ export class MobileStreamEngine {
     try {
       const osName = isNativeMobile() ? 'Android' : 'Mobile Web'
       const nonSystemMessages = req.messages.filter((m) => m.role !== 'system')
-      const activeInjections = collectActiveInjections(req.settings, nonSystemMessages, osName, req.modelId)
+      const { injections: activeInjections } = collectActiveInjections(
+        req.settings,
+        nonSystemMessages,
+        osName,
+        req.modelId
+      )
       const systemParts: string[] = []
 
       if (req.globalSystemPrompt?.trim()) {
@@ -427,25 +368,20 @@ export class MobileStreamEngine {
       }
 
       const snap = await deps.store.ensureLoaded()
-      if (snap.settings.enableGlobalMemory !== false && !req.settings.disableGlobalMemory) {
-        const enabledMemories = (snap.memories ?? [])
-          .filter((m) => m.enabled && m.content.trim())
-          .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
-        if (enabledMemories.length > 0) {
-          const catMap: Record<string, string> = { project: '项目', preference: '偏好', fact: '事实', character: '设定', rule: '规则' }
-          const lines: string[] = []
-          let budget = 8000
-          for (const mem of enabledMemories.slice(0, 40)) {
-            const line = `- [${catMap[mem.category] ?? '记忆'}${mem.pinned ? '·置顶' : ''}] ${mem.title ? `${mem.title}：` : ''}${mem.content.trim()}`
-            if (lines.length > 0 && budget - line.length < 0) break
-            lines.push(line)
-            budget -= line.length
-          }
-          if (lines.length > 0) {
-            systemParts.push(`[全局共享记忆库（跨对话与子 Agent 自动共享）]\n以下是用户沉淀的持久化跨窗口上下文，请在回答时自然衔接：\n${lines.join('\n')}`)
-          }
+      const { memoryStats: memSelection, tableStats } = selectMemoriesAndTablesForInjection(
+        snap.memories ?? [],
+        req.memoryTables,
+        req.conversationId,
+        snap.settings.enableGlobalMemory !== false,
+        Boolean(req.settings.disableGlobalMemory),
+        {
+          maxCount: snap.settings.memoryMaxCount,
+          charBudget: snap.settings.memoryCharBudget
         }
-      }
+      )
+      if (memSelection.local.promptText) systemParts.push(memSelection.local.promptText)
+      if (tableStats.promptText) systemParts.push(tableStats.promptText)
+      if (memSelection.global.promptText) systemParts.push(memSelection.global.promptText)
 
       const lastUserText = [...req.messages].reverse().find((m) => m.role === 'user')?.content?.trim() ?? ''
       let searchCitations: SearchCitation[] | undefined
@@ -502,6 +438,14 @@ export class MobileStreamEngine {
         if (m.role === 'system' && m.content?.trim()) systemParts.push(m.content.trim())
       }
 
+      const turnNoteBlock = formatTurnNoteBlock(req.turnNote)
+      if (turnNoteBlock) systemParts.push(turnNoteBlock)
+
+      const combinedRegexRules = [
+        ...(snap.settings.regexRules ?? []),
+        ...(req.settings.regexRules ?? [])
+      ]
+
       const maxCtx = req.settings.contextMessages ?? 20
       const trimmed = maxCtx > 0 && nonSystemMessages.length > maxCtx ? nonSystemMessages.slice(-maxCtx) : [...nonSystemMessages]
       const filtered = trimmed.filter((m) => m.role === 'user' || (m.role === 'assistant' && Boolean(m.content?.trim())))
@@ -511,22 +455,19 @@ export class MobileStreamEngine {
       for (let i = filtered.length - 1; i >= 0; i--) {
         if (filtered[i].role === 'assistant' && ++assistantSeen > 2) compactFlags[i] = true
       }
-      const compactOld = (raw: string) =>
-        /<(?:style|script)[\s>]/i.test(raw)
-          ? raw
-              .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (m, inner: string) =>
-                inner.length > 400 ? '<style>/* CSS样式已省略 */</style>' : m
-              )
-              .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (m, inner: string) =>
-                inner.length > 400 ? '<script>/* JS脚本已省略 */</script>' : m
-              )
-          : raw
 
-      const baseLoop: LoopMsg[] = filtered.map((m, i) =>
-        m.role === 'user'
-          ? { role: 'user', msg: m }
-          : { role: 'assistant', content: compactFlags[i] ? compactOld(m.content) : m.content }
-      )
+      const baseLoop: LoopMsg[] = filtered.map((m, i) => {
+        if (m.role === 'user') {
+          const transformed = applySafeRegexRules(m.content, combinedRegexRules, 'prompt').output
+          return {
+            role: 'user',
+            msg: transformed !== m.content ? { ...m, content: transformed } : m
+          }
+        }
+        const raw = compactFlags[i] ? compactOldHtmlBoilerplate(m.content) : m.content
+        const transformed = applySafeRegexRules(raw, combinedRegexRules, 'prompt').output
+        return { role: 'assistant', content: transformed }
+      })
 
       const slots = new Map<number, LoopMsg[]>()
       const addSlot = (idx: number, msg: LoopMsg) => {

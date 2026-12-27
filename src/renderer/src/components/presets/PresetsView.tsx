@@ -24,7 +24,7 @@ import {
   cloneRegexRules,
   cloneTriggers,
   parsePresetImportFile,
-  parsePresetsJsonText
+  parsePresetPasteText
 } from '@/lib/presetUtils'
 import {
   KeywordTriggersEditor,
@@ -313,16 +313,44 @@ export function PresetsView() {
     }
   }
 
-  const importPresetsFromRaw = async (text: string) => {
+  const handleExportSinglePreset = async (preset: AssistantPreset) => {
     try {
-      const parsed = parsePresetsJsonText(text)
+      const safeName = preset.name.replace(/[\\/:*?"<>|]/g, '_').slice(0, 40) || 'preset'
+      const filename = `chatone-preset-${safeName}.json`
+      const res = await getBridge().exportTextFile(
+        filename,
+        JSON.stringify(preset, null, 2),
+        'application/json'
+      )
+      if (res.saved) {
+        showNotice(`已导出预设「${preset.name}」`)
+      }
+    } catch {
+      showNotice('导出预设失败')
+    }
+  }
+
+  const importPresetsFromRaw = async (text: string, applyImmediately = false) => {
+    try {
+      const { presets: parsed, mode } = parsePresetPasteText(text)
+      if (parsed.length === 0) {
+        showNotice('未找到有效的预设条目')
+        return false
+      }
       for (const p of parsed) {
         await upsertPreset(p)
       }
-      showNotice(parsed.length > 0 ? `成功导入 ${parsed.length} 个预设` : '未找到有效的预设条目')
-      return parsed.length > 0
+      if (applyImmediately) {
+        await createConversation({ preset: parsed[0] })
+      }
+      showNotice(
+        mode === 'text'
+          ? `已从纯文本创建预设「${parsed[0].name}」${applyImmediately ? '并开启对话' : ''}`
+          : `成功导入 ${parsed.length} 个预设${applyImmediately ? '并开启对话' : ''}`
+      )
+      return true
     } catch {
-      showNotice('导入失败：JSON 格式无效')
+      showNotice('导入失败：JSON 格式无效（纯文本请勿以 { 或 [ 开头）')
       return false
     }
   }
@@ -610,7 +638,7 @@ export function PresetsView() {
               {pasteModalOpen && (
                 <div className="chatone-card rounded-2xl p-4">
                   <div className="mb-2 flex items-center justify-between">
-                    <span className="text-xs font-semibold">粘贴预设 JSON 文本</span>
+                    <span className="text-xs font-semibold">粘贴预设 JSON 或纯文本提示词</span>
                     <button
                       type="button"
                       onClick={() => setPasteModalOpen(false)}
@@ -623,10 +651,10 @@ export function PresetsView() {
                     rows={4}
                     value={pasteJsonDraft}
                     onChange={(e) => setPasteJsonDraft(e.target.value)}
-                    placeholder="在此粘贴单个预设 JSON 对象或预设数组 JSON..."
+                    placeholder="自动识别：粘贴预设 JSON 对象/数组，或直接粘贴任意一段纯文本提示词（首行自动作为标题）..."
                     className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 p-3 font-mono text-xs outline-none focus:border-teal-600"
                   />
-                  <div className="mt-2.5 flex justify-end gap-2">
+                  <div className="mt-2.5 flex flex-wrap justify-end gap-2">
                     <button
                       type="button"
                       onClick={() => setPasteModalOpen(false)}
@@ -638,7 +666,21 @@ export function PresetsView() {
                       type="button"
                       disabled={!pasteJsonDraft.trim()}
                       onClick={async () => {
-                        const ok = await importPresetsFromRaw(pasteJsonDraft)
+                        const ok = await importPresetsFromRaw(pasteJsonDraft, false)
+                        if (ok) {
+                          setPasteJsonDraft('')
+                          setPasteModalOpen(false)
+                        }
+                      }}
+                      className="rounded-lg border border-[var(--border-subtle)] px-3 py-1.5 text-xs font-medium text-[var(--text-primary)] hover:bg-[var(--bg-muted)] disabled:opacity-40"
+                    >
+                      仅导入到库
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!pasteJsonDraft.trim()}
+                      onClick={async () => {
+                        const ok = await importPresetsFromRaw(pasteJsonDraft, true)
                         if (ok) {
                           setPasteJsonDraft('')
                           setPasteModalOpen(false)
@@ -646,7 +688,7 @@ export function PresetsView() {
                       }}
                       className="chatone-btn-primary rounded-lg px-3.5 py-1.5 text-xs font-medium disabled:opacity-40"
                     >
-                      解析并导入
+                      导入并立即使用
                     </button>
                   </div>
                 </div>
@@ -701,6 +743,14 @@ export function PresetsView() {
                             title="编辑"
                           >
                             <Edit3 className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleExportSinglePreset(preset)}
+                            className="rounded-md p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-zinc-800 dark:hover:text-zinc-200"
+                            title="导出此预设为 JSON"
+                          >
+                            <Download className="h-3.5 w-3.5" />
                           </button>
                           <button
                             type="button"
@@ -1213,6 +1263,15 @@ export function PresetsView() {
                   <RegexRulesEditor
                     rules={editingPreset.regexRules ?? []}
                     onChange={(regexRules) => setEditingPreset({ ...editingPreset, regexRules })}
+                    onInsertCardHint={(hintText) => {
+                      const current = editingPreset.systemPrompt ?? ''
+                      if (current.includes(hintText.trim())) return 'exists'
+                      const nextPrompt = current.trim()
+                        ? `${current.trimEnd()}\n\n${hintText.trim()}`
+                        : hintText.trim()
+                      setEditingPreset({ ...editingPreset, systemPrompt: nextPrompt })
+                      return 'inserted'
+                    }}
                   />
                   <div className="border-t border-[var(--border-subtle)] pt-4">
                     <CustomCssEditor

@@ -699,6 +699,24 @@ export function BeautifyStudio() {
                 className="h-4 w-4 shrink-0 rounded accent-teal-600"
               />
             </label>
+
+            <div>
+              <label className="mb-1.5 block font-medium text-[var(--text-secondary)]">
+                仅最近 N 楼自动展开内联卡片（防长对话滚动卡顿）
+              </label>
+              <select
+                value={settings.maxInlineCardDepth ?? 10}
+                onChange={(e) =>
+                  void updateSettings({ maxInlineCardDepth: Number(e.target.value) })
+                }
+                className="h-9 w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 outline-none focus:border-teal-600"
+              >
+                <option value={5}>仅最近 5 条消息自动展开（超长对话最流畅）</option>
+                <option value={10}>仅最近 10 条消息自动展开（推荐默认）</option>
+                <option value={20}>仅最近 20 条消息自动展开</option>
+                <option value={0}>全部展开（不自动折叠早期卡片）</option>
+              </select>
+            </div>
           </div>
         </section>
 

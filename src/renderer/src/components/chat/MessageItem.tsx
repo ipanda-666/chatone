@@ -39,6 +39,7 @@ interface MessageItemProps {
   message: ChatMessage
   isStreaming?: boolean
   searchMatch?: 'active' | 'match' | null
+  messagesFromEnd?: number
 }
 
 const ToolCallPill: React.FC<{ tool: ToolCallRecord }> = ({ tool }) => {
@@ -115,10 +116,12 @@ export const MessageItem: React.FC<MessageItemProps> = ({
   conversationId,
   message,
   isStreaming = false,
-  searchMatch = null
+  searchMatch = null,
+  messagesFromEnd = 0
 }) => {
   const providers = useAppStore((s) => s.providers)
   const globalRegexRules = useAppStore((s) => s.settings.regexRules)
+  const maxInlineCardDepth = useAppStore((s) => s.settings.maxInlineCardDepth ?? 10)
   const activeConv = useAppStore((s) =>
     s.conversations.find((c) => c.id === conversationId)
   )
@@ -539,6 +542,9 @@ export const MessageItem: React.FC<MessageItemProps> = ({
             streaming={isStreaming}
             disableInlineHtml={showRawView}
             conversationId={conversationId}
+            collapseInlineCards={
+              !isStreaming && maxInlineCardDepth > 0 && messagesFromEnd >= maxInlineCardDepth
+            }
           />
         ) : isStreaming && !message.reasoning ? (
           <div className="flex items-center gap-1.5 py-2 text-xs text-zinc-400">

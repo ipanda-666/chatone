@@ -1,19 +1,9 @@
+import { applySafeRegexRules } from '@shared/promptAssembly'
 import type { RegexRule } from '@shared/types'
 
 export type ContentSegment =
   | { type: 'markdown'; content: string }
   | { type: 'html-card'; html: string; label?: string; fromFence?: boolean }
-
-const ALLOWED_FLAGS = new Set(['g', 'i', 'm', 's', 'u'])
-
-function sanitizeFlags(raw?: string): string {
-  const seen = new Set<string>()
-  for (const ch of raw ?? 'gs') {
-    if (ALLOWED_FLAGS.has(ch)) seen.add(ch)
-  }
-  if (!seen.has('g')) seen.add('g')
-  return Array.from(seen).join('')
-}
 
 /**
  * Applies display-only regex replacement rules without mutating stored chat history.
@@ -21,28 +11,8 @@ function sanitizeFlags(raw?: string): string {
 export function applyDisplayRegexRules(
   text: string,
   rules: RegexRule[]
-): { output: string; matched: boolean } {
-  if (!text || !rules.length) return { output: text, matched: false }
-  let current = text
-  let matched = false
-
-  for (const rule of rules) {
-    if (!rule.enabled || !rule.pattern) continue
-    try {
-      const flags = sanitizeFlags(rule.flags)
-      const re = new RegExp(rule.pattern, flags)
-      // Quick test for empty-pattern safety: avoid infinite zero-width loop if needed
-      const next = current.replace(re, rule.replacement)
-      if (next !== current) {
-        matched = true
-        current = next
-      }
-    } catch {
-      // Ignore invalid user-supplied regex patterns safely
-    }
-  }
-
-  return { output: current, matched }
+): { output: string; matched: boolean; matchedRuleNames: string[]; skippedRuleNames: string[] } {
+  return applySafeRegexRules(text, rules, 'display')
 }
 
 const CARD_FENCE_LANGS = new Set(['card', 'ui', 'widget', 'html-preview', 'chatone-card'])

@@ -15,11 +15,20 @@ import type {
   MCPServerStatus,
   MemoryCategory,
   MemoryEntry,
+  MemoryTable,
   ModelInfo,
   ProviderConfig,
   SlashSnippet,
   SubagentContextMode
 } from '@shared/types'
+import {
+  applyMemoryTableDiffOps,
+  buildMemoryTableUpdatePrompt,
+  countCompletedTurnsSinceCursor,
+  parseMemoryTableDiffOps,
+  type MemoryTableDiffOp
+} from '@shared/memoryTables'
+import { detectRuntimeOsName } from '@shared/promptAssembly'
 import { applyPromptVariables, DEFAULT_APP_SETTINGS } from '@shared/presets'
 import { getBridge, isDesktopRuntime } from '@/lib/bridge'
 import { CHATONE_STYLE_CONTRACT_PROMPT } from '@/lib/beautifyPacks'
@@ -63,15 +72,11 @@ let bootstrapPromise: Promise<void> | null = null
 let saveConvQueue: Promise<unknown> = Promise.resolve()
 
 function detectDisplayOsName(): string {
-  if (typeof navigator === 'undefined') return 'Desktop'
-  const ua = navigator.userAgent || ''
-  if (/Android/i.test(ua)) return 'Android'
-  if (/iPhone|iPad|iPod/i.test(ua)) return 'iOS'
-  if (/Windows/i.test(ua)) return 'Windows'
-  if (/Macintosh|Mac OS/i.test(ua)) return 'macOS'
-  if (/Linux/i.test(ua)) return 'Linux'
-  return 'Desktop'
+  return detectRuntimeOsName()
 }
+
+const MAX_TABLE_UNDO_HISTORY = 5
+const memoryTableInFlight = new Set<string>()
 
 function enqueueSaveConversations(conversations: Conversation[]): Promise<void> {
   const snapshot = conversations
@@ -117,6 +122,11 @@ export interface AppStore {
   workPanelOpen: boolean
   presetDrawerOpen: boolean
   memoryDrawerOpen: boolean
+  promptPreviewOpen: boolean
+  memoryTableModalOpen: boolean
+  turnNoteByConv: Record<string, string>
+  memoryTableUndoByConv: Record<string, Array<{ tables: MemoryTable[]; cursorMsgId?: string }>>
+  memoryTableStatusByConv: Record<string, { busy: boolean; message?: string; error?: string }>
   subagentModal: {
     open: boolean
     parentConversationId: string | null
@@ -153,6 +163,9 @@ export interface AppStore {
   setWorkPanelOpen: (open: boolean) => void
   setPresetDrawerOpen: (open: boolean) => void
   setMemoryDrawerOpen: (open: boolean) => void
+  setPromptPreviewOpen: (open: boolean) => void
+  setMemoryTableModalOpen: (open: boolean) => void
+  setTurnNote: (conversationId: string, note: string) => void
   openSubagentModal: (parentConversationId: string, forkedFromMessageId?: string) => void
   closeSubagentModal: () => void
   setQuickSwitcherOpen: (open: boolean) => void
@@ -188,6 +201,10 @@ export interface AppStore {
       firstMessage?: string
     }
   ) => Promise<AssistantPreset | null>
+  updatePresetFromConversation: (
+    conversationId: string,
+    presetId: string
+  ) => Promise<AssistantPreset | null>
   upsertSnippet: (snippet: SlashSnippet) => Promise<void>
   deleteSnippet: (id: string) => Promise<void>
 
@@ -205,10 +222,30 @@ export interface AppStore {
   setConversationModel: (id: string, providerId: string, modelId: string) => Promise<void>
 
   upsertMemory: (entry: MemoryEntry) => Promise<void>
+  addMemoriesBatch: (entries: MemoryEntry[]) => Promise<void>
   deleteMemory: (id: string) => Promise<void>
   toggleMemoryEnabled: (id: string) => Promise<void>
   toggleMemoryPinned: (id: string) => Promise<void>
+  extractMemoryCandidatesFromConversation: (
+    conversationId: string,
+    scope?: 'global' | 'conversation'
+  ) => Promise<MemoryEntry[]>
   extractMemoriesFromConversation: (conversationId: string) => Promise<MemoryEntry[]>
+  updateConversationMemoryTables: (
+    conversationId: string,
+    tables: MemoryTable[],
+    opts?: { pushUndo?: boolean; nextCursorMsgId?: string }
+  ) => Promise<void>
+  undoConversationMemoryTables: (conversationId: string) => Promise<boolean>
+  generateMemoryTableDiffOps: (
+    conversationId: string,
+    opts?: { fullRescan?: boolean }
+  ) => Promise<{ ops: MemoryTableDiffOp[]; latestMsgId?: string }>
+  applyMemoryTableOps: (
+    conversationId: string,
+    ops: MemoryTableDiffOp[],
+    nextCursorMsgId?: string
+  ) => Promise<void>
   generateAiBeautifyCss: (description: string) => Promise<{ css: string; summary?: string }>
 
   spawnSubagent: (opts: {
@@ -228,7 +265,12 @@ export interface AppStore {
     alsoSaveMemory?: boolean
   }) => Promise<{ ok: boolean; summary: string }>
 
-  sendMessage: (conversationId: string, text: string, attachments?: Attachment[]) => Promise<void>
+  sendMessage: (
+    conversationId: string,
+    text: string,
+    attachments?: Attachment[],
+    opts?: { turnNote?: string }
+  ) => Promise<void>
   compactConversationHistory: (
     conversationId: string
   ) => Promise<{ compactedCount: number; summary: string }>
@@ -281,6 +323,11 @@ export const useAppStore = create<AppStore>((set, get) => ({
   workPanelOpen: false,
   presetDrawerOpen: false,
   memoryDrawerOpen: false,
+  promptPreviewOpen: false,
+  memoryTableModalOpen: false,
+  turnNoteByConv: {},
+  memoryTableUndoByConv: {},
+  memoryTableStatusByConv: {},
   subagentModal: { open: false, parentConversationId: null },
   quickSwitcherOpen: false,
   artifact: { open: false, title: '', language: 'html', code: '' },
@@ -425,6 +472,86 @@ export const useAppStore = create<AppStore>((set, get) => ({
             const autoTitleMeta = autoTitleTargets.get(ev.requestId)
             autoTitleTargets.delete(ev.requestId)
             void enqueueSaveConversations(get().conversations).catch(() => {})
+
+            if (ev.type === 'done') {
+              // Optional silent background memory table auto-update after a completed reply
+              const latestState = get()
+              const targetConv = latestState.conversations.find((c) => c.id === conversationId)
+              const hasEnabledTables = Boolean(
+                targetConv?.memoryTables?.some((t) => t.enabled && t.columns.length > 0)
+              )
+              const lastAssistant = targetConv
+                ? [...targetConv.messages].reverse().find((m) => m.role === 'assistant')
+                : undefined
+              if (
+                latestState.settings.memoryTableAutoUpdate &&
+                targetConv &&
+                hasEnabledTables &&
+                !memoryTableInFlight.has(conversationId) &&
+                lastAssistant &&
+                !lastAssistant.error &&
+                lastAssistant.content.trim().length > 0
+              ) {
+                const interval = Math.max(1, Math.round(latestState.settings.memoryTableUpdateInterval ?? 3))
+                const turnsSince = countCompletedTurnsSinceCursor(
+                  targetConv.messages,
+                  targetConv.memoryTableCursorMsgId
+                )
+                if (turnsSince >= interval) {
+                  memoryTableInFlight.add(conversationId)
+                  set((s) => ({
+                    memoryTableStatusByConv: {
+                      ...s.memoryTableStatusByConv,
+                      [conversationId]: { busy: true, message: '后台更新记忆表中...' }
+                    }
+                  }))
+                  void latestState
+                    .generateMemoryTableDiffOps(conversationId)
+                    .then(async ({ ops, latestMsgId }) => {
+                      if (ops.length > 0) {
+                        await get().applyMemoryTableOps(conversationId, ops, latestMsgId)
+                        set((s) => ({
+                          memoryTableStatusByConv: {
+                            ...s.memoryTableStatusByConv,
+                            [conversationId]: {
+                              busy: false,
+                              message: `已自动更新 ${ops.length} 项变更（可撤销）`
+                            }
+                          }
+                        }))
+                      } else {
+                        if (latestMsgId) {
+                          const cur = get().conversations.find((c) => c.id === conversationId)
+                          if (cur?.memoryTables) {
+                            await get().updateConversationMemoryTables(conversationId, cur.memoryTables, {
+                              pushUndo: false,
+                              nextCursorMsgId: latestMsgId
+                            })
+                          }
+                        }
+                        set((s) => ({
+                          memoryTableStatusByConv: {
+                            ...s.memoryTableStatusByConv,
+                            [conversationId]: { busy: false }
+                          }
+                        }))
+                      }
+                    })
+                    .catch((err) => {
+                      const msg = err instanceof Error ? err.message : String(err)
+                      set((s) => ({
+                        memoryTableStatusByConv: {
+                          ...s.memoryTableStatusByConv,
+                          [conversationId]: { busy: false, error: `自动更新记忆表失败：${msg}` }
+                        }
+                      }))
+                    })
+                    .finally(() => {
+                      memoryTableInFlight.delete(conversationId)
+                    })
+                }
+              }
+            }
 
             if (ev.type === 'done' && autoTitleMeta && get().settings.autoGenerateTitle !== false) {
               const latestState = get()
@@ -643,6 +770,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
           }
         : {})
     })),
+  setPromptPreviewOpen: (promptPreviewOpen) => set({ promptPreviewOpen }),
+  setMemoryTableModalOpen: (memoryTableModalOpen) => set({ memoryTableModalOpen }),
+  setTurnNote: (conversationId, note) =>
+    set((s) => {
+      const next = { ...s.turnNoteByConv }
+      if (note.trim()) next[conversationId] = note
+      else delete next[conversationId]
+      return { turnNoteByConv: next }
+    }),
   openSubagentModal: (parentConversationId, forkedFromMessageId) =>
     set({ subagentModal: { open: true, parentConversationId, forkedFromMessageId } }),
   closeSubagentModal: () =>
@@ -816,6 +952,32 @@ export const useAppStore = create<AppStore>((set, get) => ({
     return newPreset
   },
 
+  updatePresetFromConversation: async (conversationId, presetId) => {
+    const conv = get().conversations.find((c) => c.id === conversationId)
+    const existing = get().presets.find((p) => p.id === presetId)
+    if (!conv || !existing) return null
+    const updated: AssistantPreset = {
+      ...existing,
+      systemPrompt: conv.settings.systemPrompt ?? '',
+      entries: cloneEntries(conv.settings.entries),
+      triggers: cloneTriggers(conv.settings.triggers),
+      quickReplies: conv.settings.quickReplies ? [...conv.settings.quickReplies] : undefined,
+      customCss: conv.settings.customCss?.trim() || undefined,
+      regexRules:
+        conv.settings.regexRules && conv.settings.regexRules.length > 0
+          ? cloneRegexRules(conv.settings.regexRules)
+          : undefined,
+      temperature: conv.settings.temperature,
+      topP: conv.settings.topP,
+      maxTokens: conv.settings.maxTokens,
+      contextMessages: conv.settings.contextMessages,
+      enableSearch: conv.settings.enableSearch,
+      enableThinking: conv.settings.enableThinking
+    }
+    await get().upsertPreset(updated)
+    return updated
+  },
+
   upsertSnippet: async (snippet) => {
     const list = [...get().snippets]
     const idx = list.findIndex((s) => s.id === snippet.id)
@@ -902,12 +1064,35 @@ export const useAppStore = create<AppStore>((set, get) => ({
     if (activeId === id) {
       activeId = next[0]?.id ?? null
     }
-    set((s) => ({
-      conversations: next,
-      activeConversationId: activeId,
-      pendingApprovals: s.pendingApprovals
-    }))
+    const orphanLocalMemories = get().memories.filter(
+      (m) => m.scope === 'conversation' && m.conversationId === id
+    )
+    const remainingMemories =
+      orphanLocalMemories.length > 0
+        ? get().memories.filter((m) => !(m.scope === 'conversation' && m.conversationId === id))
+        : get().memories
+    set((s) => {
+      const nextTurnNotes = { ...s.turnNoteByConv }
+      delete nextTurnNotes[id]
+      const nextTableUndo = { ...s.memoryTableUndoByConv }
+      delete nextTableUndo[id]
+      const nextTableStatus = { ...s.memoryTableStatusByConv }
+      delete nextTableStatus[id]
+      return {
+        conversations: next,
+        memories: remainingMemories,
+        activeConversationId: activeId,
+        turnNoteByConv: nextTurnNotes,
+        memoryTableUndoByConv: nextTableUndo,
+        memoryTableStatusByConv: nextTableStatus,
+        pendingApprovals: s.pendingApprovals
+      }
+    })
     await enqueueSaveConversations(next)
+    if (orphanLocalMemories.length > 0) {
+      const savedMems = await getBridge().saveMemories(remainingMemories)
+      set({ memories: savedMems })
+    }
   },
 
   renameConversation: async (id, title) => {
@@ -955,6 +1140,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ memories: saved })
   },
 
+  addMemoriesBatch: async (entries) => {
+    if (entries.length === 0) return
+    const nextMemories = [...entries, ...get().memories]
+    const saved = await getBridge().saveMemories(nextMemories)
+    set({ memories: saved })
+  },
+
   deleteMemory: async (id) => {
     const list = get().memories.filter((m) => m.id !== id)
     const saved = await getBridge().saveMemories(list)
@@ -977,7 +1169,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     set({ memories: saved })
   },
 
-  extractMemoriesFromConversation: async (conversationId) => {
+  extractMemoryCandidatesFromConversation: async (conversationId, scope = 'global') => {
     const state = get()
     const conv = state.conversations.find((c) => c.id === conversationId)
     if (!conv || conv.messages.length === 0) {
@@ -1026,7 +1218,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             {
               id: uid(),
               role: 'user',
-              content: `请从以下对话中提炼 1~4 条值得跨窗口长期保留的关键记忆（项目背景、技术决策、用户偏好、角色设定或规则），只输出 JSON 数组，不要 Markdown 代码块，每项格式为 {"title":"简短标题","category":"project|preference|fact|character|rule","content":"精简准确的描述"}：\n\n${transcript}`,
+              content: `请从以下对话中提炼 1~4 条值得保留的关键记忆（项目背景、技术决策、用户偏好、角色设定或规则），只输出 JSON 数组，不要 Markdown 代码块，每项格式为 {"title":"简短标题","category":"project|preference|fact|character|rule","content":"精简准确的描述"}：\n\n${transcript}`,
               createdAt: Date.now()
             }
           ],
@@ -1055,7 +1247,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
     }
     const validCategories: MemoryCategory[] = ['fact', 'preference', 'project', 'character', 'rule']
     const now = Date.now()
-    const created: MemoryEntry[] = parsed
+    const candidates: MemoryEntry[] = parsed
       .filter((item) => item && typeof item.content === 'string' && item.content.trim())
       .slice(0, 5)
       .map((item, idx) => ({
@@ -1067,19 +1259,200 @@ export const useAppStore = create<AppStore>((set, get) => ({
           : 'fact',
         enabled: true,
         pinned: false,
+        scope,
+        ...(scope === 'conversation' ? { conversationId } : {}),
         sourceConversationId: conversationId,
         createdAt: now + idx,
         updatedAt: now + idx
       }))
 
-    if (created.length === 0) {
+    if (candidates.length === 0) {
       throw new Error('未能从对话中解析出有效记忆条目')
     }
+    return candidates
+  },
 
-    const nextMemories = [...created, ...get().memories]
-    const saved = await getBridge().saveMemories(nextMemories)
-    set({ memories: saved })
+  extractMemoriesFromConversation: async (conversationId) => {
+    const created = await get().extractMemoryCandidatesFromConversation(conversationId, 'global')
+    await get().addMemoriesBatch(created)
     return created
+  },
+
+  updateConversationMemoryTables: async (conversationId, tables, opts) => {
+    const state = get()
+    const conv = state.conversations.find((c) => c.id === conversationId)
+    if (!conv) return
+    const pushUndo = opts?.pushUndo ?? false
+    const nextUndoList = pushUndo
+      ? [
+          ...(state.memoryTableUndoByConv[conversationId] ?? []).slice(-(MAX_TABLE_UNDO_HISTORY - 1)),
+          {
+            tables: structuredClone(conv.memoryTables ?? []),
+            cursorMsgId: conv.memoryTableCursorMsgId
+          }
+        ]
+      : undefined
+    const nextConvs = state.conversations.map((c) =>
+      c.id === conversationId
+        ? {
+            ...c,
+            memoryTables: tables,
+            ...(opts && 'nextCursorMsgId' in opts
+              ? { memoryTableCursorMsgId: opts.nextCursorMsgId }
+              : {}),
+            updatedAt: Date.now()
+          }
+        : c
+    )
+    set((s) => ({
+      conversations: nextConvs,
+      ...(nextUndoList
+        ? {
+            memoryTableUndoByConv: {
+              ...s.memoryTableUndoByConv,
+              [conversationId]: nextUndoList
+            }
+          }
+        : {})
+    }))
+    await enqueueSaveConversations(nextConvs)
+  },
+
+  undoConversationMemoryTables: async (conversationId) => {
+    const stack = get().memoryTableUndoByConv[conversationId] ?? []
+    if (stack.length === 0) return false
+    const prev = stack[stack.length - 1]
+    const rest = stack.slice(0, -1)
+    const nextConvs = get().conversations.map((c) =>
+      c.id === conversationId
+        ? {
+            ...c,
+            memoryTables: structuredClone(prev.tables),
+            memoryTableCursorMsgId: prev.cursorMsgId,
+            updatedAt: Date.now()
+          }
+        : c
+    )
+    set((s) => ({
+      conversations: nextConvs,
+      memoryTableUndoByConv: {
+        ...s.memoryTableUndoByConv,
+        [conversationId]: rest
+      },
+      memoryTableStatusByConv: {
+        ...s.memoryTableStatusByConv,
+        [conversationId]: { busy: false, message: '已撤销上次记忆表变更' }
+      }
+    }))
+    await enqueueSaveConversations(nextConvs)
+    return true
+  },
+
+  generateMemoryTableDiffOps: async (conversationId, opts) => {
+    const state = get()
+    const conv = state.conversations.find((c) => c.id === conversationId)
+    if (!conv) throw new Error('未找到当前对话')
+    const enabledTables = (conv.memoryTables ?? []).filter((t) => t.enabled && t.columns.length > 0)
+    if (enabledTables.length === 0) {
+      throw new Error('请先新建并启用至少一张记忆表')
+    }
+    if (conv.messages.length === 0) {
+      throw new Error('当前对话暂无内容可整理')
+    }
+
+    const overridePid = state.settings.memoryTableProviderId
+    const overrideMid = state.settings.memoryTableModelId
+    const resolved =
+      overridePid && overrideMid
+        ? getActiveModel(state.providers, state.settings, conv, {
+            providerId: overridePid,
+            modelId: overrideMid
+          })
+        : getActiveModel(state.providers, state.settings, conv)
+    if (!resolved.provider || !resolved.modelId) {
+      throw new Error('没有可用的模型服务商来更新记忆表')
+    }
+
+    const promptPack = buildMemoryTableUpdatePrompt(
+      enabledTables,
+      conv.messages,
+      opts?.fullRescan ? undefined : conv.memoryTableCursorMsgId
+    )
+    if (
+      !opts?.fullRescan &&
+      conv.memoryTableCursorMsgId &&
+      promptPack.latestMsgId === conv.memoryTableCursorMsgId
+    ) {
+      return { ops: [], latestMsgId: promptPack.latestMsgId }
+    }
+
+    const rawOutput = await new Promise<string>((resolve, reject) => {
+      const requestId = uid()
+      const timer = window.setTimeout(() => {
+        if (streamTargets.has(requestId)) {
+          streamTargets.delete(requestId)
+          void getBridge().abortChatStream(requestId).catch(() => {})
+          reject(new Error('记忆表更新超时'))
+        }
+      }, 60000)
+
+      streamTargets.set(requestId, {
+        kind: 'oneshot',
+        buffer: '',
+        resolve: (text) => {
+          clearTimeout(timer)
+          resolve(text)
+        },
+        reject: (err) => {
+          clearTimeout(timer)
+          reject(err)
+        }
+      })
+
+      getBridge()
+        .startChatStream({
+          requestId,
+          conversationId,
+          provider: resolved.provider!,
+          modelId: resolved.modelId,
+          messages: [
+            {
+              id: uid(),
+              role: 'user',
+              content: promptPack.userPrompt,
+              createdAt: Date.now()
+            }
+          ],
+          settings: {
+            systemPrompt: promptPack.systemPrompt,
+            disableGlobalMemory: true,
+            temperature: 0.1,
+            maxTokens: 1500,
+            enableThinking: false,
+            enableSearch: false
+          },
+          webSearchConfig: state.settings.webSearch
+        })
+        .catch((err) => {
+          clearTimeout(timer)
+          streamTargets.delete(requestId)
+          reject(err instanceof Error ? err : new Error(String(err)))
+        })
+    })
+
+    const ops = parseMemoryTableDiffOps(rawOutput, enabledTables, promptPack.aliasMap)
+    return { ops, latestMsgId: promptPack.latestMsgId }
+  },
+
+  applyMemoryTableOps: async (conversationId, ops, nextCursorMsgId) => {
+    const conv = get().conversations.find((c) => c.id === conversationId)
+    if (!conv) return
+    const currentTables = conv.memoryTables ?? []
+    const updatedTables = applyMemoryTableDiffOps(currentTables, ops)
+    await get().updateConversationMemoryTables(conversationId, updatedTables, {
+      pushUndo: ops.length > 0,
+      ...(nextCursorMsgId !== undefined ? { nextCursorMsgId } : {})
+    })
   },
 
   generateAiBeautifyCss: async (description) => {
@@ -1554,7 +1927,7 @@ ${prompt}
     return { compactedCount: olderMessages.length, summary: summary.trim() }
   },
 
-  sendMessage: async (conversationId, text, attachments = []) => {
+  sendMessage: async (conversationId, text, attachments = [], opts) => {
     if (get().streamingByConv[conversationId]) {
       await get().stopStreaming(conversationId)
     }
@@ -1642,6 +2015,8 @@ ${prompt}
         globalSystemPrompt: state.settings.useGlobalSystemPrompt
           ? state.settings.globalSystemPrompt
           : '',
+        turnNote: opts?.turnNote?.trim() || undefined,
+        memoryTables: conv.memoryTables,
         webSearchConfig: state.settings.webSearch
       })
     } catch (err) {
@@ -1795,6 +2170,7 @@ ${prompt}
         globalSystemPrompt: state.settings.useGlobalSystemPrompt
           ? state.settings.globalSystemPrompt
           : '',
+        memoryTables: conv.memoryTables,
         webSearchConfig: state.settings.webSearch
       })
     } catch (err) {

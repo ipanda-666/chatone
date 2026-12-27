@@ -8,6 +8,7 @@ interface InlineHtmlCardProps {
   html: string
   label?: string
   conversationId?: string
+  defaultCollapsed?: boolean
 }
 
 interface HostThemeTokens {
@@ -208,7 +209,8 @@ ${runtimeBridgeScript}
 export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
   html,
   label = '美化卡片',
-  conversationId
+  conversationId,
+  defaultCollapsed = false
 }) => {
   const theme = useAppStore((s) => s.settings.theme)
   const themePackId = useAppStore((s) => s.settings.themePackId)
@@ -226,6 +228,7 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
   const copyTimerRef = useRef<number | null>(null)
   const toastTimerRef = useRef<number | null>(null)
 
+  const [manualExpanded, setManualExpanded] = useState(false)
   const [showSource, setShowSource] = useState(false)
   const [copied, setCopied] = useState(false)
   const [actionToast, setActionToast] = useState<string | null>(null)
@@ -239,6 +242,7 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
     )
   )
 
+  const isCollapsed = defaultCollapsed && !manualExpanded
   const hasScripts = useMemo(() => hasInteractiveHtmlFeatures(html), [html])
 
   useEffect(() => {
@@ -265,8 +269,8 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
   }, [theme, themePackId, globalCustomCss, systemIsDark])
 
   const srcDoc = useMemo(
-    () => buildInlineSrcDoc(html, hostTokens, allowInlineScripts, frameId),
-    [html, hostTokens, allowInlineScripts, frameId]
+    () => (isCollapsed ? '' : buildInlineSrcDoc(html, hostTokens, allowInlineScripts, frameId)),
+    [isCollapsed, html, hostTokens, allowInlineScripts, frameId]
   )
 
   const showToastMsg = (msg: string) => {
@@ -347,6 +351,34 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
     } catch {
       // ignore
     }
+  }
+
+  if (isCollapsed) {
+    return (
+      <div className="my-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-dashed border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-3 py-2 text-xs text-[var(--text-secondary)]">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <Sparkles className="h-3.5 w-3.5 shrink-0" style={{ color: 'var(--accent)' }} />
+          <span className="truncate font-medium">{label}</span>
+          <span className="shrink-0 text-[10px] text-[var(--text-muted)]">（早期消息已自动折叠）</span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => openArtifact(label, 'html', html)}
+            className="rounded-lg border border-[var(--border-subtle)] px-2 py-0.5 text-[11px] hover:bg-[var(--bg-surface)]"
+          >
+            侧栏查看
+          </button>
+          <button
+            type="button"
+            onClick={() => setManualExpanded(true)}
+            className="chatone-btn-primary rounded-lg px-2.5 py-0.5 text-[11px] font-medium"
+          >
+            展开卡片
+          </button>
+        </div>
+      </div>
+    )
   }
 
   return (

@@ -120,6 +120,8 @@ export interface KeywordTrigger {
   id: string
   name: string
   keywords: string[]
+  excludeKeywords?: string[]
+  stickyTurns?: number
   content: string
   enabled: boolean
   role: PromptRole
@@ -128,6 +130,8 @@ export interface KeywordTrigger {
   scanDepth?: number
 }
 
+export type RegexRuleScope = 'display' | 'prompt' | 'both'
+
 export interface RegexRule {
   id: string
   name: string
@@ -135,6 +139,7 @@ export interface RegexRule {
   flags?: string
   replacement: string
   enabled: boolean
+  scope?: RegexRuleScope
 }
 
 export type ConversationKind = 'chat' | 'subagent'
@@ -142,6 +147,8 @@ export type ConversationKind = 'chat' | 'subagent'
 export type SubagentContextMode = 'isolated' | 'summary' | 'fork'
 
 export type MemoryCategory = 'fact' | 'preference' | 'project' | 'character' | 'rule'
+
+export type MemoryScope = 'global' | 'conversation'
 
 export interface MemoryEntry {
   id: string
@@ -151,8 +158,34 @@ export interface MemoryEntry {
   tags?: string[]
   enabled: boolean
   pinned?: boolean
+  scope?: MemoryScope
+  conversationId?: string
   sourceConversationId?: string
   createdAt: number
+  updatedAt: number
+}
+
+export type MemoryTableColumnType = 'text' | 'number'
+
+export interface MemoryTableColumn {
+  id: string
+  name: string
+  type?: MemoryTableColumnType
+}
+
+export interface MemoryTableRow {
+  id: string
+  cells: Record<string, string>
+  updatedAt: number
+}
+
+export interface MemoryTable {
+  id: string
+  name: string
+  description?: string
+  enabled: boolean
+  columns: MemoryTableColumn[]
+  rows: MemoryTableRow[]
   updatedAt: number
 }
 
@@ -191,6 +224,8 @@ export interface Conversation {
   modelId?: string
   settings: ConversationSettings
   messages: ChatMessage[]
+  memoryTables?: MemoryTable[]
+  memoryTableCursorMsgId?: string
   createdAt: number
   updatedAt: number
 }
@@ -334,8 +369,16 @@ export interface AppSettings {
   customCss?: string
   inlineHtmlMode?: 'off' | 'cards' | 'all-html'
   allowInlineScripts?: boolean
+  maxInlineCardDepth?: number
+  quickReplyDirectSend?: boolean
   regexRules?: RegexRule[]
   enableGlobalMemory?: boolean
+  memoryMaxCount?: number
+  memoryCharBudget?: number
+  memoryTableAutoUpdate?: boolean
+  memoryTableUpdateInterval?: number
+  memoryTableProviderId?: string
+  memoryTableModelId?: string
   autoGenerateTitle?: boolean
   autoCheckUpdates?: boolean
   defaultProviderId?: string
@@ -391,6 +434,8 @@ export interface ChatStreamRequest {
   messages: ChatMessage[]
   settings: ConversationSettings
   globalSystemPrompt?: string
+  turnNote?: string
+  memoryTables?: MemoryTable[]
   webSearchConfig: WebSearchConfig
 }
 

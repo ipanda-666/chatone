@@ -6,14 +6,18 @@ import {
   BookOpen,
   Brain,
   Check,
+  ChevronDown,
+  ChevronUp,
   FileText,
   FolderOpen,
   Globe,
   Paperclip,
   Plug,
   Quote,
+  Send,
   Slash,
   Square,
+  StickyNote,
   X
 } from 'lucide-react'
 import type { AssistantPreset, Attachment, Conversation, FileTreeEntry, SlashSnippet } from '@shared/types'
@@ -26,6 +30,14 @@ interface ComposerProps {
 }
 
 const LONG_PASTE_CHAR_THRESHOLD = 4000
+
+const TURN_NOTE_QUICK_PILLS = [
+  '简洁回答',
+  '分步骤讲解',
+  '多用例子',
+  '保持角色口吻',
+  '先给结论'
+]
 
 function fileToBase64(file: File): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -55,17 +67,23 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
   const setQuotedText = useAppStore((s) => s.setQuotedText)
   const clearComposerInsert = useAppStore((s) => s.clearComposerInsert)
+  const updateSettings = useAppStore((s) => s.updateSettings)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
   const sendMessage = useAppStore((s) => s.sendMessage)
   const stopStreaming = useAppStore((s) => s.stopStreaming)
+  const turnNote = useAppStore((s) => s.turnNoteByConv[conversation.id] ?? '')
+  const setTurnNote = useAppStore((s) => s.setTurnNote)
 
   const [text, setText] = useState('')
+  const [caretPos, setCaretPos] = useState(0)
   const [attachments, setAttachments] = useState<Attachment[]>([])
   const [workFiles, setWorkFiles] = useState<Array<{ name: string; path: string; size?: number }>>([])
   const [isDragging, setIsDragging] = useState(false)
   const [kbPopoverOpen, setKbPopoverOpen] = useState(false)
   const [mcpPopoverOpen, setMcpPopoverOpen] = useState(false)
+  const [turnNoteOpen, setTurnNoteOpen] = useState(false)
+  const [quickRepliesCollapsed, setQuickRepliesCollapsed] = useState(false)
   const [activeMenuIndex, setActiveMenuIndex] = useState(0)
   const [presetNotice, setPresetNotice] = useState<string | null>(null)
   const [composerError, setComposerError] = useState<string | null>(null)
@@ -82,6 +100,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const kbPopoverRef = useRef<HTMLDivElement>(null)
   const mcpPopoverRef = useRef<HTMLDivElement>(null)
+  const turnNoteRef = useRef<HTMLDivElement>(null)
 
   const isStreaming = Boolean(streamingByConv[conversation.id])
   const convSettings = conversation.settings
@@ -93,7 +112,10 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     if (prevId !== conversation.id) {
       draftsRef.current.set(prevId, text)
       prevConvIdRef.current = conversation.id
-      setText(draftsRef.current.get(conversation.id) ?? '')
+      const restored = draftsRef.current.get(conversation.id) ?? ''
+      setText(restored)
+      setCaretPos(restored.length)
+      setTurnNoteOpen(false)
       setAttachments([])
       setLongPasteUndo(null)
       setComposerError(null)
@@ -150,6 +172,9 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       if (mcpPopoverRef.current && !mcpPopoverRef.current.contains(e.target as Node)) {
         setMcpPopoverOpen(false)
       }
+      if (turnNoteRef.current && !turnNoteRef.current.contains(e.target as Node)) {
+        setTurnNoteOpen(false)
+      }
     }
     document.addEventListener('mousedown', onDocClick)
     return () => {
@@ -166,13 +191,20 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
     el.style.height = `${Math.min(el.scrollHeight, 220)}px`
   }, [text])
 
-  // Slash command detection: triggered when input starts with '/' and has no newline/space before cursor
-  const slashQuery = useMemo(() => {
-    if (!text.startsWith('/')) return null
-    const firstSpace = text.search(/[\s\n]/)
-    if (firstSpace !== -1) return null
-    return text.slice(1).toLowerCase()
-  }, [text])
+  // Slash command detection: matches `/query` at start or after whitespace before cursor without wiping existing input
+  const slashMatch = useMemo(() => {
+    const safeCaret = Math.min(Math.max(0, caretPos), text.length)
+    const before = text.slice(0, safeCaret)
+    const m = /(^|\s)\/([^\s/]*)$/.exec(before)
+    if (!m) return null
+    const start = m.index + m[1].length
+    return {
+      query: m[2].toLowerCase(),
+      start,
+      end: safeCaret
+    }
+  }, [text, caretPos])
+  const slashQuery = slashMatch?.query ?? null
 
   const filteredSnippets = useMemo(() => {
     if (slashQuery === null) return []
@@ -229,8 +261,22 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   }, [slashQuery, atMatch])
 
   const applySnippet = (snippet: SlashSnippet) => {
-    setText(snippet.content)
-    textareaRef.current?.focus()
+    if (slashMatch) {
+      const next = text.slice(0, slashMatch.start) + snippet.content + text.slice(slashMatch.end)
+      const nextCaret = slashMatch.start + snippet.content.length
+      setText(next)
+      setCaretPos(nextCaret)
+      requestAnimationFrame(() => {
+        const el = textareaRef.current
+        if (el) {
+          el.focus()
+          el.setSelectionRange(nextCaret, nextCaret)
+        }
+      })
+      return
+    }
+    setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${snippet.content}` : snippet.content))
+    requestAnimationFrame(() => textareaRef.current?.focus())
   }
 
   const applyPreset = async (preset: AssistantPreset) => {
@@ -401,13 +447,21 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       : trimmed
 
     const currentAttachments = [...attachments]
+    const currentTurnNote = turnNote.trim()
     try {
-      await sendMessage(conversation.id, finalContent, currentAttachments)
+      await sendMessage(conversation.id, finalContent, currentAttachments, {
+        turnNote: currentTurnNote || undefined
+      })
       setText('')
+      setCaretPos(0)
       draftsRef.current.set(conversation.id, '')
       setAttachments([])
       setLongPasteUndo(null)
       setQuotedText(null)
+      if (currentTurnNote) {
+        setTurnNote(conversation.id, '')
+        setTurnNoteOpen(false)
+      }
     } catch (err) {
       setComposerError(err instanceof Error ? err.message : String(err))
     }
@@ -435,7 +489,11 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       }
       if (e.key === 'Escape') {
         e.preventDefault()
-        setText('')
+        if (slashMatch) {
+          const next = text.slice(0, slashMatch.start) + text.slice(slashMatch.end)
+          setText(next)
+          setCaretPos(slashMatch.start)
+        }
         return
       }
     }
@@ -643,21 +701,99 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
       {/* Quick Replies Bar */}
       {convSettings.quickReplies && convSettings.quickReplies.length > 0 && (
-        <div className="mb-2 flex max-h-20 overflow-y-auto flex-wrap items-center gap-1.5">
-          {convSettings.quickReplies.map((reply, idx) => (
+        <div className="mb-2 space-y-1">
+          <div className="flex items-center justify-between gap-2 px-1">
             <button
-              key={`${idx}-${reply}`}
               type="button"
-              onClick={() => {
-                setText((prev) => (prev.trim() ? `${prev.trimEnd()} ${reply}` : reply))
-                textareaRef.current?.focus()
-              }}
-              title="点击填入输入框"
-              className="whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+              onClick={() => setQuickRepliesCollapsed((v) => !v)}
+              className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--text-muted)] hover:text-[var(--text-primary)]"
             >
-              {reply}
+              {quickRepliesCollapsed ? (
+                <ChevronDown className="h-3 w-3" />
+              ) : (
+                <ChevronUp className="h-3 w-3" />
+              )}
+              <span>快捷胶囊 ({convSettings.quickReplies.length})</span>
             </button>
-          ))}
+
+            {!quickRepliesCollapsed && (
+              <button
+                type="button"
+                onClick={() =>
+                  void updateSettings({ quickReplyDirectSend: !settings.quickReplyDirectSend })
+                }
+                title="切换点击快捷胶囊后的行为"
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium transition-colors',
+                  settings.quickReplyDirectSend
+                    ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+                    : 'text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]'
+                )}
+              >
+                <Send className="h-2.5 w-2.5" />
+                <span>{settings.quickReplyDirectSend ? '点击直接发送' : '点击填入输入框'}</span>
+              </button>
+            )}
+          </div>
+
+          {!quickRepliesCollapsed && (
+            <div className="flex max-w-full overflow-x-auto flex-nowrap items-center gap-1.5 pb-0.5">
+              {convSettings.quickReplies.map((reply, idx) => (
+                <button
+                  key={`${idx}-${reply}`}
+                  type="button"
+                  onClick={() => {
+                    if (settings.quickReplyDirectSend) {
+                      if (isStreaming || parsingFiles) return
+                      const currentTurnNote = turnNote.trim()
+                      void sendMessage(conversation.id, reply, [], {
+                        turnNote: currentTurnNote || undefined
+                      })
+                        .then(() => {
+                          if (currentTurnNote) {
+                            setTurnNote(conversation.id, '')
+                            setTurnNoteOpen(false)
+                          }
+                        })
+                        .catch((err) => {
+                          setComposerError(err instanceof Error ? err.message : String(err))
+                        })
+                      return
+                    }
+                    setText((prev) => {
+                      const next = prev.trim() ? `${prev.trimEnd()} ${reply}` : reply
+                      setCaretPos(next.length)
+                      return next
+                    })
+                    textareaRef.current?.focus()
+                  }}
+                  title={settings.quickReplyDirectSend ? '点击直接发送' : '点击填入输入框'}
+                  className="shrink-0 whitespace-nowrap rounded-full border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 py-1 text-[11px] font-medium text-[var(--text-secondary)] shadow-2xs transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
+                >
+                  {reply}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Active Burn-After-Send Turn Note Indicator */}
+      {turnNote.trim() && (
+        <div className="mb-2 flex items-center justify-between gap-2 rounded-xl border border-amber-400/40 bg-amber-500/10 px-3 py-1.5 text-[11px] text-amber-800 dark:text-amber-200">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <StickyNote className="h-3.5 w-3.5 shrink-0" />
+            <span className="font-medium shrink-0">本轮临时叮嘱（发送后自动清除）：</span>
+            <span className="truncate">{turnNote.trim()}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setTurnNote(conversation.id, '')}
+            className="shrink-0 rounded p-0.5 hover:bg-amber-500/20"
+            title="清除本轮叮嘱"
+          >
+            <X className="h-3 w-3" />
+          </button>
         </div>
       )}
 
@@ -739,7 +875,12 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
           ref={textareaRef}
           rows={2}
           value={text}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            setText(e.target.value)
+            setCaretPos(e.target.selectionStart ?? e.target.value.length)
+          }}
+          onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
+          onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
           onKeyDown={handleKeyDown}
           onPaste={(e) => void handlePaste(e)}
           placeholder={
@@ -939,6 +1080,79 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
                       })}
                     </div>
                   )}
+                </div>
+              )}
+            </div>
+
+            {/* Burn-after-send Turn Note Popover */}
+            <div className="relative" ref={turnNoteRef}>
+              <button
+                type="button"
+                onClick={() => setTurnNoteOpen((v) => !v)}
+                title="本轮临时叮嘱（仅对下一条回复生效，发送后自动清除）"
+                className={cn(
+                  'flex shrink-0 whitespace-nowrap items-center gap-1 rounded-lg px-2 @sm:px-2.5 py-1 text-xs font-medium transition-colors',
+                  turnNote.trim()
+                    ? 'bg-amber-500/15 text-amber-700 ring-1 ring-amber-400/40 dark:text-amber-300'
+                    : 'text-zinc-500 hover:bg-zinc-100 dark:text-zinc-400 dark:hover:bg-white/[0.06]'
+                )}
+              >
+                <StickyNote className="h-3.5 w-3.5 shrink-0" />
+                <span>叮嘱</span>
+              </button>
+
+              {turnNoteOpen && (
+                <div className="absolute bottom-9 left-0 z-40 w-[min(19rem,calc(100vw-4rem))] rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-xl space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-semibold text-[var(--text-primary)]">
+                      本轮临时叮嘱（阅后即焚）
+                    </span>
+                    {turnNote.trim() && (
+                      <button
+                        type="button"
+                        onClick={() => setTurnNote(conversation.id, '')}
+                        className="text-[10px] text-[var(--text-muted)] hover:text-rose-600"
+                      >
+                        清空
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[10px] leading-relaxed text-[var(--text-muted)]">
+                    仅附加在下一轮请求中，发送后自动清空，不污染历史记录与预设。
+                  </p>
+                  <div className="flex flex-wrap gap-1">
+                    {TURN_NOTE_QUICK_PILLS.map((pill) => {
+                      const active = turnNote.includes(pill)
+                      return (
+                        <button
+                          key={pill}
+                          type="button"
+                          onClick={() => {
+                            if (active) return
+                            setTurnNote(
+                              conversation.id,
+                              turnNote.trim() ? `${turnNote.trim()}；${pill}` : pill
+                            )
+                          }}
+                          className={cn(
+                            'rounded-full border px-2 py-0.5 text-[10px] transition-colors',
+                            active
+                              ? 'border-amber-500/50 bg-amber-500/15 text-amber-800 dark:text-amber-200'
+                              : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 text-[var(--text-secondary)] hover:border-amber-500/40'
+                          )}
+                        >
+                          + {pill}
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={turnNote}
+                    onChange={(e) => setTurnNote(conversation.id, e.target.value)}
+                    placeholder="例如：这一轮只给方案对比，不要贴大段代码..."
+                    className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2.5 py-1.5 text-xs outline-none focus:border-amber-500"
+                  />
                 </div>
               )}
             </div>

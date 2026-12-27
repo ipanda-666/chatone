@@ -4,7 +4,8 @@ import type {
   PromptEntry,
   PromptPosition,
   PromptRole,
-  RegexRule
+  RegexRule,
+  RegexRuleScope
 } from '@shared/types'
 import { uid } from './utils'
 
@@ -19,7 +20,8 @@ export function cloneTriggers(triggers?: KeywordTrigger[]): KeywordTrigger[] {
   return (triggers ?? []).map((t) => ({
     ...t,
     id: t.id || uid(),
-    keywords: [...(t.keywords ?? [])]
+    keywords: [...(t.keywords ?? [])],
+    ...(t.excludeKeywords ? { excludeKeywords: [...t.excludeKeywords] } : {})
   }))
 }
 
@@ -28,6 +30,10 @@ export function cloneRegexRules(rules?: RegexRule[]): RegexRule[] {
     ...r,
     id: r.id || uid()
   }))
+}
+
+function normalizeScope(raw: unknown): RegexRuleScope | undefined {
+  return raw === 'display' || raw === 'prompt' || raw === 'both' ? raw : undefined
 }
 
 function normalizeRole(raw: unknown): PromptRole {
@@ -76,10 +82,24 @@ function sanitizeTriggers(raw: unknown): KeywordTrigger[] | undefined {
             .map((k) => k.trim())
             .filter(Boolean)
         : []
+    const rawExclude = Array.isArray(rec.excludeKeywords)
+      ? rec.excludeKeywords.map((k) => String(k).trim()).filter(Boolean)
+      : typeof rec.excludeKeywords === 'string'
+        ? rec.excludeKeywords
+            .split(/[,，\n]/)
+            .map((k) => k.trim())
+            .filter(Boolean)
+        : []
+    const stickyTurns =
+      typeof rec.stickyTurns === 'number' && Number.isFinite(rec.stickyTurns)
+        ? Math.max(0, Math.round(rec.stickyTurns))
+        : undefined
     list.push({
       id: typeof rec.id === 'string' && rec.id.trim() ? rec.id : uid(),
       name: typeof rec.name === 'string' && rec.name.trim() ? rec.name.trim() : '关键词规则',
       keywords: rawKeywords,
+      ...(rawExclude.length > 0 ? { excludeKeywords: rawExclude } : {}),
+      ...(stickyTurns && stickyTurns > 0 ? { stickyTurns } : {}),
       content: rec.content,
       enabled: rec.enabled !== false,
       role: normalizeRole(rec.role),
@@ -123,13 +143,15 @@ function sanitizeRegexRules(raw: unknown): RegexRule[] | undefined {
           ? rec.scriptName.trim()
           : '正则美化规则'
     const enabled = rec.disabled === true ? false : rec.enabled !== false
+    const scope = normalizeScope(rec.scope)
     list.push({
       id: typeof rec.id === 'string' && rec.id.trim() ? rec.id : uid(),
       name,
       pattern,
       flags: typeof rec.flags === 'string' ? rec.flags : 'gs',
       replacement,
-      enabled
+      enabled,
+      ...(scope ? { scope } : {})
     })
   }
   return list.length > 0 ? list : undefined
@@ -434,6 +456,44 @@ export async function extractPresetJsonFromPngBytes(bytes: Uint8Array): Promise<
     throw new Error('该 PNG 图片中未嵌入预设卡片数据 (ccv3/chara)')
   }
   return decodePresetPayloadText(rawPayload)
+}
+
+export function parsePlainTextAsPreset(text: string): AssistantPreset {
+  const clean = text.trim()
+  const firstLine = clean
+    .split(/\r?\n/)
+    .map((line) => line.replace(/^[#>*\-\s]+/, '').trim())
+    .find(Boolean)
+  const name = (firstLine || '自定义文本预设').slice(0, 28)
+  return {
+    id: uid(),
+    name,
+    icon: '✨',
+    category: '导入',
+    description: clean.replace(/\s+/g, ' ').slice(0, 80),
+    systemPrompt: clean,
+    temperature: 0.7,
+    contextMessages: 16,
+    enableSearch: false,
+    enableThinking: true,
+    isBuiltin: false,
+    createdAt: Date.now()
+  }
+}
+
+/**
+ * Auto-detects JSON presets vs plain-text system prompt when pasting.
+ * If the text looks like JSON (starts with `{` or `[`), parses strictly so malformed JSON surfaces an error.
+ */
+export function parsePresetPasteText(
+  raw: string
+): { presets: AssistantPreset[]; mode: 'json' | 'text' } {
+  const trimmed = raw.trim()
+  if (!trimmed) return { presets: [], mode: 'text' }
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    return { presets: parsePresetsJsonText(trimmed), mode: 'json' }
+  }
+  return { presets: [parsePlainTextAsPreset(trimmed)], mode: 'text' }
 }
 
 export async function parsePresetImportFile(file: File): Promise<AssistantPreset[]> {

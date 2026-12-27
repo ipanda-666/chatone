@@ -26,6 +26,7 @@ import {
   Wrench,
   X
 } from 'lucide-react'
+import { assemblePromptPreview, detectRuntimeOsName } from '@shared/promptAssembly'
 import type { AssistantPreset } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
@@ -33,6 +34,8 @@ import { THEME_PACKS } from '@/lib/beautifyPacks'
 import { cn } from '@/lib/utils'
 import { Composer } from './Composer'
 import { MessageItem } from './MessageItem'
+import { MemoryTableModal } from '@/components/modals/MemoryTableModal'
+import { PromptPreviewModal } from '@/components/modals/PromptPreviewModal'
 
 export const ChatView: React.FC = () => {
   const conversations = useAppStore((s) => s.conversations)
@@ -46,6 +49,9 @@ export const ChatView: React.FC = () => {
   const workPanelOpen = useAppStore((s) => s.workPanelOpen)
   const presetDrawerOpen = useAppStore((s) => s.presetDrawerOpen)
   const memoryDrawerOpen = useAppStore((s) => s.memoryDrawerOpen)
+  const promptPreviewOpen = useAppStore((s) => s.promptPreviewOpen)
+  const memoryTableModalOpen = useAppStore((s) => s.memoryTableModalOpen)
+  const turnNoteByConv = useAppStore((s) => s.turnNoteByConv)
 
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const setSettingsTab = useAppStore((s) => s.setSettingsTab)
@@ -61,6 +67,8 @@ export const ChatView: React.FC = () => {
   const setWorkPanelOpen = useAppStore((s) => s.setWorkPanelOpen)
   const setPresetDrawerOpen = useAppStore((s) => s.setPresetDrawerOpen)
   const setMemoryDrawerOpen = useAppStore((s) => s.setMemoryDrawerOpen)
+  const setPromptPreviewOpen = useAppStore((s) => s.setPromptPreviewOpen)
+  const setMemoryTableModalOpen = useAppStore((s) => s.setMemoryTableModalOpen)
   const toggleSidebar = useAppStore((s) => s.toggleSidebar)
   const openSubagentModal = useAppStore((s) => s.openSubagentModal)
   const handoffSubagentToParent = useAppStore((s) => s.handoffSubagentToParent)
@@ -198,53 +206,89 @@ export const ChatView: React.FC = () => {
   const activePreset = presets.find((p) => p.id === activeConv?.settings.presetId)
   const activeEntryCount = (activeConv?.settings.entries ?? []).filter((e) => e.enabled).length
   const activeTriggerCount = (activeConv?.settings.triggers ?? []).filter((t) => t.enabled).length
-  const enabledMemoryCount = useMemo(
-    () => memories.filter((m) => m.enabled).length,
-    [memories]
-  )
+  const enabledMemoryCount = useMemo(() => {
+    const convId = activeConv?.id
+    const includeGlobal = settings.enableGlobalMemory !== false && !activeConv?.settings.disableGlobalMemory
+    return memories.filter((m) => {
+      if (!m.enabled) return false
+      if (m.scope === 'conversation') return Boolean(convId && m.conversationId === convId)
+      return includeGlobal
+    }).length
+  }, [memories, activeConv?.id, activeConv?.settings.disableGlobalMemory, settings.enableGlobalMemory])
+
+  const activeTurnNote = activeConv ? (turnNoteByConv[activeConv.id] ?? '') : ''
 
   const tokenStats = useMemo(() => {
-    const estimateTokens = (text: string): number => {
-      if (!text) return 0
-      const cjk = (text.match(/[\u4e00-\u9fff\u3040-\u30ff]/g) ?? []).length
-      const rest = Math.max(0, text.length - cjk)
-      return Math.ceil(cjk / 1.45 + rest / 3.8)
-    }
-    const sysText = [
-      settings.useGlobalSystemPrompt ? settings.globalSystemPrompt : '',
-      activeConv?.settings.systemPrompt ?? '',
-      ...(activeConv?.settings.entries ?? []).filter((e) => e.enabled).map((e) => e.content)
-    ].join('\n')
-    const sysTokens = estimateTokens(sysText)
-    const memTokens =
-      settings.enableGlobalMemory !== false && !activeConv?.settings.disableGlobalMemory
-        ? estimateTokens(
-            memories
-              .filter((m) => m.enabled)
-              .map((m) => `${m.title} ${m.content}`)
-              .join('\n')
-          )
-        : 0
-    const maxCtx = activeConv?.settings.contextMessages ?? 16
-    const recentSlice = activeConv
-      ? maxCtx > 0
-        ? activeConv.messages.slice(-maxCtx)
-        : activeConv.messages
-      : []
-    const histTokens = recentSlice.reduce(
-      (sum, m) => sum + estimateTokens(m.content) + 12,
-      0
-    )
-    const total = sysTokens + memTokens + histTokens
     const limit = currentModelInfo?.contextLength || 64000
+    if (!activeConv) {
+      return {
+        sysTokens: 0,
+        memTokens: 0,
+        tableTokens: 0,
+        triggerTokens: 0,
+        histTokens: 0,
+        attachmentTokens: 0,
+        turnNoteTokens: 0,
+        matchedTriggerCount: 0,
+        truncatedMemCount: 0,
+        truncatedTableRowCount: 0,
+        total: 0,
+        limit,
+        pct: 0
+      }
+    }
+    const preview = assemblePromptPreview({
+      conversationId: activeConv.id,
+      messages: activeConv.messages,
+      settings: activeConv.settings,
+      globalSystemPrompt: settings.useGlobalSystemPrompt ? settings.globalSystemPrompt : '',
+      enableGlobalMemory: settings.enableGlobalMemory !== false,
+      memoryMaxCount: settings.memoryMaxCount,
+      memoryCharBudget: settings.memoryCharBudget,
+      memories,
+      memoryTables: activeConv.memoryTables,
+      globalRegexRules: settings.regexRules,
+      turnNote: activeTurnNote,
+      osName: detectRuntimeOsName(),
+      modelId: currentModelId || ''
+    })
+    const {
+      sysTokens,
+      memTokens,
+      tableTokens,
+      triggerTokens,
+      histTokens,
+      attachmentTokens,
+      turnNoteTokens,
+      total
+    } = preview.tokenBreakdown
     const pct = Math.min(100, Math.round((total / limit) * 100))
-    return { sysTokens, memTokens, histTokens, total, limit, pct }
+    return {
+      sysTokens,
+      memTokens,
+      tableTokens,
+      triggerTokens,
+      histTokens,
+      attachmentTokens,
+      turnNoteTokens,
+      matchedTriggerCount: preview.triggers.filter((t) => t.matched).length,
+      truncatedMemCount: preview.memoryStats.truncatedCount,
+      truncatedTableRowCount: preview.tableStats.truncatedRowCount,
+      total,
+      limit,
+      pct
+    }
   }, [
     settings.useGlobalSystemPrompt,
     settings.globalSystemPrompt,
     settings.enableGlobalMemory,
+    settings.memoryMaxCount,
+    settings.memoryCharBudget,
+    settings.regexRules,
     activeConv,
     memories,
+    activeTurnNote,
+    currentModelId,
     currentModelInfo?.contextLength
   ])
 
@@ -617,63 +661,106 @@ export const ChatView: React.FC = () => {
             </span>
           )}
 
-          {/* Live Context Token Pill */}
-          {activeConv.messages.length > 0 && (
-            <div className="relative hidden @xl:block" ref={tokenRef}>
-              <button
-                type="button"
-                onClick={() => setTokenPopoverOpen((v) => !v)}
-                title="查看当前上下文 Token 估算与前情压缩"
+          {/* Live Context Token Pill (accessible on both desktop & small screens) */}
+          <div className="relative" ref={tokenRef}>
+            <button
+              type="button"
+              onClick={() => setTokenPopoverOpen((v) => !v)}
+              title="查看上下文 Token 估算、预览本轮提示词与触发命中"
+              className={cn(
+                'flex items-center gap-1 rounded-full border px-2 py-1 text-[11px] font-mono transition-colors',
+                tokenStats.pct >= 80 || tokenStats.truncatedMemCount > 0
+                  ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
+                  : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+              )}
+            >
+              <span
                 className={cn(
-                  'flex items-center gap-1.5 rounded-full border px-2 py-1 text-[11px] font-mono transition-colors',
-                  tokenStats.pct >= 80
-                    ? 'border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300'
-                    : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]/80 text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                  'h-1.5 w-1.5 rounded-full',
+                  tokenStats.pct >= 80 || tokenStats.truncatedMemCount > 0
+                    ? 'bg-amber-500'
+                    : 'bg-emerald-500'
                 )}
-              >
-                <span
-                  className={cn(
-                    'h-1.5 w-1.5 rounded-full',
-                    tokenStats.pct >= 80 ? 'bg-amber-500' : 'bg-emerald-500'
-                  )}
-                />
-                <span>~{formatTokenCount(tokenStats.total)}</span>
-              </button>
+              />
+              <span>~{formatTokenCount(tokenStats.total)}</span>
+            </button>
 
-              {tokenPopoverOpen && (
-                <div className="absolute right-0 top-9 z-30 w-64 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-xl space-y-2.5">
-                  <div className="flex items-center justify-between font-semibold text-[var(--text-primary)]">
-                    <span>上下文用量估算</span>
-                    <span className="font-mono text-[11px] text-[var(--text-muted)]">
-                      {formatTokenCount(tokenStats.total)} / {formatTokenCount(tokenStats.limit)}
+            {tokenPopoverOpen && (
+              <div className="absolute right-0 top-9 z-30 w-[min(17.5rem,calc(100vw-3rem))] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-xl space-y-2.5">
+                <div className="flex items-center justify-between font-semibold text-[var(--text-primary)]">
+                  <span>上下文用量估算</span>
+                  <span className="font-mono text-[11px] text-[var(--text-muted)]">
+                    {formatTokenCount(tokenStats.total)} / {formatTokenCount(tokenStats.limit)}
+                  </span>
+                </div>
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
+                  <div
+                    className={cn(
+                      'h-full rounded-full transition-all',
+                      tokenStats.pct >= 80 ? 'bg-amber-500' : ''
+                    )}
+                    style={{
+                      width: `${Math.max(4, tokenStats.pct)}%`,
+                      ...(tokenStats.pct < 80 ? { backgroundColor: 'var(--accent)' } : {})
+                    }}
+                  />
+                </div>
+                <div className="space-y-1 text-[11px] text-[var(--text-secondary)]">
+                  <div className="flex justify-between">
+                    <span>系统提示 / 预设条目</span>
+                    <span className="font-mono">{formatTokenCount(tokenStats.sysTokens)}</span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span>
+                      记忆注入
+                      {tokenStats.truncatedMemCount > 0 ? `（${tokenStats.truncatedMemCount} 超额）` : ''}
                     </span>
+                    <span className="font-mono">{formatTokenCount(tokenStats.memTokens)}</span>
                   </div>
-                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
-                    <div
-                      className={cn(
-                        'h-full rounded-full transition-all',
-                        tokenStats.pct >= 80 ? 'bg-amber-500' : ''
-                      )}
-                      style={{
-                        width: `${Math.max(4, tokenStats.pct)}%`,
-                        ...(tokenStats.pct < 80 ? { backgroundColor: 'var(--accent)' } : {})
-                      }}
-                    />
+                  {(tokenStats.tableTokens > 0 || tokenStats.truncatedTableRowCount > 0) && (
+                    <div className="flex justify-between">
+                      <span>
+                        结构化记忆表
+                        {tokenStats.truncatedTableRowCount > 0
+                          ? `（${tokenStats.truncatedTableRowCount} 行超额）`
+                          : ''}
+                      </span>
+                      <span className="font-mono">{formatTokenCount(tokenStats.tableTokens)}</span>
+                    </div>
+                  )}
+                  <div className="flex justify-between">
+                    <span>关键词触发（命中 {tokenStats.matchedTriggerCount}）</span>
+                    <span className="font-mono">{formatTokenCount(tokenStats.triggerTokens)}</span>
                   </div>
-                  <div className="space-y-1 text-[11px] text-[var(--text-secondary)]">
-                    <div className="flex justify-between">
-                      <span>系统提示 / 预设条目</span>
-                      <span className="font-mono">{formatTokenCount(tokenStats.sysTokens)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>全局共享记忆</span>
-                      <span className="font-mono">{formatTokenCount(tokenStats.memTokens)}</span>
-                    </div>
-                    <div className="flex justify-between">
-                      <span>近期历史消息</span>
-                      <span className="font-mono">{formatTokenCount(tokenStats.histTokens)}</span>
-                    </div>
+                  <div className="flex justify-between">
+                    <span>近期历史消息</span>
+                    <span className="font-mono">{formatTokenCount(tokenStats.histTokens)}</span>
                   </div>
+                  {tokenStats.attachmentTokens > 0 && (
+                    <div className="flex justify-between">
+                      <span>附件内容估算</span>
+                      <span className="font-mono">{formatTokenCount(tokenStats.attachmentTokens)}</span>
+                    </div>
+                  )}
+                  {tokenStats.turnNoteTokens > 0 && (
+                    <div className="flex justify-between text-amber-700 dark:text-amber-300">
+                      <span>本轮临时叮嘱</span>
+                      <span className="font-mono">{formatTokenCount(tokenStats.turnNoteTokens)}</span>
+                    </div>
+                  )}
+                </div>
+                <div className="space-y-1.5 pt-0.5">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTokenPopoverOpen(false)
+                      setPromptPreviewOpen(true)
+                    }}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-xl border border-[var(--border-subtle)] py-1.5 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-muted)]"
+                  >
+                    <Eye className="h-3 w-3" />
+                    <span>预览本轮提示词 &amp; 触发命中</span>
+                  </button>
                   <button
                     type="button"
                     disabled={compactBusy || activeConv.messages.length <= 6}
@@ -688,9 +775,9 @@ export const ChatView: React.FC = () => {
                     <span>{compactBusy ? '压缩前情中...' : '一键压缩早期前情'}</span>
                   </button>
                 </div>
-              )}
-            </div>
-          )}
+              </div>
+            )}
+          </div>
 
           {/* In-Conversation Find (Ctrl+F) */}
           <button
@@ -1323,7 +1410,7 @@ export const ChatView: React.FC = () => {
             </div>
           ) : (
             <div className="mx-auto max-w-4xl space-y-6 pb-4">
-              {activeConv.messages.map((msg) => {
+              {activeConv.messages.map((msg, idx) => {
                 const isMatch = findOpen && findQuery.trim() && findMatches.includes(msg.id)
                 const searchMatch = isMatch
                   ? activeMatchMsgId === msg.id
@@ -1337,6 +1424,7 @@ export const ChatView: React.FC = () => {
                     message={msg}
                     isStreaming={activeStreaming?.messageId === msg.id}
                     searchMatch={searchMatch}
+                    messagesFromEnd={activeConv.messages.length - 1 - idx}
                   />
                 )
               })}
@@ -1359,6 +1447,21 @@ export const ChatView: React.FC = () => {
 
       {/* Composer */}
       <Composer conversation={activeConv} />
+
+      {promptPreviewOpen && (
+        <PromptPreviewModal
+          conversation={activeConv}
+          modelId={currentModelId || ''}
+          onClose={() => setPromptPreviewOpen(false)}
+        />
+      )}
+
+      {memoryTableModalOpen && (
+        <MemoryTableModal
+          conversation={activeConv}
+          onClose={() => setMemoryTableModalOpen(false)}
+        />
+      )}
     </div>
   )
 }

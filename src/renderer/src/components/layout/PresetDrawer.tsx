@@ -2,18 +2,21 @@ import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   BookmarkPlus,
   Check,
+  Eye,
   FileJson,
   MessageSquarePlus,
   Palette,
+  Save,
   Search,
   Sparkles,
   Star,
   Upload,
   X
 } from 'lucide-react'
+import { evaluateTriggerMatch, type TriggerHitResult } from '@shared/promptAssembly'
 import type { AssistantPreset, KeywordTrigger, PromptEntry, RegexRule } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
-import { parsePresetImportFile, parsePresetsJsonText } from '@/lib/presetUtils'
+import { parsePresetImportFile, parsePresetPasteText } from '@/lib/presetUtils'
 import { cn } from '@/lib/utils'
 import {
   KeywordTriggersEditor,
@@ -31,9 +34,11 @@ export const PresetDrawer: React.FC = () => {
   const presets = useAppStore((s) => s.presets)
   const setActiveTab = useAppStore((s) => s.setActiveTab)
   const setSettingsTab = useAppStore((s) => s.setSettingsTab)
+  const setPromptPreviewOpen = useAppStore((s) => s.setPromptPreviewOpen)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const applyPresetToConversation = useAppStore((s) => s.applyPresetToConversation)
   const saveConversationAsPreset = useAppStore((s) => s.saveConversationAsPreset)
+  const updatePresetFromConversation = useAppStore((s) => s.updatePresetFromConversation)
   const upsertPreset = useAppStore((s) => s.upsertPreset)
   const togglePinPreset = useAppStore((s) => s.togglePinPreset)
   const createConversation = useAppStore((s) => s.createConversation)
@@ -57,21 +62,60 @@ export const PresetDrawer: React.FC = () => {
   const [notice, setNotice] = useState<string | null>(null)
 
   const promptTimerRef = useRef<number | null>(null)
+  const quickRepliesTimerRef = useRef<number | null>(null)
   const cssTimerRef = useRef<number | null>(null)
   const noticeTimerRef = useRef<number | null>(null)
   const fileInputRef = useRef<HTMLInputElement | null>(null)
   const promptTextareaRef = useRef<HTMLTextAreaElement | null>(null)
 
+  const convId = activeConv?.id
+  const convPresetId = activeConv?.settings.presetId
+  const convSystemPrompt = activeConv?.settings.systemPrompt ?? ''
+  const convQuickRepliesText = (activeConv?.settings.quickReplies ?? []).join('\n')
+  const convCustomCss = activeConv?.settings.customCss ?? ''
+
   useEffect(() => {
-    setPromptDraft(activeConv?.settings.systemPrompt ?? '')
-    setQuickRepliesDraft((activeConv?.settings.quickReplies ?? []).join('\n'))
-    setCssDraft(activeConv?.settings.customCss ?? '')
+    setPromptDraft(convSystemPrompt)
+    setQuickRepliesDraft(convQuickRepliesText)
+    setCssDraft(convCustomCss)
     setSaveFormOpen(false)
-  }, [activeConv?.id, activeConv?.settings.presetId])
+    if (promptTimerRef.current) {
+      clearTimeout(promptTimerRef.current)
+      promptTimerRef.current = null
+    }
+    if (quickRepliesTimerRef.current) {
+      clearTimeout(quickRepliesTimerRef.current)
+      quickRepliesTimerRef.current = null
+    }
+    if (cssTimerRef.current) {
+      clearTimeout(cssTimerRef.current)
+      cssTimerRef.current = null
+    }
+  }, [convId, convPresetId])
+
+  // Sync external edits (e.g. applying another preset, editing in PresetsView) when not actively debouncing
+  useEffect(() => {
+    if (!promptTimerRef.current) {
+      setPromptDraft((prev) => (prev === convSystemPrompt ? prev : convSystemPrompt))
+    }
+  }, [convSystemPrompt])
+
+  useEffect(() => {
+    if (!quickRepliesTimerRef.current) {
+      setQuickRepliesDraft((prev) => (prev === convQuickRepliesText ? prev : convQuickRepliesText))
+    }
+  }, [convQuickRepliesText])
+
+  useEffect(() => {
+    if (!cssTimerRef.current) {
+      setCssDraft((prev) => (prev === convCustomCss ? prev : convCustomCss))
+    }
+  }, [convCustomCss])
 
   useEffect(() => {
     return () => {
       if (promptTimerRef.current) clearTimeout(promptTimerRef.current)
+      if (quickRepliesTimerRef.current) clearTimeout(quickRepliesTimerRef.current)
       if (cssTimerRef.current) clearTimeout(cssTimerRef.current)
       if (noticeTimerRef.current) clearTimeout(noticeTimerRef.current)
     }
@@ -87,9 +131,10 @@ export const PresetDrawer: React.FC = () => {
     setPromptDraft(nextVal)
     if (!activeConv) return
     if (promptTimerRef.current) clearTimeout(promptTimerRef.current)
-    const convId = activeConv.id
+    const targetConvId = activeConv.id
     promptTimerRef.current = window.setTimeout(() => {
-      void updateConversationSettings(convId, { systemPrompt: nextVal })
+      promptTimerRef.current = null
+      void updateConversationSettings(targetConvId, { systemPrompt: nextVal })
     }, 300)
   }
 
@@ -102,6 +147,57 @@ export const PresetDrawer: React.FC = () => {
       void updateConversationSettings(activeConv.id, { systemPrompt: promptDraft })
     }
   }
+
+  const parseQuickReplies = (raw: string): string[] | undefined => {
+    const arr = raw
+      .split('\n')
+      .map((s) => s.trim())
+      .filter(Boolean)
+    return arr.length > 0 ? arr : undefined
+  }
+
+  const scheduleQuickRepliesSave = (nextVal: string) => {
+    setQuickRepliesDraft(nextVal)
+    if (!activeConv) return
+    if (quickRepliesTimerRef.current) clearTimeout(quickRepliesTimerRef.current)
+    const targetConvId = activeConv.id
+    quickRepliesTimerRef.current = window.setTimeout(() => {
+      quickRepliesTimerRef.current = null
+      void updateConversationSettings(targetConvId, { quickReplies: parseQuickReplies(nextVal) })
+    }, 300)
+  }
+
+  const flushQuickRepliesSave = () => {
+    if (quickRepliesTimerRef.current) {
+      clearTimeout(quickRepliesTimerRef.current)
+      quickRepliesTimerRef.current = null
+    }
+    if (activeConv && quickRepliesDraft !== (activeConv.settings.quickReplies ?? []).join('\n')) {
+      void updateConversationSettings(activeConv.id, {
+        quickReplies: parseQuickReplies(quickRepliesDraft)
+      })
+    }
+  }
+
+  const flushCssSave = () => {
+    if (cssTimerRef.current) {
+      clearTimeout(cssTimerRef.current)
+      cssTimerRef.current = null
+    }
+    if (activeConv && cssDraft !== (activeConv.settings.customCss ?? '')) {
+      void updateConversationSettings(activeConv.id, { customCss: cssDraft })
+    }
+  }
+
+  const triggerHitMap = useMemo<Record<string, TriggerHitResult>>(() => {
+    const map: Record<string, TriggerHitResult> = {}
+    if (!activeConv) return map
+    const nonSys = activeConv.messages.filter((m) => m.role !== 'system')
+    for (const trig of activeConv.settings.triggers ?? []) {
+      map[trig.id] = evaluateTriggerMatch(trig, nonSys)
+    }
+    return map
+  }, [activeConv?.messages, activeConv?.settings.triggers])
 
   const insertVar = (token: string) => {
     const el = promptTextareaRef.current
@@ -133,9 +229,9 @@ export const PresetDrawer: React.FC = () => {
       .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
   }, [presets, searchQuery])
 
-  const importJsonString = async (raw: string) => {
+  const importJsonString = async (raw: string, applyImmediately = false) => {
     try {
-      const parsed = parsePresetsJsonText(raw)
+      const { presets: parsed, mode } = parsePresetPasteText(raw)
       if (parsed.length === 0) {
         showNotice('未检测到有效预设字段')
         return
@@ -143,11 +239,19 @@ export const PresetDrawer: React.FC = () => {
       for (const p of parsed) {
         await upsertPreset(p)
       }
-      showNotice(`已导入 ${parsed.length} 个预设`)
+      if (applyImmediately && activeConv) {
+        await applyPresetToConversation(activeConv.id, parsed[0], 'all')
+        setDrawerTab('current')
+      }
+      showNotice(
+        mode === 'text'
+          ? `已创建「${parsed[0].name}」${applyImmediately ? '并套用' : ''}`
+          : `已导入 ${parsed.length} 个预设${applyImmediately ? '并套用' : ''}`
+      )
       setPasteBoxOpen(false)
       setPasteJson('')
     } catch {
-      showNotice('导入失败：JSON 格式无效')
+      showNotice('导入失败：JSON 格式无效（纯文本请勿以 { 或 [ 开头）')
     }
   }
 
@@ -167,9 +271,15 @@ export const PresetDrawer: React.FC = () => {
     }
   }
 
+  const flushAllDrafts = () => {
+    flushPromptSave()
+    flushQuickRepliesSave()
+    flushCssSave()
+  }
+
   const handleSaveAsPreset = async () => {
     if (!activeConv || !saveName.trim()) return
-    flushPromptSave()
+    flushAllDrafts()
     const created = await saveConversationAsPreset(activeConv.id, {
       name: saveName.trim(),
       icon: saveIcon.trim() || '✨'
@@ -178,6 +288,15 @@ export const PresetDrawer: React.FC = () => {
       setSaveFormOpen(false)
       setSaveName('')
       showNotice(`已保存预设「${created.name}」`)
+    }
+  }
+
+  const handleUpdateOriginalPreset = async () => {
+    if (!activeConv || !activeConv.settings.presetId) return
+    flushAllDrafts()
+    const updated = await updatePresetFromConversation(activeConv.id, activeConv.settings.presetId)
+    if (updated) {
+      showNotice(`已更新原预设「${updated.name}」`)
     }
   }
 
@@ -206,7 +325,22 @@ export const PresetDrawer: React.FC = () => {
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={() => setActiveTab('presets')}
+            onClick={() => {
+              flushAllDrafts()
+              setPromptPreviewOpen(true)
+            }}
+            className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+            title="预览本轮即将发送给模型的完整提示词与触发命中情况"
+          >
+            <Eye className="h-3.5 w-3.5" />
+            预览
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              flushAllDrafts()
+              setActiveTab('presets')
+            }}
             className="whitespace-nowrap rounded-lg px-2 py-1 text-[11px] font-medium text-teal-700 hover:bg-teal-600/10 dark:text-teal-400 dark:hover:bg-teal-400/15"
             title="跳转到完整的预设中心页面"
           >
@@ -214,7 +348,10 @@ export const PresetDrawer: React.FC = () => {
           </button>
           <button
             type="button"
-            onClick={() => setPresetDrawerOpen(false)}
+            onClick={() => {
+              flushAllDrafts()
+              setPresetDrawerOpen(false)
+            }}
             className="rounded-lg p-1 text-zinc-400 hover:bg-zinc-100 hover:text-zinc-700 dark:hover:bg-white/[0.08] dark:hover:text-zinc-200"
             title="关闭面板"
           >
@@ -283,7 +420,7 @@ export const PresetDrawer: React.FC = () => {
                     {activePreset ? `${activePreset.icon} ${activePreset.name}` : '自由配置（未绑定预设）'}
                   </div>
                 </div>
-                <div className="flex items-center gap-1.5 shrink-0">
+                <div className="flex flex-wrap items-center justify-end gap-1.5 shrink-0">
                   <button
                     type="button"
                     onClick={() => setDrawerTab('library')}
@@ -291,6 +428,17 @@ export const PresetDrawer: React.FC = () => {
                   >
                     切换
                   </button>
+                  {activePreset && (
+                    <button
+                      type="button"
+                      onClick={() => void handleUpdateOriginalPreset()}
+                      className="inline-flex items-center gap-1 whitespace-nowrap rounded-lg border border-teal-600/35 bg-teal-600/10 px-2 py-1 text-[11px] font-medium text-teal-800 hover:bg-teal-600/20 dark:border-teal-400/35 dark:bg-teal-400/15 dark:text-teal-200"
+                      title={`把当前修改直接写回「${activePreset.name}」`}
+                    >
+                      <Save className="h-3 w-3" />
+                      更新原预设
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {
@@ -377,6 +525,7 @@ export const PresetDrawer: React.FC = () => {
             <KeywordTriggersEditor
               compact
               triggers={triggers}
+              hitResults={triggerHitMap}
               onChange={(next) =>
                 void updateConversationSettings(activeConv.id, { triggers: next })
               }
@@ -385,21 +534,13 @@ export const PresetDrawer: React.FC = () => {
             {/* Quick Replies */}
             <div className="space-y-1.5">
               <label className="text-xs font-medium text-zinc-600 dark:text-zinc-300">
-                快捷操作胶囊（每行一个，显示在输入框上方）
+                快捷操作胶囊（每行一个，自动保存，显示在输入框上方）
               </label>
               <textarea
                 rows={2}
                 value={quickRepliesDraft}
-                onChange={(e) => setQuickRepliesDraft(e.target.value)}
-                onBlur={() => {
-                  const arr = quickRepliesDraft
-                    .split('\n')
-                    .map((s) => s.trim())
-                    .filter(Boolean)
-                  void updateConversationSettings(activeConv.id, {
-                    quickReplies: arr.length > 0 ? arr : undefined
-                  })
-                }}
+                onChange={(e) => scheduleQuickRepliesSave(e.target.value)}
+                onBlur={flushQuickRepliesSave}
                 placeholder="例如：继续推进剧情&#10;换个角度总结"
                 className="w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-3 py-2 text-xs outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"
               />
@@ -436,6 +577,27 @@ export const PresetDrawer: React.FC = () => {
               onChange={(next) =>
                 void updateConversationSettings(activeConv.id, { regexRules: next })
               }
+              onInsertCardHint={(hintText) => {
+                if (promptTimerRef.current) {
+                  clearTimeout(promptTimerRef.current)
+                  promptTimerRef.current = null
+                }
+                const current = promptDraft || activeConv.settings.systemPrompt || ''
+                if (current.includes(hintText.trim())) {
+                  if (promptDraft !== (activeConv.settings.systemPrompt ?? '')) {
+                    void updateConversationSettings(activeConv.id, { systemPrompt: promptDraft })
+                  }
+                  showNotice('当前系统提示词中已包含该卡片指令')
+                  return 'exists'
+                }
+                const nextPrompt = current.trim()
+                  ? `${current.trimEnd()}\n\n${hintText.trim()}`
+                  : hintText.trim()
+                setPromptDraft(nextPrompt)
+                void updateConversationSettings(activeConv.id, { systemPrompt: nextPrompt })
+                showNotice('已将省 Token 卡片指令写入当前预设系统提示词')
+                return 'inserted'
+              }}
             />
             <div className="border-t border-[var(--border-subtle)] pt-4">
               <CustomCssEditor
@@ -444,20 +606,13 @@ export const PresetDrawer: React.FC = () => {
                 onChange={(css) => {
                   setCssDraft(css)
                   if (cssTimerRef.current) clearTimeout(cssTimerRef.current)
-                  const convId = activeConv.id
+                  const targetConvId = activeConv.id
                   cssTimerRef.current = window.setTimeout(() => {
-                    void updateConversationSettings(convId, { customCss: css })
+                    cssTimerRef.current = null
+                    void updateConversationSettings(targetConvId, { customCss: css })
                   }, 350)
                 }}
-                onBlur={() => {
-                  if (cssTimerRef.current) {
-                    clearTimeout(cssTimerRef.current)
-                    cssTimerRef.current = null
-                  }
-                  if (cssDraft !== (activeConv.settings.customCss ?? '')) {
-                    void updateConversationSettings(activeConv.id, { customCss: cssDraft })
-                  }
-                }}
+                onBlur={flushCssSave}
               />
             </div>
           </div>
@@ -541,10 +696,10 @@ export const PresetDrawer: React.FC = () => {
                   rows={4}
                   value={pasteJson}
                   onChange={(e) => setPasteJson(e.target.value)}
-                  placeholder="粘贴单个或数组形式的预设 JSON 内容..."
+                  placeholder="自动识别：粘贴预设 JSON，或直接粘贴任意纯文本提示词（首行自动作为标题）..."
                   className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 font-mono text-[11px] outline-none"
                 />
-                <div className="flex justify-end gap-1.5">
+                <div className="flex flex-wrap justify-end gap-1.5">
                   <button
                     type="button"
                     onClick={() => setPasteBoxOpen(false)}
@@ -555,10 +710,18 @@ export const PresetDrawer: React.FC = () => {
                   <button
                     type="button"
                     disabled={!pasteJson.trim()}
-                    onClick={() => void importJsonString(pasteJson)}
+                    onClick={() => void importJsonString(pasteJson, false)}
+                    className="rounded-md border border-[var(--border-subtle)] px-2 py-1 text-[11px] font-medium text-[var(--text-primary)] hover:bg-[var(--bg-muted)] disabled:opacity-40"
+                  >
+                    仅导入
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!pasteJson.trim()}
+                    onClick={() => void importJsonString(pasteJson, true)}
                     className="chatone-btn-primary rounded-md px-2.5 py-1 text-[11px] font-medium disabled:opacity-40"
                   >
-                    导入预设
+                    导入并套用
                   </button>
                 </div>
               </div>

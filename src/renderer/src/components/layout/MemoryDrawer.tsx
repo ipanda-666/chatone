@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react'
 import {
+  AlertTriangle,
   BrainCircuit,
   Check,
   Edit3,
@@ -8,13 +9,21 @@ import {
   PinOff,
   Plus,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Trash2,
   X
 } from 'lucide-react'
-import type { MemoryCategory, MemoryEntry } from '@shared/types'
+import {
+  MEMORY_CHAR_BUDGET,
+  MEMORY_MAX_COUNT,
+  resolveMemoryBudget,
+  selectMemoriesAndTablesForInjection
+} from '@shared/promptAssembly'
+import type { MemoryCategory, MemoryEntry, MemoryScope } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { cn, uid } from '@/lib/utils'
+import { MemoryTableTab } from './MemoryTableTab'
 
 const CATEGORY_META: Array<{ id: MemoryCategory; label: string; badgeClass: string }> = [
   {
@@ -58,10 +67,13 @@ export const MemoryDrawer: React.FC = () => {
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
   const upsertMemory = useAppStore((s) => s.upsertMemory)
+  const addMemoriesBatch = useAppStore((s) => s.addMemoriesBatch)
   const deleteMemory = useAppStore((s) => s.deleteMemory)
   const toggleMemoryEnabled = useAppStore((s) => s.toggleMemoryEnabled)
   const toggleMemoryPinned = useAppStore((s) => s.toggleMemoryPinned)
-  const extractMemoriesFromConversation = useAppStore((s) => s.extractMemoriesFromConversation)
+  const extractMemoryCandidatesFromConversation = useAppStore(
+    (s) => s.extractMemoryCandidatesFromConversation
+  )
   const selectConversation = useAppStore((s) => s.selectConversation)
 
   const activeConv = useMemo(
@@ -69,9 +81,13 @@ export const MemoryDrawer: React.FC = () => {
     [conversations, activeConversationId]
   )
 
+  const [scopeTab, setScopeTab] = useState<MemoryScope | 'tables'>('global')
+  const [budgetPanelOpen, setBudgetPanelOpen] = useState(false)
   const [search, setSearch] = useState('')
   const [filterCat, setFilterCat] = useState<MemoryCategory | 'all'>('all')
   const [extracting, setExtracting] = useState(false)
+  const [pendingCandidates, setPendingCandidates] = useState<MemoryEntry[]>([])
+  const [selectedCandidateIds, setSelectedCandidateIds] = useState<Record<string, boolean>>({})
   const [notice, setNotice] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -79,13 +95,71 @@ export const MemoryDrawer: React.FC = () => {
   const [editingId, setEditingId] = useState<string | null>(null)
   const [titleDraft, setTitleDraft] = useState('')
   const [categoryDraft, setCategoryDraft] = useState<MemoryCategory>('project')
+  const [scopeDraft, setScopeDraft] = useState<MemoryScope>('global')
   const [contentDraft, setContentDraft] = useState('')
   const [pinnedDraft, setPinnedDraft] = useState(false)
+
+  const globalMemoryOn = settings.enableGlobalMemory !== false
+  const convOptOut = Boolean(activeConv?.settings.disableGlobalMemory)
+  const resolvedBudget = useMemo(
+    () =>
+      resolveMemoryBudget({
+        maxCount: settings.memoryMaxCount,
+        charBudget: settings.memoryCharBudget
+      }),
+    [settings.memoryMaxCount, settings.memoryCharBudget]
+  )
+
+  const { memoryStats: budgetStats, tableStats } = useMemo(
+    () =>
+      selectMemoriesAndTablesForInjection(
+        memories,
+        activeConv?.memoryTables,
+        activeConv?.id,
+        globalMemoryOn,
+        convOptOut,
+        {
+          maxCount: settings.memoryMaxCount,
+          charBudget: settings.memoryCharBudget
+        }
+      ),
+    [
+      memories,
+      activeConv?.memoryTables,
+      activeConv?.id,
+      globalMemoryOn,
+      convOptOut,
+      settings.memoryMaxCount,
+      settings.memoryCharBudget
+    ]
+  )
+
+  const tableCount = activeConv?.memoryTables?.length ?? 0
+
+  const truncatedIdSet = useMemo(
+    () => new Set(budgetStats.truncatedIds),
+    [budgetStats.truncatedIds]
+  )
+
+  const scopedCounts = useMemo(() => {
+    const localCount = activeConv
+      ? memories.filter((m) => m.scope === 'conversation' && m.conversationId === activeConv.id).length
+      : 0
+    const globalCount = memories.filter((m) => (m.scope ?? 'global') !== 'conversation').length
+    return { localCount, globalCount }
+  }, [memories, activeConv?.id])
 
   const filteredMemories = useMemo(() => {
     const q = search.trim().toLowerCase()
     return [...memories]
       .filter((m) => {
+        if (scopeTab === 'conversation') {
+          if (m.scope !== 'conversation' || !activeConv || m.conversationId !== activeConv.id) {
+            return false
+          }
+        } else if ((m.scope ?? 'global') === 'conversation') {
+          return false
+        }
         if (filterCat !== 'all' && m.category !== filterCat) return false
         if (!q) return true
         return (
@@ -97,12 +171,13 @@ export const MemoryDrawer: React.FC = () => {
         (a, b) =>
           Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt
       )
-  }, [memories, search, filterCat])
+  }, [memories, search, filterCat, scopeTab, activeConv?.id])
 
   const openNewForm = () => {
     setEditingId(null)
     setTitleDraft('')
     setCategoryDraft('project')
+    setScopeDraft(scopeTab === 'conversation' && activeConv ? 'conversation' : 'global')
     setContentDraft('')
     setPinnedDraft(false)
     setEditorOpen(true)
@@ -112,6 +187,7 @@ export const MemoryDrawer: React.FC = () => {
     setEditingId(m.id)
     setTitleDraft(m.title)
     setCategoryDraft(m.category)
+    setScopeDraft(m.scope === 'conversation' ? 'conversation' : 'global')
     setContentDraft(m.content)
     setPinnedDraft(Boolean(m.pinned))
     setEditorOpen(true)
@@ -121,6 +197,14 @@ export const MemoryDrawer: React.FC = () => {
     if (!contentDraft.trim()) return
     const now = Date.now()
     const existing = editingId ? memories.find((m) => m.id === editingId) : undefined
+    const targetScope: MemoryScope =
+      scopeDraft === 'conversation' && (existing?.conversationId || activeConv?.id)
+        ? 'conversation'
+        : 'global'
+    const targetConvId =
+      targetScope === 'conversation'
+        ? existing?.conversationId || activeConv?.id
+        : undefined
     await upsertMemory({
       id: existing?.id ?? uid(),
       title: titleDraft.trim() || contentDraft.trim().slice(0, 24),
@@ -128,12 +212,20 @@ export const MemoryDrawer: React.FC = () => {
       category: categoryDraft,
       enabled: existing ? existing.enabled : true,
       pinned: pinnedDraft,
+      scope: targetScope,
+      ...(targetConvId ? { conversationId: targetConvId } : {}),
       sourceConversationId: existing?.sourceConversationId ?? activeConv?.id,
       createdAt: existing?.createdAt ?? now,
       updatedAt: now
     })
     setEditorOpen(false)
-    setNotice(existing ? '已更新共享记忆' : '已存入全局共享记忆')
+    setNotice(
+      existing
+        ? '已更新记忆'
+        : targetScope === 'conversation'
+          ? '已存入本对话记忆'
+          : '已存入全局共享记忆'
+    )
     setError(null)
   }
 
@@ -143,8 +235,13 @@ export const MemoryDrawer: React.FC = () => {
     setError(null)
     setNotice(null)
     try {
-      const added = await extractMemoriesFromConversation(activeConv.id)
-      setNotice(`已从当前对话提炼并存入 ${added.length} 条共享记忆`)
+      const targetScope: MemoryScope = scopeTab === 'conversation' ? 'conversation' : 'global'
+      const candidates = await extractMemoryCandidatesFromConversation(activeConv.id, targetScope)
+      setPendingCandidates(candidates)
+      const sel: Record<string, boolean> = {}
+      for (const c of candidates) sel[c.id] = true
+      setSelectedCandidateIds(sel)
+      setNotice(`提炼完成，请勾选要保存的记忆（${candidates.length} 条候选）`)
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
@@ -152,11 +249,21 @@ export const MemoryDrawer: React.FC = () => {
     }
   }
 
+  const handleSaveCandidates = async () => {
+    const chosen = pendingCandidates.filter((c) => selectedCandidateIds[c.id])
+    if (chosen.length === 0) return
+    await addMemoriesBatch(chosen)
+    setPendingCandidates([])
+    setSelectedCandidateIds({})
+    setNotice(`已保存 ${chosen.length} 条记忆`)
+  }
+
   if (!memoryDrawerOpen) return null
 
-  const enabledCount = memories.filter((m) => m.enabled).length
-  const globalMemoryOn = settings.enableGlobalMemory !== false
-  const convOptOut = Boolean(activeConv?.settings.disableGlobalMemory)
+  const budgetPct =
+    resolvedBudget.rawCharBudget > 0
+      ? Math.min(100, Math.round((budgetStats.usedChars / resolvedBudget.rawCharBudget) * 100))
+      : 0
 
   return (
     <aside
@@ -170,7 +277,7 @@ export const MemoryDrawer: React.FC = () => {
         <div className="flex items-center gap-2 min-w-0">
           <BrainCircuit className="h-4 w-4 shrink-0 text-teal-600 dark:text-teal-400" />
           <span className="truncate text-xs font-semibold text-[var(--text-primary)]">
-            全局跨对话共享记忆 ({enabledCount}/{memories.length})
+            记忆库（已注入 {budgetStats.totalInjected}/{budgetStats.totalEnabled}）
           </span>
         </div>
         <button
@@ -183,15 +290,197 @@ export const MemoryDrawer: React.FC = () => {
         </button>
       </div>
 
+      {/* Scope Tabs */}
+      <div className="flex items-center gap-1 border-b border-[var(--border-subtle)] px-3 py-2">
+        <button
+          type="button"
+          onClick={() => setScopeTab('global')}
+          className={cn(
+            'flex-1 whitespace-nowrap rounded-lg py-1.5 text-xs font-medium transition-colors',
+            scopeTab === 'global'
+              ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
+          )}
+        >
+          全局 ({scopedCounts.globalCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setScopeTab('conversation')}
+          className={cn(
+            'flex-1 whitespace-nowrap rounded-lg py-1.5 text-xs font-medium transition-colors',
+            scopeTab === 'conversation'
+              ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
+          )}
+        >
+          本对话 ({scopedCounts.localCount})
+        </button>
+        <button
+          type="button"
+          onClick={() => setScopeTab('tables')}
+          className={cn(
+            'flex-1 whitespace-nowrap rounded-lg py-1.5 text-xs font-medium transition-colors',
+            scopeTab === 'tables'
+              ? 'bg-teal-600/12 text-teal-800 dark:bg-teal-400/15 dark:text-teal-200'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]'
+          )}
+        >
+          记忆表 ({tableCount})
+        </button>
+      </div>
+
       {/* Body */}
       <div className="flex-1 overflow-y-auto p-3.5 space-y-3.5">
+        {/* Injection Budget Indicator */}
+        <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/35 px-3 py-2 text-[11px] space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <span className="min-w-0 truncate text-[var(--text-secondary)]">
+              注入：记忆 {budgetStats.totalInjected}/
+              {resolvedBudget.rawMaxCount > 0
+                ? Math.min(resolvedBudget.rawMaxCount, budgetStats.totalEnabled)
+                : budgetStats.totalEnabled}
+              {tableStats.totalRows > 0
+                ? ` · 表格 ${tableStats.injectedRowCount}/${tableStats.totalRows} 行`
+                : ''}
+            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className="font-mono text-[var(--text-muted)]">
+                {resolvedBudget.rawCharBudget > 0
+                  ? `${budgetStats.usedChars} / ${resolvedBudget.rawCharBudget} 字`
+                  : `${budgetStats.usedChars} 字 · 不限`}
+              </span>
+              <button
+                type="button"
+                onClick={() => setBudgetPanelOpen((v) => !v)}
+                className={cn(
+                  'inline-flex items-center gap-0.5 rounded-md border px-1.5 py-0.5 text-[10px] transition-colors',
+                  budgetPanelOpen
+                    ? 'border-teal-600/45 bg-teal-600/12 text-teal-800 dark:text-teal-200'
+                    : 'border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]'
+                )}
+                title="调整记忆与表格注入上限"
+              >
+                <SlidersHorizontal className="h-2.5 w-2.5" />
+                上限
+              </button>
+            </div>
+          </div>
+          {resolvedBudget.rawCharBudget > 0 && (
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-muted)]">
+              <div
+                className={cn(
+                  'h-full rounded-full transition-all',
+                  budgetStats.truncatedCount > 0 || tableStats.truncatedRowCount > 0
+                    ? 'bg-amber-500'
+                    : 'bg-teal-600 dark:bg-teal-400'
+                )}
+                style={{
+                  width: `${Math.max(budgetStats.totalInjected > 0 || tableStats.injectedRowCount > 0 ? 4 : 0, budgetPct)}%`
+                }}
+              />
+            </div>
+          )}
+          {budgetPanelOpen && (
+            <div className="space-y-2 border-t border-[var(--border-subtle)] pt-2 text-[10px]">
+              <div className="flex flex-wrap items-center gap-1">
+                {[
+                  { label: '16k', chars: 16000 },
+                  { label: '32k', chars: 32000 },
+                  { label: '64k', chars: 64000 },
+                  { label: '128k', chars: 128000 },
+                  { label: '不限', chars: 0 }
+                ].map((opt) => {
+                  const active = resolvedBudget.rawCharBudget === opt.chars
+                  return (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() => void updateSettings({ memoryCharBudget: opt.chars })}
+                      className={cn(
+                        'rounded-md border px-2 py-0.5 font-medium transition-colors',
+                        active
+                          ? 'border-teal-600/50 bg-teal-600/15 text-teal-800 dark:text-teal-200'
+                          : 'border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-secondary)] hover:border-teal-600/40'
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  )
+                })}
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <label className="space-y-0.5">
+                  <span className="block text-[var(--text-muted)]">字符上限（0=不限）</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={1000}
+                    value={resolvedBudget.rawCharBudget}
+                    onChange={(e) => {
+                      const val = Math.max(0, Math.round(Number(e.target.value) || 0))
+                      void updateSettings({ memoryCharBudget: val })
+                    }}
+                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono text-[11px] outline-none focus:border-teal-600"
+                  />
+                </label>
+                <label className="space-y-0.5">
+                  <span className="block text-[var(--text-muted)]">记忆条数（0=不限）</span>
+                  <input
+                    type="number"
+                    min={0}
+                    step={10}
+                    value={resolvedBudget.rawMaxCount}
+                    onChange={(e) => {
+                      const val = Math.max(0, Math.round(Number(e.target.value) || 0))
+                      void updateSettings({ memoryMaxCount: val })
+                    }}
+                    className="h-7 w-full rounded-md border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 font-mono text-[11px] outline-none focus:border-teal-600"
+                  />
+                </label>
+              </div>
+              <div className="flex items-center justify-between text-[var(--text-muted)]">
+                <span>优先保留：本对话 &gt; 记忆表 &gt; 全局</span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void updateSettings({
+                      memoryCharBudget: MEMORY_CHAR_BUDGET,
+                      memoryMaxCount: MEMORY_MAX_COUNT
+                    })
+                  }
+                  className="text-teal-700 hover:underline dark:text-teal-400"
+                >
+                  恢复默认
+                </button>
+              </div>
+            </div>
+          )}
+          {(budgetStats.truncatedCount > 0 || tableStats.truncatedRowCount > 0) && (
+            <div className="flex items-center gap-1 text-[10px] text-amber-700 dark:text-amber-300">
+              <AlertTriangle className="h-3 w-3 shrink-0" />
+              <span>
+                超出预算上限（优先保留：本对话 &gt; 记忆表 &gt; 全局）
+                {budgetStats.truncatedCount > 0 ? `，记忆截断 ${budgetStats.truncatedCount} 条` : ''}
+                {tableStats.truncatedRowCount > 0 ? `，表格截断 ${tableStats.truncatedRowCount} 行` : ''}
+                。
+              </span>
+            </div>
+          )}
+        </div>
+
+        {scopeTab === 'tables' ? (
+          <MemoryTableTab conversation={activeConv} />
+        ) : (
+        <>
+
         {/* Global & Per-Conv Toggles */}
         <div className="rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/40 p-3 space-y-2 text-xs">
           <label className="flex cursor-pointer items-center justify-between gap-2">
             <div>
               <div className="font-medium text-[var(--text-primary)]">全局跨窗口自动注入</div>
               <div className="text-[11px] text-[var(--text-muted)]">
-                主窗口与所有子 Agent 自动共享已启用的记忆，无需重复解释前情
+                主窗口与所有子 Agent 自动共享已启用的全局记忆
               </div>
             </div>
             <input
@@ -205,7 +494,7 @@ export const MemoryDrawer: React.FC = () => {
           {activeConv && (
             <label className="flex cursor-pointer items-center justify-between gap-2 border-t border-[var(--border-subtle)] pt-2">
               <div className="text-[11px] text-[var(--text-secondary)]">
-                当前对话「{activeConv.title}」屏蔽全局记忆（纯净沙盒模式）
+                当前对话屏蔽全局记忆（仍保留「本对话专属」）
               </div>
               <input
                 type="checkbox"
@@ -225,18 +514,19 @@ export const MemoryDrawer: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
+            disabled={scopeTab === 'conversation' && !activeConv}
             onClick={openNewForm}
-            className="chatone-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium"
+            className="chatone-btn-primary inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 py-2 text-xs font-medium disabled:opacity-45"
           >
             <Plus className="h-3.5 w-3.5 shrink-0" />
-            <span>新增共享记忆</span>
+            <span>{scopeTab === 'conversation' ? '新增本对话记忆' : '新增全局记忆'}</span>
           </button>
           <button
             type="button"
             disabled={!activeConv || activeConv.messages.length === 0 || extracting}
             onClick={() => void handleExtract()}
             className="chatone-accent-pill inline-flex flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl border px-3 py-2 text-xs font-medium hover:opacity-90 disabled:opacity-45"
-            title="调用当前模型自动从当前对话中提取核心结论、偏好与背景"
+            title="调用当前模型从本对话提取候选记忆，勾选确认后再写入"
           >
             {extracting ? (
               <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin" />
@@ -246,6 +536,96 @@ export const MemoryDrawer: React.FC = () => {
             <span>{extracting ? '提炼中...' : 'AI 提炼本对话'}</span>
           </button>
         </div>
+
+        {/* Candidate Review Checklist */}
+        {pendingCandidates.length > 0 && (
+          <div className="rounded-xl border border-teal-600/40 bg-teal-600/[0.04] p-3 space-y-2.5 text-xs dark:border-teal-400/35">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-[var(--text-primary)]">
+                请勾选要保存的记忆候选
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setPendingCandidates([])
+                  setSelectedCandidateIds({})
+                }}
+                className="text-[11px] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+              >
+                放弃
+              </button>
+            </div>
+            <div className="space-y-2">
+              {pendingCandidates.map((cand) => {
+                const checked = Boolean(selectedCandidateIds[cand.id])
+                const catMeta = getCategoryMeta(cand.category)
+                return (
+                  <div
+                    key={cand.id}
+                    className="rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="flex min-w-0 flex-1 cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) =>
+                            setSelectedCandidateIds((prev) => ({
+                              ...prev,
+                              [cand.id]: e.target.checked
+                            }))
+                          }
+                          className="h-3.5 w-3.5 shrink-0 rounded accent-teal-600"
+                        />
+                        <span className={cn('shrink-0 rounded px-1.5 py-0.5 text-[10px] font-medium', catMeta.badgeClass)}>
+                          {catMeta.label}
+                        </span>
+                        <span className="truncate font-medium text-[var(--text-primary)]">
+                          {cand.title}
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setPendingCandidates((prev) =>
+                            prev.map((item) => {
+                              if (item.id !== cand.id) return item
+                              const nextScope: MemoryScope =
+                                item.scope === 'conversation' ? 'global' : 'conversation'
+                              return {
+                                ...item,
+                                scope: nextScope,
+                                conversationId:
+                                  nextScope === 'conversation' ? activeConv?.id : undefined
+                              }
+                            })
+                          )
+                        }
+                        className="shrink-0 rounded border border-[var(--border-subtle)] px-1.5 py-0.5 text-[10px] text-[var(--text-secondary)] hover:border-teal-600/50"
+                        title="点击切换保存范围"
+                      >
+                        {cand.scope === 'conversation' ? '存本对话' : '存全局'}
+                      </button>
+                    </div>
+                    <p className="pl-5 text-[11px] leading-relaxed text-[var(--text-secondary)]">
+                      {cand.content}
+                    </p>
+                  </div>
+                )
+              })}
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                disabled={pendingCandidates.filter((c) => selectedCandidateIds[c.id]).length === 0}
+                onClick={() => void handleSaveCandidates()}
+                className="chatone-btn-primary rounded-lg px-3 py-1.5 text-[11px] font-medium disabled:opacity-40"
+              >
+                保存选中 ({pendingCandidates.filter((c) => selectedCandidateIds[c.id]).length})
+              </button>
+            </div>
+          </div>
+        )}
 
         {notice && (
           <div className="chatone-accent-pill flex items-center gap-1.5 rounded-xl border px-3 py-2 text-[11px] font-medium">
@@ -301,16 +681,29 @@ export const MemoryDrawer: React.FC = () => {
               placeholder="输入跨窗口共享的关键背景、约定、偏好或角色设定..."
               className="w-full rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2.5 py-2 text-xs leading-relaxed outline-none focus:border-teal-600"
             />
-            <div className="flex items-center justify-between">
-              <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={pinnedDraft}
-                  onChange={(e) => setPinnedDraft(e.target.checked)}
-                  className="h-3.5 w-3.5 rounded accent-teal-600"
-                />
-                置顶优先注入
-              </label>
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex items-center gap-3">
+                <label className="inline-flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+                  <input
+                    type="checkbox"
+                    checked={pinnedDraft}
+                    onChange={(e) => setPinnedDraft(e.target.checked)}
+                    className="h-3.5 w-3.5 rounded accent-teal-600"
+                  />
+                  置顶优先
+                </label>
+                {activeConv && (
+                  <select
+                    value={scopeDraft}
+                    onChange={(e) => setScopeDraft(e.target.value as MemoryScope)}
+                    className="h-7 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 px-2 text-[11px] outline-none"
+                    title="作用范围"
+                  >
+                    <option value="global">全局共享</option>
+                    <option value="conversation">仅本对话</option>
+                  </select>
+                )}
+              </div>
               <button
                 type="button"
                 disabled={!contentDraft.trim()}
@@ -369,14 +762,17 @@ export const MemoryDrawer: React.FC = () => {
         {/* Memory List */}
         {filteredMemories.length === 0 ? (
           <div className="rounded-xl border border-dashed border-[var(--border-subtle)] px-4 py-8 text-center text-xs text-[var(--text-muted)]">
-            {memories.length === 0
-              ? '暂无共享记忆。可点击「新增共享记忆」、让 AI 自动提炼，或在任意消息下方点击「存入记忆」。'
-              : '没有匹配的记忆条目。'}
+            {scopeTab === 'conversation'
+              ? '当前对话暂无专属记忆。适合存放只在本窗口生效的角色状态、阶段目标或临时约束。'
+              : memories.length === 0
+                ? '暂无全局记忆。可点击「新增全局记忆」、让 AI 提炼并勾选保存，或在任意消息下方点击「存入记忆」。'
+                : '没有匹配的记忆条目。'}
           </div>
         ) : (
           <div className="space-y-2">
             {filteredMemories.map((mem) => {
               const catMeta = getCategoryMeta(mem.category)
+              const isTruncated = mem.enabled && truncatedIdSet.has(mem.id)
               const sourceConv = mem.sourceConversationId
                 ? conversations.find((c) => c.id === mem.sourceConversationId)
                 : undefined
@@ -385,9 +781,11 @@ export const MemoryDrawer: React.FC = () => {
                   key={mem.id}
                   className={cn(
                     'rounded-xl border p-2.5 text-xs transition',
-                    mem.enabled
-                      ? 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
-                      : 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/40 opacity-60'
+                    !mem.enabled
+                      ? 'border-[var(--border-subtle)] bg-[var(--bg-muted)]/40 opacity-60'
+                      : isTruncated
+                        ? 'border-amber-400/50 bg-amber-500/[0.04]'
+                        : 'border-[var(--border-subtle)] bg-[var(--bg-surface)]'
                   )}
                 >
                   <div className="flex items-start justify-between gap-2">
@@ -402,6 +800,11 @@ export const MemoryDrawer: React.FC = () => {
                       <span className={cn('rounded-md px-1.5 py-0.5 text-[10px] font-medium', catMeta.badgeClass)}>
                         {catMeta.label}
                       </span>
+                      {isTruncated && (
+                        <span className="rounded-md bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300">
+                          超额未注入
+                        </span>
+                      )}
                       <span className="truncate font-semibold text-[var(--text-primary)]">
                         {mem.title}
                       </span>
@@ -452,6 +855,8 @@ export const MemoryDrawer: React.FC = () => {
               )
             })}
           </div>
+        )}
+        </>
         )}
       </div>
     </aside>

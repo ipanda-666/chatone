@@ -1,13 +1,20 @@
 import { randomUUID } from 'node:crypto'
 import { applyPromptVariables } from '@shared/presets'
+import {
+  applySafeRegexRules,
+  buildUserTextWithAttachments,
+  collectActiveInjections,
+  compactOldHtmlBoilerplate,
+  formatTurnNoteBlock,
+  selectMemoriesAndTablesForInjection,
+  type ActiveInjection
+} from '@shared/promptAssembly'
 import type {
   ChatMessage,
   ChatStreamEvent,
   ChatStreamRequest,
   KBCitation,
   ModelInfo,
-  PromptPosition,
-  PromptRole,
   ProviderConfig,
   SearchCitation,
   ToolCallRecord
@@ -54,72 +61,6 @@ type LoopMsg =
       anthropicBlocks?: Array<Record<string, unknown>>
     }
   | { role: 'tool'; toolCallId: string; apiName: string; content: string }
-
-interface ActiveInjection {
-  role: PromptRole
-  position: PromptPosition
-  depth: number
-  content: string
-}
-
-function matchesTriggerKeyword(keyword: string, haystack: string): boolean {
-  const kw = keyword.trim()
-  if (!kw) return false
-  const regexMatch = kw.match(/^\/(.+)\/([gimsuy]*)$/)
-  if (regexMatch) {
-    try {
-      const flags = regexMatch[2].replace(/[gy]/g, '')
-      return new RegExp(regexMatch[1], flags).test(haystack)
-    } catch {
-      return false
-    }
-  }
-  return haystack.toLowerCase().includes(kw.toLowerCase())
-}
-
-function collectActiveInjections(
-  settings: ChatStreamRequest['settings'],
-  nonSystemMessages: ChatMessage[],
-  osName: string,
-  modelId: string
-): ActiveInjection[] {
-  const result: ActiveInjection[] = []
-  const varExtra = { model: modelId, user: '用户' }
-
-  for (const entry of settings.entries ?? []) {
-    if (!entry.enabled || !entry.content?.trim()) continue
-    const resolved = applyPromptVariables(entry.content.trim(), osName, varExtra)
-    if (!resolved) continue
-    result.push({
-      role: entry.role || 'system',
-      position: entry.position || 'top',
-      depth: Math.max(0, Math.round(entry.depth ?? 0)),
-      content: resolved
-    })
-  }
-
-  for (const trig of settings.triggers ?? []) {
-    if (!trig.enabled || !trig.content?.trim() || !trig.keywords?.length) continue
-    const scanDepth = Math.max(1, Math.round(trig.scanDepth ?? 4))
-    const recentText = nonSystemMessages
-      .slice(-scanDepth)
-      .map((m) => buildUserTextWithAttachments(m))
-      .join('\n')
-    if (!recentText) continue
-    const hit = trig.keywords.some((kw) => matchesTriggerKeyword(kw, recentText))
-    if (!hit) continue
-    const resolved = applyPromptVariables(trig.content.trim(), osName, varExtra)
-    if (!resolved) continue
-    result.push({
-      role: trig.role || 'system',
-      position: trig.position || 'depth',
-      depth: Math.max(0, Math.round(trig.depth ?? 1)),
-      content: resolved
-    })
-  }
-
-  return result
-}
 
 function injectionToLoopMsg(inj: ActiveInjection): LoopMsg {
   if (inj.role === 'user') {
@@ -168,17 +109,6 @@ function parseDataUrl(dataUrl: string): { mimeType: string; base64: string } | n
   const m = dataUrl.match(/^data:([^;,]+)(?:;[^,]*)?;base64,([\s\S]+)$/)
   if (!m) return null
   return { mimeType: m[1].trim(), base64: m[2].replace(/\s+/g, '') }
-}
-
-function buildUserTextWithAttachments(msg: ChatMessage): string {
-  const parts: string[] = []
-  if (msg.content) parts.push(msg.content)
-  for (const att of msg.attachments ?? []) {
-    if (att.type === 'file' && att.extractedText) {
-      parts.push(`\n\n[附件文件: ${att.name}]\n\`\`\`\n${att.extractedText}\n\`\`\``)
-    }
-  }
-  return parts.join('\n')
 }
 
 function sanitizeGeminiSchema(schema: unknown): Record<string, unknown> | undefined {
@@ -518,7 +448,7 @@ export class StreamEngine {
     try {
       const osName = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux'
       const nonSystemMessages = req.messages.filter((m) => m.role !== 'system')
-      const activeInjections = collectActiveInjections(
+      const { injections: activeInjections } = collectActiveInjections(
         req.settings,
         nonSystemMessages,
         osName,
@@ -548,38 +478,27 @@ export class StreamEngine {
         }
       }
 
-      // Global Shared Memory injection across all conversations & sub-agents
+      // Per-conversation memories > memory tables > global memories (unified budget via shared promptAssembly)
       const appSettings = deps.store.getSettings()
-      if (appSettings.enableGlobalMemory !== false && !req.settings.disableGlobalMemory) {
-        const enabledMemories = deps.store
-          .getMemories()
-          .filter((m) => m.enabled && m.content.trim())
-          .sort((a, b) => Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)) || b.updatedAt - a.updatedAt)
-
-        if (enabledMemories.length > 0) {
-          const categoryNames: Record<string, string> = {
-            project: '项目',
-            preference: '偏好',
-            fact: '事实',
-            character: '设定',
-            rule: '规则'
-          }
-          const lines: string[] = []
-          let charBudget = 8000
-          for (const mem of enabledMemories.slice(0, 40)) {
-            const cat = categoryNames[mem.category] ?? '记忆'
-            const pinTag = mem.pinned ? '·置顶' : ''
-            const line = `- [${cat}${pinTag}] ${mem.title ? `${mem.title}：` : ''}${mem.content.trim()}`
-            if (lines.length > 0 && charBudget - line.length < 0) break
-            lines.push(line)
-            charBudget -= line.length
-          }
-          if (lines.length > 0) {
-            systemParts.push(
-              `[全局共享记忆库（跨对话与子 Agent 自动共享）]\n以下是用户沉淀的持久化跨窗口上下文，请在回答时自然衔接，无需用户重复说明：\n${lines.join('\n')}`
-            )
-          }
+      const { memoryStats: memSelection, tableStats } = selectMemoriesAndTablesForInjection(
+        deps.store.getMemories(),
+        req.memoryTables,
+        req.conversationId,
+        appSettings.enableGlobalMemory !== false,
+        Boolean(req.settings.disableGlobalMemory),
+        {
+          maxCount: appSettings.memoryMaxCount,
+          charBudget: appSettings.memoryCharBudget
         }
+      )
+      if (memSelection.local.promptText) {
+        systemParts.push(memSelection.local.promptText)
+      }
+      if (tableStats.promptText) {
+        systemParts.push(tableStats.promptText)
+      }
+      if (memSelection.global.promptText) {
+        systemParts.push(memSelection.global.promptText)
       }
 
       const lastUserMsg = [...req.messages].reverse().find((m) => m.role === 'user')
@@ -727,7 +646,16 @@ export class StreamEngine {
         }
       }
 
+      const turnNoteBlock = formatTurnNoteBlock(req.turnNote)
+      if (turnNoteBlock) {
+        systemParts.push(turnNoteBlock)
+      }
+
       const combinedSystemPrompt = systemParts.join('\n\n')
+      const combinedRegexRules = [
+        ...(appSettings.regexRules ?? []),
+        ...(req.settings.regexRules ?? [])
+      ]
       const maxContext = req.settings.contextMessages ?? 20
       const trimmedMessages =
         maxContext > 0 && nonSystemMessages.length > maxContext
@@ -740,20 +668,6 @@ export class StreamEngine {
           (m.role === 'assistant' && Boolean(m.content?.trim()))
       )
 
-      // Keep the latest 2 assistant messages verbatim so active H5 cards/templates stay intact;
-      // in older assistant messages, trim bulky <style>/<script> boilerplate (>400 chars) to save tokens
-      // while preserving all HTML data, structure, stats, and narrative.
-      const compactOldHtmlBoilerplate = (raw: string): string => {
-        if (!/<(?:style|script)[\s>]/i.test(raw)) return raw
-        return raw
-          .replace(/<style\b[^>]*>([\s\S]*?)<\/style>/gi, (m, inner: string) =>
-            inner.length > 400 ? '<style>/* CSS样式已省略 */</style>' : m
-          )
-          .replace(/<script\b[^>]*>([\s\S]*?)<\/script>/gi, (m, inner: string) =>
-            inner.length > 400 ? '<script>/* JS脚本已省略 */</script>' : m
-          )
-      }
-
       let assistantSeenFromEnd = 0
       const compactedFlags = new Array<boolean>(filteredMessages.length).fill(false)
       for (let i = filteredMessages.length - 1; i >= 0; i--) {
@@ -765,14 +679,18 @@ export class StreamEngine {
         }
       }
 
-      const baseLoopMessages: LoopMsg[] = filteredMessages.map((m, i) =>
-        m.role === 'user'
-          ? { role: 'user', msg: m }
-          : {
-              role: 'assistant',
-              content: compactedFlags[i] ? compactOldHtmlBoilerplate(m.content) : m.content
-            }
-      )
+      const baseLoopMessages: LoopMsg[] = filteredMessages.map((m, i) => {
+        if (m.role === 'user') {
+          const transformed = applySafeRegexRules(m.content, combinedRegexRules, 'prompt').output
+          return {
+            role: 'user',
+            msg: transformed !== m.content ? { ...m, content: transformed } : m
+          }
+        }
+        const raw = compactedFlags[i] ? compactOldHtmlBoilerplate(m.content) : m.content
+        const transformed = applySafeRegexRules(raw, combinedRegexRules, 'prompt').output
+        return { role: 'assistant', content: transformed }
+      })
 
       const slotBuckets = new Map<number, LoopMsg[]>()
       const addAtSlot = (slotIdx: number, msg: LoopMsg) => {
