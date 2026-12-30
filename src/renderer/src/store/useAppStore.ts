@@ -19,7 +19,8 @@ import type {
   ModelInfo,
   ProviderConfig,
   SlashSnippet,
-  SubagentContextMode
+  SubagentContextMode,
+  ToolCallRecord
 } from '@shared/types'
 import {
   applyMemoryTableDiffOps,
@@ -101,6 +102,18 @@ let mcpStatusUnsubscribe: (() => void) | null = null
 let updateUnsubscribe: (() => void) | null = null
 let bootstrapPromise: Promise<void> | null = null
 let saveConvQueue: Promise<unknown> = Promise.resolve()
+let saveSettingsQueue: Promise<unknown> = Promise.resolve()
+let settingsSeq = 0
+let saveProvidersQueue: Promise<unknown> = Promise.resolve()
+let providersSeq = 0
+let savePresetsQueue: Promise<unknown> = Promise.resolve()
+let presetsSeq = 0
+let saveMemoriesQueue: Promise<unknown> = Promise.resolve()
+let memoriesSeq = 0
+let saveMCPServersQueue: Promise<unknown> = Promise.resolve()
+let mcpServersSeq = 0
+let saveSnippetsQueue: Promise<unknown> = Promise.resolve()
+let snippetsSeq = 0
 let storeEpoch = 0
 
 function detectDisplayOsName(): string {
@@ -126,11 +139,64 @@ function formatStreamError(rawError: string): string {
   return msg
 }
 
-function getLastNonSystemMsgId(messages: ChatMessage[]): string | undefined {
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i].role !== 'system') return messages[i].id
+function finalizeRunningToolCalls(
+  toolCalls: ToolCallRecord[] | undefined,
+  fallbackResult: string
+): ToolCallRecord[] | undefined {
+  if (!toolCalls || toolCalls.length === 0) return toolCalls
+  let changed = false
+  const next = toolCalls.map((tc) => {
+    if (tc.status === 'running') {
+      changed = true
+      return { ...tc, status: 'error' as const, result: tc.result || fallbackResult }
+    }
+    return tc
+  })
+  return changed ? next : toolCalls
+}
+
+function extractFirstJsonArray(input: string): string | null {
+  const stripped = input
+    .replace(/<think>[\s\S]*?<\/think>/gi, '')
+    .replace(/```(?:json)?\s*/gi, '')
+    .replace(/\s*```/g, '')
+    .trim()
+
+  for (let start = stripped.indexOf('['); start !== -1; start = stripped.indexOf('[', start + 1)) {
+    let depth = 0
+    let inString = false
+    let escaped = false
+    for (let i = start; i < stripped.length; i++) {
+      const ch = stripped[i]
+      if (inString) {
+        if (escaped) {
+          escaped = false
+        } else if (ch === '\\') {
+          escaped = true
+        } else if (ch === '"') {
+          inString = false
+        }
+        continue
+      }
+      if (ch === '"') {
+        inString = true
+      } else if (ch === '[') {
+        depth++
+      } else if (ch === ']') {
+        depth--
+        if (depth === 0) {
+          const slice = stripped.slice(start, i + 1)
+          try {
+            const parsed = JSON.parse(slice)
+            if (Array.isArray(parsed)) return slice
+          } catch {
+            break
+          }
+        }
+      }
+    }
   }
-  return undefined
+  return null
 }
 
 function getPrevNonSystemMsgId(messages: ChatMessage[], targetId: string): string | undefined {
@@ -143,12 +209,22 @@ function getPrevNonSystemMsgId(messages: ChatMessage[], targetId: string): strin
 }
 
 function reconcileCursorAfterRemoval(
-  cursorMsgId: string | undefined,
-  remainingMessages: ChatMessage[]
+  prevMessages: ChatMessage[],
+  remainingMessages: ChatMessage[],
+  cursorMsgId: string | undefined
 ): string | undefined {
   if (!cursorMsgId) return undefined
   if (remainingMessages.some((m) => m.id === cursorMsgId)) return cursorMsgId
-  return getLastNonSystemMsgId(remainingMessages)
+  const oldIdx = prevMessages.findIndex((m) => m.id === cursorMsgId)
+  if (oldIdx < 0) return undefined
+  const remainingIds = new Set(remainingMessages.map((m) => m.id))
+  for (let i = oldIdx - 1; i >= 0; i--) {
+    const m = prevMessages[i]
+    if (m.role !== 'system' && remainingIds.has(m.id)) {
+      return m.id
+    }
+  }
+  return undefined
 }
 
 function clearOneShotTarget(requestId: string, reason: Error): boolean {
@@ -187,7 +263,7 @@ function enqueueSaveConversations(conversations: Conversation[]): Promise<void> 
   return saveConvQueue as Promise<void>
 }
 
-function getActiveModel(
+export function getActiveModel(
   providers: ProviderConfig[],
   settings: AppSettings,
   conv?: Conversation,
@@ -251,7 +327,12 @@ export interface AppStore {
     pendingTurnNote?: string
     clearComposerOnSuccess?: boolean
   }
-  composerClearRequest: { id: string; conversationId: string } | null
+  composerClearRequest: {
+    id: string
+    conversationId: string
+    expectedText?: string
+    expectedAttachmentIds?: string[]
+  } | null
   artifact: ArtifactState
   quotedText: string | null
   quotedTextByConv: Record<string, string | null>
@@ -298,7 +379,11 @@ export interface AppStore {
     clearComposerOnSuccess?: boolean
   }) => void
   closeApiSetupModal: () => void
-  requestComposerClear: (conversationId: string) => void
+  requestComposerClear: (
+    conversationId: string,
+    expectedText?: string,
+    expectedAttachmentIds?: string[]
+  ) => void
   clearComposerClearRequest: () => void
   openArtifact: (title: string, language: string, code: string) => void
   closeArtifact: () => void
@@ -350,6 +435,7 @@ export interface AppStore {
   renameConversation: (id: string, title: string) => Promise<void>
   togglePinConversation: (id: string) => Promise<void>
   updateConversationSettings: (id: string, patch: Partial<ConversationSettings>) => Promise<void>
+  setConversationAutoApprove: (id: string, approved: boolean) => Promise<boolean>
   setConversationModel: (id: string, providerId: string, modelId: string) => Promise<void>
 
   upsertMemory: (entry: MemoryEntry) => Promise<void>
@@ -758,6 +844,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
                   enableThinking: false,
                   enableSearch: false
                 },
+                disableLocalMemory: true,
                 webSearchConfig: state.settings.webSearch
               })
               .catch((err) => {
@@ -776,10 +863,34 @@ export const useAppStore = create<AppStore>((set, get) => ({
           }
         })()
           .then(async (res) => {
-            if (!res) return
             if (storeEpoch !== epochAtStart) return
+            if (!res) {
+              set((s) => {
+                const prev = s.memoryTableStatusByConv[conversationId]
+                if (!prev?.busy) return s
+                return {
+                  memoryTableStatusByConv: {
+                    ...s.memoryTableStatusByConv,
+                    [conversationId]: { ...prev, busy: false, message: undefined }
+                  }
+                }
+              })
+              return
+            }
             const cur = get().conversations.find((c) => c.id === conversationId)
-            if (!cur) return
+            if (!cur) {
+              set((s) => {
+                const prev = s.memoryTableStatusByConv[conversationId]
+                if (!prev?.busy) return s
+                return {
+                  memoryTableStatusByConv: {
+                    ...s.memoryTableStatusByConv,
+                    [conversationId]: { ...prev, busy: false, message: undefined }
+                  }
+                }
+              })
+              return
+            }
 
             memoryTableBackoffByConv.delete(conversationId)
             const moreTip = res.hasMore ? `（尚有 ${res.remainingCount} 条待后续处理）` : ''
@@ -853,6 +964,16 @@ export const useAppStore = create<AppStore>((set, get) => ({
           .finally(() => {
             if (storeEpoch === epochAtStart) {
               memoryTableInFlight.delete(conversationId)
+              set((s) => {
+                const prev = s.memoryTableStatusByConv[conversationId]
+                if (!prev?.busy) return s
+                return {
+                  memoryTableStatusByConv: {
+                    ...s.memoryTableStatusByConv,
+                    [conversationId]: { ...prev, busy: false }
+                  }
+                }
+              })
             }
           })
       }
@@ -916,8 +1037,13 @@ export const useAppStore = create<AppStore>((set, get) => ({
                   nextVar.reasoningDurationMs = ev.reasoningDurationMs
                   nextVar.durationMs = ev.durationMs
                   nextVar.firstTokenMs = ev.firstTokenMs
+                  nextVar.toolCalls = finalizeRunningToolCalls(nextVar.toolCalls, '未完成')
                 } else if (ev.type === 'error') {
                   nextVar.error = formattedErr
+                  nextVar.toolCalls = finalizeRunningToolCalls(
+                    nextVar.toolCalls,
+                    formattedErr || '未完成'
+                  )
                 }
 
                 if (variants.length > 0) {
@@ -1046,6 +1172,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
                           enableThinking: false,
                           enableSearch: false
                         },
+                        disableLocalMemory: true,
                         webSearchConfig: latestState.settings.webSearch
                       })
                       .catch((err) => {
@@ -1268,8 +1395,15 @@ export const useAppStore = create<AppStore>((set, get) => ({
         clearComposerOnSuccess: undefined
       }
     }),
-  requestComposerClear: (conversationId) =>
-    set({ composerClearRequest: { id: uid(), conversationId } }),
+  requestComposerClear: (conversationId, expectedText, expectedAttachmentIds) =>
+    set({
+      composerClearRequest: {
+        id: uid(),
+        conversationId,
+        expectedText,
+        expectedAttachmentIds
+      }
+    }),
   clearComposerClearRequest: () => set({ composerClearRequest: null }),
   openArtifact: (title, language, code) =>
     set({
@@ -1298,29 +1432,93 @@ export const useAppStore = create<AppStore>((set, get) => ({
   clearComposerInsert: () => set({ composerInsertRequest: null }),
 
   updateSettings: async (patch) => {
-    const next = { ...get().settings, ...patch }
-    const saved = await getBridge().saveSettings(next)
-    set({ settings: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++settingsSeq
+    set((s) => ({ settings: { ...s.settings, ...patch } }))
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const snapshot = { ...get().settings }
+      const saved = await getBridge().saveSettings(snapshot)
+      if (storeEpoch === epochAtCall && mySeq === settingsSeq) {
+        set({ settings: saved })
+      }
+    }
+    const task = saveSettingsQueue.catch(() => {}).then(run)
+    saveSettingsQueue = task
+    return task
   },
 
   upsertProvider: async (provider) => {
-    const list = [...get().providers]
-    const idx = list.findIndex((p) => p.id === provider.id)
-    if (idx >= 0) list[idx] = provider
-    else list.push(provider)
-    const saved = await getBridge().saveProviders(list)
-    set({ providers: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++providersSeq
+    set((s) => {
+      const list = [...s.providers]
+      const idx = list.findIndex((p) => p.id === provider.id)
+      if (idx >= 0) list[idx] = provider
+      else list.push(provider)
+      return { providers: list }
+    })
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveProviders(get().providers)
+      if (storeEpoch === epochAtCall && mySeq === providersSeq) {
+        set({ providers: saved })
+      }
+    }
+    const task = saveProvidersQueue.catch(() => {}).then(run)
+    saveProvidersQueue = task
+    return task
   },
 
   deleteProvider: async (id) => {
-    const list = get().providers.filter((p) => p.id !== id)
-    const saved = await getBridge().saveProviders(list)
-    set({ providers: saved })
-    if (get().settings.defaultProviderId === id) {
-      const nextDefault = list.find((p) => p.enabled)
+    const epochAtCall = storeEpoch
+    const mySeq = ++providersSeq
+    const hadDefault = get().settings.defaultProviderId === id
+    const hadMemoryTableProvider = get().settings.memoryTableProviderId === id
+    let nextDefault: ProviderConfig | undefined
+    let remappedAnyConv = false
+    set((s) => {
+      const list = s.providers.filter((p) => p.id !== id)
+      nextDefault = list.find((p) => p.enabled && p.models.length > 0) ?? list.find((p) => p.enabled)
+      const convs = s.conversations.map((c) => {
+        if (c.providerId !== id) return c
+        remappedAnyConv = true
+        return {
+          ...c,
+          providerId: nextDefault?.id || undefined,
+          modelId: nextDefault?.models[0]?.id || '',
+          updatedAt: Date.now()
+        }
+      })
+      return {
+        providers: list,
+        ...(remappedAnyConv ? { conversations: convs } : {})
+      }
+    })
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveProviders(get().providers)
+      if (storeEpoch === epochAtCall && mySeq === providersSeq) {
+        set({ providers: saved })
+      }
+    }
+    const task = saveProvidersQueue.catch(() => {}).then(run)
+    saveProvidersQueue = task
+    await task
+    if (remappedAnyConv && storeEpoch === epochAtCall) {
+      await enqueueSaveConversations(get().conversations)
+    }
+    if (storeEpoch === epochAtCall && (hadDefault || hadMemoryTableProvider)) {
       await get().updateSettings({
-        defaultProviderId: nextDefault?.id ?? '',
-        defaultModelId: nextDefault?.models[0]?.id ?? ''
+        ...(hadDefault
+          ? {
+              defaultProviderId: nextDefault?.id ?? '',
+              defaultModelId: nextDefault?.models[0]?.id ?? ''
+            }
+          : {}),
+        ...(hadMemoryTableProvider
+          ? { memoryTableProviderId: undefined, memoryTableModelId: undefined }
+          : {})
       })
     }
   },
@@ -1335,24 +1533,59 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   upsertPreset: async (preset) => {
-    const list = [...get().presets]
-    const idx = list.findIndex((p) => p.id === preset.id)
-    if (idx >= 0) list[idx] = preset
-    else list.unshift(preset)
-    const saved = await getBridge().savePresets(list)
-    set({ presets: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++presetsSeq
+    set((s) => {
+      const list = [...s.presets]
+      const idx = list.findIndex((p) => p.id === preset.id)
+      if (idx >= 0) list[idx] = preset
+      else list.unshift(preset)
+      return { presets: list }
+    })
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().savePresets(get().presets)
+      if (storeEpoch === epochAtCall && mySeq === presetsSeq) {
+        set({ presets: saved })
+      }
+    }
+    const task = savePresetsQueue.catch(() => {}).then(run)
+    savePresetsQueue = task
+    return task
   },
 
   deletePreset: async (id) => {
-    const list = get().presets.filter((p) => p.id !== id)
-    const saved = await getBridge().savePresets(list)
-    set({ presets: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++presetsSeq
+    set((s) => ({ presets: s.presets.filter((p) => p.id !== id) }))
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().savePresets(get().presets)
+      if (storeEpoch === epochAtCall && mySeq === presetsSeq) {
+        set({ presets: saved })
+      }
+    }
+    const task = savePresetsQueue.catch(() => {}).then(run)
+    savePresetsQueue = task
+    return task
   },
 
   togglePinPreset: async (id) => {
-    const list = get().presets.map((p) => (p.id === id ? { ...p, pinned: !p.pinned } : p))
-    const saved = await getBridge().savePresets(list)
-    set({ presets: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++presetsSeq
+    set((s) => ({
+      presets: s.presets.map((p) => (p.id === id ? { ...p, pinned: !p.pinned } : p))
+    }))
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().savePresets(get().presets)
+      if (storeEpoch === epochAtCall && mySeq === presetsSeq) {
+        set({ presets: saved })
+      }
+    }
+    const task = savePresetsQueue.catch(() => {}).then(run)
+    savePresetsQueue = task
+    return task
   },
 
   applyPresetToConversation: async (conversationId, preset, mode = 'all') => {
@@ -1479,18 +1712,41 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   upsertSnippet: async (snippet) => {
-    const list = [...get().snippets]
-    const idx = list.findIndex((s) => s.id === snippet.id)
-    if (idx >= 0) list[idx] = snippet
-    else list.push(snippet)
-    const saved = await getBridge().saveSnippets(list)
-    set({ snippets: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++snippetsSeq
+    set((s) => {
+      const list = [...s.snippets]
+      const idx = list.findIndex((sn) => sn.id === snippet.id)
+      if (idx >= 0) list[idx] = snippet
+      else list.push(snippet)
+      return { snippets: list }
+    })
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveSnippets(get().snippets)
+      if (storeEpoch === epochAtCall && mySeq === snippetsSeq) {
+        set({ snippets: saved })
+      }
+    }
+    const task = saveSnippetsQueue.catch(() => {}).then(run)
+    saveSnippetsQueue = task
+    return task
   },
 
   deleteSnippet: async (id) => {
-    const list = get().snippets.filter((s) => s.id !== id)
-    const saved = await getBridge().saveSnippets(list)
-    set({ snippets: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++snippetsSeq
+    set((s) => ({ snippets: s.snippets.filter((sn) => sn.id !== id) }))
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveSnippets(get().snippets)
+      if (storeEpoch === epochAtCall && mySeq === snippetsSeq) {
+        set({ snippets: saved })
+      }
+    }
+    const task = saveSnippetsQueue.catch(() => {}).then(run)
+    saveSnippetsQueue = task
+    return task
   },
 
   createConversation: async (opts) => {
@@ -1623,12 +1879,21 @@ export const useAppStore = create<AppStore>((set, get) => ({
     })
     await enqueueSaveConversations(next)
     if (hadLocalMemories) {
-      // Filter against the latest memories so concurrent additions are preserved
-      const latestRemaining = get().memories.filter(
-        (m) => !(m.scope === 'conversation' && m.conversationId === id)
-      )
-      const savedMems = await getBridge().saveMemories(latestRemaining)
-      set({ memories: savedMems })
+      const epochAtCall = storeEpoch
+      const mySeq = ++memoriesSeq
+      const run = async () => {
+        if (storeEpoch !== epochAtCall) return
+        const latestRemaining = get().memories.filter(
+          (m) => !(m.scope === 'conversation' && m.conversationId === id)
+        )
+        const savedMems = await getBridge().saveMemories(latestRemaining)
+        if (storeEpoch === epochAtCall && mySeq === memoriesSeq) {
+          set({ memories: savedMems })
+        }
+      }
+      const task = saveMemoriesQueue.catch(() => {}).then(run)
+      saveMemoriesQueue = task
+      await task
     }
   },
 
@@ -1660,6 +1925,40 @@ export const useAppStore = create<AppStore>((set, get) => ({
     await enqueueSaveConversations(next)
   },
 
+  setConversationAutoApprove: async (id, approved) => {
+    const epochAtCall = storeEpoch
+    const bridge = getBridge()
+    let effective = approved
+    if (typeof bridge.setConversationAutoApprove === 'function') {
+      effective = await bridge.setConversationAutoApprove(id, approved)
+      if (storeEpoch !== epochAtCall) return effective
+      set((s) => ({
+        conversations: s.conversations.map((c) =>
+          c.id === id
+            ? {
+                ...c,
+                settings: { ...c.settings, autoApproveAgent: effective },
+                updatedAt: Date.now()
+              }
+            : c
+        )
+      }))
+      return effective
+    }
+    const next = get().conversations.map((c) =>
+      c.id === id
+        ? {
+            ...c,
+            settings: { ...c.settings, autoApproveAgent: effective },
+            updatedAt: Date.now()
+          }
+        : c
+    )
+    set({ conversations: next })
+    await enqueueSaveConversations(next)
+    return effective
+  },
+
   setConversationModel: async (id, providerId, modelId) => {
     const next = get().conversations.map((c) =>
       c.id === id ? { ...c, providerId, modelId, updatedAt: Date.now() } : c
@@ -1669,41 +1968,98 @@ export const useAppStore = create<AppStore>((set, get) => ({
   },
 
   upsertMemory: async (entry) => {
-    const list = [...get().memories]
-    const idx = list.findIndex((m) => m.id === entry.id)
-    if (idx >= 0) list[idx] = entry
-    else list.unshift(entry)
-    const saved = await getBridge().saveMemories(list)
-    set({ memories: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++memoriesSeq
+    set((s) => {
+      const list = [...s.memories]
+      const idx = list.findIndex((m) => m.id === entry.id)
+      if (idx >= 0) list[idx] = entry
+      else list.unshift(entry)
+      return { memories: list }
+    })
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveMemories(get().memories)
+      if (storeEpoch === epochAtCall && mySeq === memoriesSeq) {
+        set({ memories: saved })
+      }
+    }
+    const task = saveMemoriesQueue.catch(() => {}).then(run)
+    saveMemoriesQueue = task
+    return task
   },
 
   addMemoriesBatch: async (entries) => {
     if (entries.length === 0) return
-    const nextMemories = [...entries, ...get().memories]
-    const saved = await getBridge().saveMemories(nextMemories)
-    set({ memories: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++memoriesSeq
+    set((s) => ({ memories: [...entries, ...s.memories] }))
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveMemories(get().memories)
+      if (storeEpoch === epochAtCall && mySeq === memoriesSeq) {
+        set({ memories: saved })
+      }
+    }
+    const task = saveMemoriesQueue.catch(() => {}).then(run)
+    saveMemoriesQueue = task
+    return task
   },
 
   deleteMemory: async (id) => {
-    const list = get().memories.filter((m) => m.id !== id)
-    const saved = await getBridge().saveMemories(list)
-    set({ memories: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++memoriesSeq
+    set((s) => ({ memories: s.memories.filter((m) => m.id !== id) }))
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveMemories(get().memories)
+      if (storeEpoch === epochAtCall && mySeq === memoriesSeq) {
+        set({ memories: saved })
+      }
+    }
+    const task = saveMemoriesQueue.catch(() => {}).then(run)
+    saveMemoriesQueue = task
+    return task
   },
 
   toggleMemoryEnabled: async (id) => {
-    const list = get().memories.map((m) =>
-      m.id === id ? { ...m, enabled: !m.enabled, updatedAt: Date.now() } : m
-    )
-    const saved = await getBridge().saveMemories(list)
-    set({ memories: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++memoriesSeq
+    set((s) => ({
+      memories: s.memories.map((m) =>
+        m.id === id ? { ...m, enabled: !m.enabled, updatedAt: Date.now() } : m
+      )
+    }))
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveMemories(get().memories)
+      if (storeEpoch === epochAtCall && mySeq === memoriesSeq) {
+        set({ memories: saved })
+      }
+    }
+    const task = saveMemoriesQueue.catch(() => {}).then(run)
+    saveMemoriesQueue = task
+    return task
   },
 
   toggleMemoryPinned: async (id) => {
-    const list = get().memories.map((m) =>
-      m.id === id ? { ...m, pinned: !m.pinned, updatedAt: Date.now() } : m
-    )
-    const saved = await getBridge().saveMemories(list)
-    set({ memories: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++memoriesSeq
+    set((s) => ({
+      memories: s.memories.map((m) =>
+        m.id === id ? { ...m, pinned: !m.pinned, updatedAt: Date.now() } : m
+      )
+    }))
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveMemories(get().memories)
+      if (storeEpoch === epochAtCall && mySeq === memoriesSeq) {
+        set({ memories: saved })
+      }
+    }
+    const task = saveMemoriesQueue.catch(() => {}).then(run)
+    saveMemoriesQueue = task
+    return task
   },
 
   extractMemoryCandidatesFromConversation: async (conversationId, scope = 'global') => {
@@ -1769,6 +2125,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
             enableThinking: false,
             enableSearch: false
           },
+          disableLocalMemory: true,
           webSearchConfig: state.settings.webSearch
         })
         .catch((err) => {
@@ -1778,11 +2135,10 @@ export const useAppStore = create<AppStore>((set, get) => ({
         })
     })
 
-    const cleaned = rawOutput.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '')
-    const match = cleaned.match(/\[[\s\S]*\]/)
+    const jsonArrayStr = extractFirstJsonArray(rawOutput)
     let parsed: Array<{ title?: string; category?: string; content?: string }> = []
-    if (match) {
-      parsed = JSON.parse(match[0]) as Array<{ title?: string; category?: string; content?: string }>
+    if (jsonArrayStr) {
+      parsed = JSON.parse(jsonArrayStr) as Array<{ title?: string; category?: string; content?: string }>
     }
     const validCategories: MemoryCategory[] = ['fact', 'preference', 'project', 'character', 'rule']
     const now = Date.now()
@@ -1869,7 +2225,9 @@ export const useAppStore = create<AppStore>((set, get) => ({
       if (c.id !== conversationId) return c
       const nextCursor =
         prev.kind === 'ai'
-          ? reconcileCursorAfterRemoval(prev.cursorMsgId, c.messages)
+          ? prev.cursorMsgId && c.messages.some((m) => m.id === prev.cursorMsgId)
+            ? prev.cursorMsgId
+            : undefined
           : c.memoryTableCursorMsgId
       return {
         ...c,
@@ -1996,6 +2354,7 @@ export const useAppStore = create<AppStore>((set, get) => ({
               enableThinking: false,
               enableSearch: false
             },
+            disableLocalMemory: true,
             webSearchConfig: state.settings.webSearch
           })
           .catch((err) => {
@@ -2111,6 +2470,7 @@ ${prompt}
             enableThinking: false,
             enableSearch: false
           },
+          disableLocalMemory: true,
           webSearchConfig: state.settings.webSearch
         })
         .catch((err) => {
@@ -2208,6 +2568,7 @@ ${prompt}
                   enableThinking: false,
                   enableSearch: false
                 },
+                disableLocalMemory: true,
                 webSearchConfig: state.settings.webSearch
               })
               .catch((err) => {
@@ -2351,6 +2712,7 @@ ${prompt}
                   enableThinking: false,
                   enableSearch: false
                 },
+                disableLocalMemory: true,
                 webSearchConfig: state.settings.webSearch
               })
               .catch((err) => {
@@ -2491,6 +2853,7 @@ ${prompt}
                 enableThinking: false,
                 enableSearch: false
               },
+              disableLocalMemory: true,
               webSearchConfig: state.settings.webSearch
             })
             .catch((err) => {
@@ -2525,8 +2888,9 @@ ${prompt}
             ...c,
             messages: nextMessages,
             memoryTableCursorMsgId: reconcileCursorAfterRemoval(
-              c.memoryTableCursorMsgId,
-              nextMessages
+              c.messages,
+              nextMessages,
+              c.memoryTableCursorMsgId
             ),
             updatedAt: Date.now()
           }
@@ -2625,8 +2989,15 @@ ${prompt}
       }
     }))
 
+    const epochAtStart = storeEpoch
+    const activePreset = conv.settings.presetId
+      ? state.presets.find((p) => p.id === conv.settings.presetId)
+      : undefined
     try {
       await enqueueSaveConversations(nextConvs)
+      if (storeEpoch !== epochAtStart || !streamTargets.has(requestId)) {
+        return { ok: false, error: '请求已取消' }
+      }
       await getBridge().startChatStream({
         requestId,
         conversationId,
@@ -2638,9 +3009,13 @@ ${prompt}
           ? state.settings.globalSystemPrompt
           : '',
         turnNote: opts?.turnNote?.trim() || undefined,
+        assistantName: activePreset?.name,
         memoryTables: conv.memoryTables,
         webSearchConfig: state.settings.webSearch
       })
+      if (storeEpoch !== epochAtStart || !streamTargets.has(requestId)) {
+        return { ok: false, error: '请求已取消' }
+      }
       // Clear quotedText only after stream launch succeeds
       set((s) => {
         const nextQuoted = { ...s.quotedTextByConv }
@@ -2652,6 +3027,9 @@ ${prompt}
       })
       return { ok: true }
     } catch (err) {
+      if (storeEpoch !== epochAtStart) {
+        return { ok: false, error: '请求已取消' }
+      }
       const msg = formatStreamError(err instanceof Error ? err.message : String(err))
       streamTargets.delete(requestId)
       autoTitleTargets.delete(requestId)
@@ -2673,7 +3051,16 @@ ${prompt}
                       ? {
                           ...m,
                           error: msg,
-                          variants: m.variants?.map((v, i) => (i === 0 ? { ...v, error: msg } : v))
+                          toolCalls: finalizeRunningToolCalls(m.toolCalls, msg),
+                          variants: m.variants?.map((v, i) =>
+                            i === 0
+                              ? {
+                                  ...v,
+                                  error: msg,
+                                  toolCalls: finalizeRunningToolCalls(v.toolCalls, msg)
+                                }
+                              : v
+                          )
                         }
                       : m
                   )
@@ -2691,20 +3078,56 @@ ${prompt}
     const active = get().streamingByConv[conversationId]
     if (!active) return
     const reqId = active.requestId
-    // Remove targets & approvals synchronously before awaiting IPC abort
-    streamTargets.delete(reqId)
-    autoTitleTargets.delete(reqId)
-    clearPendingStreamChunk(reqId)
+    const target = streamTargets.get(reqId)
+    const variantIdx = target && target.kind === 'chat' ? target.variantIndex : undefined
+    // Transition any still-running tool calls to cancelled before removing target
     set((s) => {
       const next = { ...s.streamingByConv }
       if (next[conversationId]?.requestId === reqId) {
         delete next[conversationId]
       }
+      const nextConvs = s.conversations.map((c) => {
+        if (c.id !== conversationId) return c
+        let convChanged = false
+        const msgs = c.messages.map((m) => {
+          if (m.id !== active.messageId) return m
+          const updated = { ...m }
+          let msgChanged = false
+          const finalizedTop = finalizeRunningToolCalls(updated.toolCalls, '操作已取消')
+          if (finalizedTop !== updated.toolCalls) {
+            updated.toolCalls = finalizedTop
+            msgChanged = true
+          }
+          if (updated.variants && updated.variants.length > 0) {
+            const nextVariants = updated.variants.map((v, idx) => {
+              if (variantIdx !== undefined && idx !== variantIdx) return v
+              const finalizedVar = finalizeRunningToolCalls(v.toolCalls, '操作已取消')
+              if (finalizedVar !== v.toolCalls) {
+                msgChanged = true
+                return { ...v, toolCalls: finalizedVar }
+              }
+              return v
+            })
+            if (msgChanged) updated.variants = nextVariants
+          }
+          if (msgChanged) {
+            convChanged = true
+            return updated
+          }
+          return m
+        })
+        return convChanged ? { ...c, messages: msgs, updatedAt: Date.now() } : c
+      })
       return {
+        conversations: nextConvs,
         streamingByConv: next,
         pendingApprovals: s.pendingApprovals.filter((a) => a.requestId !== reqId)
       }
     })
+    // Remove targets & approvals synchronously before awaiting IPC abort
+    streamTargets.delete(reqId)
+    autoTitleTargets.delete(reqId)
+    clearPendingStreamChunk(reqId)
     try {
       await getBridge().abortChatStream(reqId)
     } catch {
@@ -2725,8 +3148,13 @@ ${prompt}
     if (targetIdx < 0) return
 
     const resolved = getActiveModel(state.providers, state.settings, conv, overrideModel)
-    if (!resolved.provider || !resolved.modelId) {
-      throw new Error('当前没有可用的模型服务商')
+    if (!resolved.provider || !resolved.modelId || providerNeedsApiKey(resolved.provider)) {
+      get().openApiSetupModal({ conversationId })
+      throw new Error(
+        !resolved.provider || !resolved.modelId
+          ? '当前没有可用的模型服务商，请先配置 API 令牌'
+          : `「${resolved.provider.name}」尚未填写 API 令牌，请先填写令牌或新建第三方 API`
+      )
     }
 
     const historyToSend = conv.messages.slice(0, targetIdx)
@@ -2803,8 +3231,15 @@ ${prompt}
       }
     }))
 
+    const epochAtStart = storeEpoch
+    const activePreset = conv.settings.presetId
+      ? state.presets.find((p) => p.id === conv.settings.presetId)
+      : undefined
     try {
       await enqueueSaveConversations(nextConvs)
+      if (storeEpoch !== epochAtStart || !streamTargets.has(requestId)) {
+        return
+      }
       await getBridge().startChatStream({
         requestId,
         conversationId,
@@ -2815,10 +3250,14 @@ ${prompt}
         globalSystemPrompt: state.settings.useGlobalSystemPrompt
           ? state.settings.globalSystemPrompt
           : '',
+        assistantName: activePreset?.name,
         memoryTables: conv.memoryTables,
         webSearchConfig: state.settings.webSearch
       })
     } catch (err) {
+      if (storeEpoch !== epochAtStart) {
+        return
+      }
       const msg = formatStreamError(err instanceof Error ? err.message : String(err))
       streamTargets.delete(requestId)
       autoTitleTargets.delete(requestId)
@@ -2840,8 +3279,15 @@ ${prompt}
                       ? {
                           ...m,
                           error: msg,
+                          toolCalls: finalizeRunningToolCalls(m.toolCalls, msg),
                           variants: m.variants?.map((v, i) =>
-                            i === targetVariantIndex ? { ...v, error: msg } : v
+                            i === targetVariantIndex
+                              ? {
+                                  ...v,
+                                  error: msg,
+                                  toolCalls: finalizeRunningToolCalls(v.toolCalls, msg)
+                                }
+                              : v
                           )
                         }
                       : m
@@ -2856,6 +3302,22 @@ ${prompt}
   },
 
   editAndResendMessage: async (conversationId, userMessageId, newContent) => {
+    const preState = get()
+    const preConv = preState.conversations.find((c) => c.id === conversationId)
+    if (!preConv) return
+    const preIdx = preConv.messages.findIndex((m) => m.id === userMessageId)
+    if (preIdx < 0) return
+
+    const { provider, modelId } = getActiveModel(preState.providers, preState.settings, preConv)
+    if (!provider || !modelId || providerNeedsApiKey(provider)) {
+      get().openApiSetupModal({ conversationId })
+      throw new Error(
+        !provider || !modelId
+          ? '当前没有可用的模型服务商，请先配置 API 令牌'
+          : `「${provider.name}」尚未填写 API 令牌，请先填写令牌或新建第三方 API`
+      )
+    }
+
     if (get().streamingByConv[conversationId]) {
       await get().stopStreaming(conversationId)
     }
@@ -2865,11 +3327,6 @@ ${prompt}
     const idx = conv.messages.findIndex((m) => m.id === userMessageId)
     if (idx < 0) return
 
-    const { provider, modelId } = getActiveModel(state.providers, state.settings, conv)
-    if (!provider || !modelId) {
-      throw new Error('当前没有可用的模型服务商，无法重新发送')
-    }
-
     const kept = conv.messages.slice(0, idx)
     const original = conv.messages[idx]
     const nextConvs = state.conversations.map((c) =>
@@ -2877,7 +3334,11 @@ ${prompt}
         ? {
             ...c,
             messages: kept,
-            memoryTableCursorMsgId: reconcileCursorAfterRemoval(c.memoryTableCursorMsgId, kept),
+            memoryTableCursorMsgId: reconcileCursorAfterRemoval(
+              c.messages,
+              kept,
+              c.memoryTableCursorMsgId
+            ),
             updatedAt: Date.now()
           }
         : c
@@ -2935,7 +3396,11 @@ ${prompt}
       return {
         ...c,
         messages: remaining,
-        memoryTableCursorMsgId: reconcileCursorAfterRemoval(c.memoryTableCursorMsgId, remaining),
+        memoryTableCursorMsgId: reconcileCursorAfterRemoval(
+          c.messages,
+          remaining,
+          c.memoryTableCursorMsgId
+        ),
         updatedAt: Date.now()
       }
     })
@@ -3011,35 +3476,67 @@ ${prompt}
   },
 
   upsertMCPServer: async (server) => {
-    const list = [...get().mcpServers]
-    const idx = list.findIndex((s) => s.id === server.id)
-    if (idx >= 0) list[idx] = server
-    else list.push(server)
-    const saved = await getBridge().saveMCPServers(list)
-    set({ mcpServers: saved })
+    const epochAtCall = storeEpoch
+    const mySeq = ++mcpServersSeq
+    set((s) => {
+      const list = [...s.mcpServers]
+      const idx = list.findIndex((item) => item.id === server.id)
+      if (idx >= 0) list[idx] = server
+      else list.push(server)
+      return { mcpServers: list }
+    })
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveMCPServers(get().mcpServers)
+      if (storeEpoch === epochAtCall && mySeq === mcpServersSeq) {
+        set({ mcpServers: saved })
+      }
+    }
+    const task = saveMCPServersQueue.catch(() => {}).then(run)
+    saveMCPServersQueue = task
+    return task
   },
 
   deleteMCPServer: async (id) => {
+    const epochAtCall = storeEpoch
     await getBridge().disconnectMCPServer(id).catch(() => undefined)
-    const list = get().mcpServers.filter((s) => s.id !== id)
-    const saved = await getBridge().saveMCPServers(list)
-    const nextConvs = get().conversations.map((c) =>
-      c.settings.mcpServerIds?.includes(id)
-        ? {
-            ...c,
-            settings: {
-              ...c.settings,
-              mcpServerIds: c.settings.mcpServerIds.filter((m) => m !== id)
-            }
-          }
-        : c
-    )
+    if (storeEpoch !== epochAtCall) return
+    const mySeq = ++mcpServersSeq
+    let updatedConvs = false
     set((s) => {
+      const list = s.mcpServers.filter((srv) => srv.id !== id)
+      const nextConvs = s.conversations.map((c) => {
+        if (!c.settings.mcpServerIds?.includes(id)) return c
+        updatedConvs = true
+        return {
+          ...c,
+          settings: {
+            ...c.settings,
+            mcpServerIds: c.settings.mcpServerIds.filter((m) => m !== id)
+          }
+        }
+      })
       const nextStatuses = { ...s.mcpStatuses }
       delete nextStatuses[id]
-      return { mcpServers: saved, mcpStatuses: nextStatuses, conversations: nextConvs }
+      return {
+        mcpServers: list,
+        mcpStatuses: nextStatuses,
+        ...(updatedConvs ? { conversations: nextConvs } : {})
+      }
     })
-    await enqueueSaveConversations(nextConvs).catch(() => {})
+    const run = async () => {
+      if (storeEpoch !== epochAtCall) return
+      const saved = await getBridge().saveMCPServers(get().mcpServers)
+      if (storeEpoch === epochAtCall && mySeq === mcpServersSeq) {
+        set({ mcpServers: saved })
+      }
+    }
+    const task = saveMCPServersQueue.catch(() => {}).then(run)
+    saveMCPServersQueue = task
+    await task
+    if (updatedConvs && storeEpoch === epochAtCall) {
+      await enqueueSaveConversations(get().conversations).catch(() => {})
+    }
   },
 
   connectMCPServer: async (server) => {

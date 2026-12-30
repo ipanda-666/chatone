@@ -27,6 +27,7 @@ export function registerPwaServiceWorker(opts: {
     return noop
   }
 
+  const hadControllerRef = { value: Boolean(navigator.serviceWorker.controller) }
   let registration: ServiceWorkerRegistration | null = null
   let refreshing = false
   let disposed = false
@@ -52,6 +53,11 @@ export function registerPwaServiceWorker(opts: {
   }
 
   const onControllerChange = () => {
+    if (!hadControllerRef.value) {
+      // First-time SW activation claiming an uncontrolled client; avoid forced reload mid-interaction
+      hadControllerRef.value = true
+      return
+    }
     if (refreshing) return
     refreshing = true
     window.location.reload()

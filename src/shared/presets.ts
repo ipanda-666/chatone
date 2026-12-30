@@ -135,8 +135,19 @@ const LEGACY_BUILTIN_MODEL_IDS: Record<string, Set<string>> = {
 export function providerNeedsApiKey(provider?: ProviderConfig): boolean {
   if (!provider) return true
   if (provider.protocol === 'ollama') return false
-  if (provider.id === 'lmstudio' && /^https?:\/\/(127\.0\.0\.1|localhost)/i.test(provider.baseUrl || '')) {
-    return false
+  if (provider.id === 'lmstudio' && provider.baseUrl) {
+    try {
+      const url = new URL(provider.baseUrl)
+      const host = url.hostname.toLowerCase()
+      if (
+        (url.protocol === 'http:' || url.protocol === 'https:') &&
+        (host === '127.0.0.1' || host === 'localhost' || host === '::1' || host === '[::1]')
+      ) {
+        return false
+      }
+    } catch {
+      // fall through to require apiKey
+    }
   }
   return !provider.apiKey?.trim()
 }
@@ -152,12 +163,24 @@ export function upgradeBuiltinProviderModels(providers: ProviderConfig[]): {
     const builtin = BUILTIN_PROVIDERS.find((b) => b.id === p.id)
     if (!legacySet || !builtin) return p
     if (p.models.length === 0) return p
+    const currentIds = new Set(builtin.models.map((m) => m.id))
     const allLegacy = p.models.every((m) => legacySet.has(m.id))
-    if (!allLegacy) return p
+    const hasObsoleteLegacy = p.models.some((m) => !currentIds.has(m.id))
+    if (!allLegacy || !hasObsoleteLegacy) return p
+    const existingById = new Map(p.models.map((m) => [m.id, m]))
     changed = true
     return {
       ...p,
-      models: builtin.models.map((m) => ({ ...m, capabilities: m.capabilities ? { ...m.capabilities } : undefined }))
+      models: builtin.models.map((m) => {
+        const existing = existingById.get(m.id)
+        if (existing) {
+          return {
+            ...existing,
+            capabilities: existing.capabilities ? { ...existing.capabilities } : undefined
+          }
+        }
+        return { ...m, capabilities: m.capabilities ? { ...m.capabilities } : undefined }
+      })
     }
   })
   return { providers: next, changed }

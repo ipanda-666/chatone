@@ -82,8 +82,37 @@ const FORBIDDEN_STATIC_TAGS = new Set([
   'link',
   'template',
   'portal',
-  'foreignobject'
+  'foreignobject',
+  'animate',
+  'set',
+  'animatetransform',
+  'animatemotion',
+  'mpath'
 ])
+
+function hashString(input: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return `${(h >>> 0).toString(36)}-${input.length}`
+}
+
+function detectExternalImages(rawHtml: string): boolean {
+  if (!rawHtml) return false
+  if (/url\(\s*["']?(?:https?:|\/\/)/i.test(rawHtml)) return true
+  if (/<(?:img|source|video|image)\b[^>]*\bsrc\s*=\s*["']?(?:https?:|\/\/)/i.test(rawHtml)) {
+    return true
+  }
+  const srcsetRe = /\bsrcset\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi
+  let m: RegExpExecArray | null
+  while ((m = srcsetRe.exec(rawHtml)) !== null) {
+    const val = m[1] ?? m[2] ?? m[3] ?? ''
+    if (/(?:^|[\s,])(?:https?:|\/\/)/i.test(val)) return true
+  }
+  return false
+}
 
 const URL_ATTRS = new Set([
   'href',
@@ -107,6 +136,31 @@ function isDangerousUrlValue(rawValue: string): boolean {
   )
 }
 
+function sanitizeElementAttrs(el: Element): void {
+  const attrs = Array.from(el.attributes)
+  for (const attr of attrs) {
+    const name = attr.name.toLowerCase()
+    if (name.startsWith('on') || name === 'srcdoc') {
+      el.removeAttribute(attr.name)
+      continue
+    }
+    if (URL_ATTRS.has(name) && isDangerousUrlValue(attr.value)) {
+      el.removeAttribute(attr.name)
+      continue
+    }
+    if (name === 'srcset') {
+      const candidates = attr.value.split(',')
+      if (candidates.some((item) => isDangerousUrlValue(item))) {
+        el.removeAttribute(attr.name)
+        continue
+      }
+    }
+    if (name === 'style' && /expression\s*\(|javascript:|vbscript:|behavior\s*:/i.test(attr.value)) {
+      el.removeAttribute(attr.name)
+    }
+  }
+}
+
 function sanitizeDomNode(node: Node): void {
   const children = Array.from(node.childNodes)
   for (const child of children) {
@@ -126,28 +180,7 @@ function sanitizeDomNode(node: Node): void {
       continue
     }
 
-    const attrs = Array.from(el.attributes)
-    for (const attr of attrs) {
-      const name = attr.name.toLowerCase()
-      if (name.startsWith('on') || name === 'srcdoc') {
-        el.removeAttribute(attr.name)
-        continue
-      }
-      if (URL_ATTRS.has(name) && isDangerousUrlValue(attr.value)) {
-        el.removeAttribute(attr.name)
-        continue
-      }
-      if (name === 'srcset') {
-        const candidates = attr.value.split(',')
-        if (candidates.some((item) => isDangerousUrlValue(item))) {
-          el.removeAttribute(attr.name)
-          continue
-        }
-      }
-      if (name === 'style' && /expression\s*\(|javascript:|vbscript:|behavior\s*:/i.test(attr.value)) {
-        el.removeAttribute(attr.name)
-      }
-    }
+    sanitizeElementAttrs(el)
 
     if (tag === 'style' && el.textContent) {
       el.textContent = el.textContent
@@ -161,19 +194,41 @@ function sanitizeDomNode(node: Node): void {
   }
 }
 
+function stripLeadingComments(doc: Document): void {
+  for (const child of Array.from(doc.childNodes)) {
+    if (child.nodeType === Node.COMMENT_NODE) {
+      child.parentNode?.removeChild(child)
+    }
+  }
+  for (const child of Array.from(doc.documentElement.childNodes)) {
+    if (child === doc.head) break
+    if (child.nodeType === Node.COMMENT_NODE) {
+      child.parentNode?.removeChild(child)
+    }
+  }
+}
+
 function stripDangerousHtml(raw: string, hasFullDoc: boolean): string {
   if (typeof DOMParser === 'undefined') {
     return ''
   }
   const parser = new DOMParser()
   const doc = parser.parseFromString(raw, 'text/html')
-  sanitizeDomNode(doc.head)
-  sanitizeDomNode(doc.body)
+  stripLeadingComments(doc)
+  sanitizeElementAttrs(doc.documentElement)
+  if (doc.head) {
+    sanitizeElementAttrs(doc.head)
+    sanitizeDomNode(doc.head)
+  }
+  if (doc.body) {
+    sanitizeElementAttrs(doc.body)
+    sanitizeDomNode(doc.body)
+  }
   if (hasFullDoc) {
     const doctype = doc.doctype ? `<!doctype ${doc.doctype.name}>\n` : '<!doctype html>\n'
     return `${doctype}${doc.documentElement.outerHTML}`
   }
-  return `${doc.head.innerHTML}${doc.body.innerHTML}`
+  return `${doc.head?.innerHTML ?? ''}${doc.body?.innerHTML ?? ''}`
 }
 
 function estimateStaticCardHeight(rawHtml: string): number {
@@ -205,10 +260,11 @@ function buildInlineSrcDoc(
   const hasFullDoc = /<!doctype|<html[\s>]/i.test(rawHtml)
   const cleaned = allowScripts ? rawHtml : stripDangerousHtml(rawHtml, hasFullDoc)
 
-  const imgSrc = allowExternalImages ? `'self' data: blob: https: http:` : `'self' data: blob:`
-  const csp = allowScripts
-    ? `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' data:; script-src 'unsafe-inline'; img-src ${imgSrc}; font-src data:;">`
-    : `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline' data:; script-src 'none'; img-src ${imgSrc}; font-src data:;">`
+  const imgSrc = allowExternalImages ? `data: blob: https: http:` : `data: blob:`
+  const cspContent = allowScripts
+    ? `default-src 'none'; style-src 'unsafe-inline' data:; script-src 'unsafe-inline'; img-src ${imgSrc}; font-src data:; base-uri 'none'; form-action 'none';`
+    : `default-src 'none'; style-src 'unsafe-inline' data:; script-src 'none'; img-src ${imgSrc}; font-src data:; base-uri 'none'; form-action 'none';`
+  const csp = `<meta http-equiv="Content-Security-Policy" content="${cspContent}">`
 
   const safeBgApp = escapeCssValue(tokens.bgApp)
   const safeSurface = escapeCssValue(tokens.surface)
@@ -221,8 +277,7 @@ function buildInlineSrcDoc(
   const safeAccentHover = escapeCssValue(tokens.accentHover)
   const safeAccentSoft = escapeCssValue(tokens.accentSoft)
 
-  const baseStyle = `
-    <style data-chatone-base>
+  const baseStyleCss = `
       :root {
         color-scheme: ${tokens.isDark ? 'dark' : 'light'};
         --bg-app: ${safeBgApp};
@@ -265,21 +320,76 @@ function buildInlineSrcDoc(
       }
       img { max-width: 100%; height: auto; }
       button[data-chatone-send], button[data-chatone-fill] { cursor: pointer; }
-    </style>
   `
+  const baseStyle = `<style data-chatone-base>${baseStyleCss}</style>`
 
-  const runtimeBridgeScript = allowScripts
-    ? `<script>
+  const runtimeBridgeCode = `
         (function(){
           var id = ${JSON.stringify(frameId)};
-          function sendHeight() {
+          var lastSent = 0;
+          var lastSentAt = 0;
+          var growthStreak = 0;
+          var lastInteractionAt = 0;
+          var scheduled = false;
+          var frozenByLoop = false;
+          function markInteraction() {
+            growthStreak = 0;
+            frozenByLoop = false;
+            lastInteractionAt = Date.now();
+          }
+          function measureHeight() {
             var root = document.getElementById('chatone-card-root') || document.body;
-            var h = Math.max(
-              root ? root.scrollHeight : 0,
-              document.body ? document.body.scrollHeight : 0,
-              document.documentElement ? document.documentElement.scrollHeight : 0
-            );
-            parent.postMessage({ type: 'chatone-frame-height', id: id, height: h }, '*');
+            var rootH = root ? Math.ceil(root.scrollHeight) : 0;
+            var bodyH = document.body ? Math.ceil(document.body.scrollHeight) : 0;
+            var docH = document.documentElement ? Math.ceil(document.documentElement.scrollHeight) : 0;
+            var vh = window.innerHeight || 0;
+            // Avoid 100vh feedback when documentElement merely matches viewport height
+            if (root && rootH > 0 && docH > rootH + 8 && Math.abs(docH - vh) <= 4) {
+              return Math.max(rootH, bodyH > rootH + 8 && Math.abs(bodyH - vh) <= 4 ? rootH : bodyH);
+            }
+            return Math.max(rootH, bodyH, docH);
+          }
+          function sendHeightNow() {
+            scheduled = false;
+            try {
+              var h = measureHeight();
+              if (!isFinite(h) || h <= 0) return;
+              h = Math.max(48, Math.min(2400, h));
+              var now = Date.now();
+              if (h === lastSent) return;
+              if (h > lastSent && lastSent > 0) {
+                var vh = window.innerHeight || 0;
+                var sinceSend = now - lastSentAt;
+                var sinceInteract = now - lastInteractionAt;
+                var viewportDriven = Math.abs(h - vh) <= 48 || Math.abs(vh - lastSent) <= 8;
+                if (sinceSend < 700 && sinceInteract > 400 && viewportDriven) {
+                  growthStreak++;
+                  if (growthStreak >= 4) {
+                    frozenByLoop = true;
+                    return;
+                  }
+                } else if (sinceSend >= 1000 || sinceInteract <= 400) {
+                  growthStreak = 0;
+                  frozenByLoop = false;
+                }
+                if (frozenByLoop) return;
+              } else if (h < lastSent) {
+                growthStreak = 0;
+                frozenByLoop = false;
+              }
+              lastSent = h;
+              lastSentAt = now;
+              parent.postMessage({ type: 'chatone-frame-height', id: id, height: h }, '*');
+            } catch (e) {}
+          }
+          function sendHeight() {
+            if (scheduled) return;
+            scheduled = true;
+            if (typeof requestAnimationFrame === 'function') {
+              requestAnimationFrame(sendHeightNow);
+            } else {
+              setTimeout(sendHeightNow, 16);
+            }
           }
           function dispatchCardAction(action, text) {
             if (typeof text !== 'string' || !text.trim()) return;
@@ -289,9 +399,10 @@ function buildInlineSrcDoc(
             send: function(text) { dispatchCardAction('send', String(text || '')); },
             fill: function(text) { dispatchCardAction('fill', String(text || '')); },
             copy: function(text) { dispatchCardAction('copy', String(text || '')); },
-            resize: sendHeight
+            resize: sendHeightNow
           };
           document.addEventListener('click', function(ev) {
+            markInteraction();
             var el = ev.target && ev.target.closest ? ev.target.closest('[data-chatone-send],[data-chatone-fill]') : null;
             if (!el) return;
             var sendVal = el.getAttribute('data-chatone-send');
@@ -306,33 +417,60 @@ function buildInlineSrcDoc(
               dispatchCardAction('fill', fillVal || el.textContent || '');
             }
           });
+          document.addEventListener('input', markInteraction, true);
+          document.addEventListener('change', markInteraction, true);
+          document.addEventListener('keydown', markInteraction, true);
           if (typeof ResizeObserver !== 'undefined') {
             var ro = new ResizeObserver(sendHeight);
-            ro.observe(document.documentElement);
+            if (document.documentElement) ro.observe(document.documentElement);
             if (document.body) ro.observe(document.body);
           }
           if (typeof MutationObserver !== 'undefined') {
             var mo = new MutationObserver(sendHeight);
-            mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+            if (document.documentElement) {
+              mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true });
+            }
           }
           window.addEventListener('transitionend', sendHeight);
-          window.addEventListener('load', sendHeight);
-          setTimeout(sendHeight, 30);
-          setTimeout(sendHeight, 160);
-          setTimeout(sendHeight, 450);
+          window.addEventListener('load', sendHeightNow);
+          if (document.readyState !== 'loading') {
+            setTimeout(sendHeightNow, 0);
+          } else {
+            document.addEventListener('DOMContentLoaded', sendHeightNow);
+          }
+          setTimeout(sendHeightNow, 30);
+          setTimeout(sendHeightNow, 160);
+          setTimeout(sendHeightNow, 450);
         })();
-      </script>`
-    : ''
+  `
+  const runtimeBridgeScript = allowScripts ? `<script>${runtimeBridgeCode}</script>` : ''
 
-  if (hasFullDoc) {
-    if (/<head\b[^>]*>/i.test(cleaned)) {
-      const injected = cleaned.replace(
-        /<head\b([^>]*)>/i,
-        (_match, attrs: string) => `<head${attrs}>${csp}${baseStyle}`
-      )
-      return `${injected}${runtimeBridgeScript}`
+  if (hasFullDoc && typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(cleaned, 'text/html')
+    stripLeadingComments(doc)
+    if (!doc.head) {
+      const head = doc.createElement('head')
+      doc.documentElement.insertBefore(head, doc.documentElement.firstChild)
     }
-    return `${csp}${baseStyle}${cleaned}${runtimeBridgeScript}`
+    const baseStyleEl = doc.createElement('style')
+    baseStyleEl.setAttribute('data-chatone-base', '')
+    baseStyleEl.textContent = baseStyleCss
+    doc.head.insertBefore(baseStyleEl, doc.head.firstChild)
+
+    const metaEl = doc.createElement('meta')
+    metaEl.setAttribute('http-equiv', 'Content-Security-Policy')
+    metaEl.setAttribute('content', cspContent)
+    doc.head.insertBefore(metaEl, doc.head.firstChild)
+
+    if (allowScripts) {
+      if (!doc.body) {
+        doc.documentElement.appendChild(doc.createElement('body'))
+      }
+      const scriptEl = doc.createElement('script')
+      scriptEl.textContent = runtimeBridgeCode
+      doc.body.appendChild(scriptEl)
+    }
+    return `<!doctype html>\n${doc.documentElement.outerHTML}`
   }
 
   return `<!doctype html>
@@ -398,10 +536,7 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
   const isCollapsed = defaultCollapsed && !manualExpanded
   const hasScripts = useMemo(() => hasInteractiveHtmlFeatures(html), [html])
   const hasDeclarativeActions = useMemo(() => /data-chatone-(?:send|fill)\b/i.test(html), [html])
-  const hasExternalImages = useMemo(
-    () => /<(?:img|source)\b[^>]*\bsrc\s*=\s*["']?https?:|url\(\s*["']?https?:/i.test(html),
-    [html]
-  )
+  const hasExternalImages = useMemo(() => detectExternalImages(html), [html])
   const estimatedStaticHeight = useMemo(() => estimateStaticCardHeight(html), [html])
   const frameHeight = scriptsEnabled
     ? scriptFrameHeight
@@ -436,6 +571,9 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
         : buildInlineSrcDoc(html, hostTokens, scriptsEnabled, allowExternalImages, frameId),
     [isCollapsed, html, hostTokens, scriptsEnabled, allowExternalImages, frameId]
   )
+  const srcDocRef = useRef(srcDoc)
+  srcDocRef.current = srcDoc
+  const srcDocHash = useMemo(() => hashString(srcDoc), [srcDoc])
 
   const showToastMsg = (msg: string) => {
     setActionToast(msg)
@@ -470,6 +608,14 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
       return
     }
     if (action === 'copy') {
+      if (readOnlyPreview) {
+        showToastMsg('沙盒预览模式下已拦截剪贴板写入')
+        return
+      }
+      const preview = text.length > 200 ? `${text.slice(0, 200)}...` : text
+      if (typeof window !== 'undefined' && !window.confirm(`卡片请求复制以下内容到剪贴板：\n\n${preview}`)) {
+        return
+      }
       void navigator.clipboard
         .writeText(text)
         .then(() => showToastMsg('已复制'))
@@ -498,9 +644,9 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
       })
   }
 
-  // Listen to height & action messages from sandboxed script iframe
+  // Listen to sandbox ready handshake, height & action messages from sandboxed script iframe
   useEffect(() => {
-    if (!scriptsEnabled || showSource) return
+    if (!scriptsEnabled || showSource || isCollapsed) return
     const onMsg = (ev: MessageEvent) => {
       if (ev.source !== iframeRef.current?.contentWindow) return
       const data = ev.data as {
@@ -511,6 +657,13 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
         text?: string
       } | null
       if (!data || data.id !== frameId) return
+      if (data.type === 'chatone-sandbox-ready') {
+        iframeRef.current?.contentWindow?.postMessage(
+          { type: 'chatone-sandbox-render', id: frameId, html: srcDocRef.current },
+          '*'
+        )
+        return
+      }
       if (
         data.type === 'chatone-frame-height' &&
         typeof data.height === 'number' &&
@@ -528,7 +681,7 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
     }
     window.addEventListener('message', onMsg)
     return () => window.removeEventListener('message', onMsg)
-  }, [scriptsEnabled, frameId, showSource])
+  }, [scriptsEnabled, frameId, showSource, isCollapsed])
 
   const startStaticResize = (e: React.PointerEvent<HTMLDivElement>) => {
     e.preventDefault()
@@ -769,14 +922,27 @@ export const InlineHtmlCard: React.FC<InlineHtmlCardProps> = ({
         </pre>
       ) : (
         <>
-          <iframe
-            ref={iframeRef}
-            title={label}
-            srcDoc={srcDoc}
-            sandbox={scriptsEnabled ? 'allow-scripts' : ''}
-            style={{ height: `${frameHeight}px` }}
-            className="block w-full border-0 bg-transparent"
-          />
+          {scriptsEnabled ? (
+            <iframe
+              ref={iframeRef}
+              key={`sandbox-${srcDocHash}`}
+              title={label}
+              src={`./sandbox.html?id=${encodeURIComponent(frameId)}`}
+              sandbox="allow-scripts"
+              style={{ height: `${frameHeight}px` }}
+              className="block w-full border-0 bg-transparent"
+            />
+          ) : (
+            <iframe
+              ref={iframeRef}
+              key="static"
+              title={label}
+              srcDoc={srcDoc}
+              sandbox=""
+              style={{ height: `${frameHeight}px` }}
+              className="block w-full border-0 bg-transparent"
+            />
+          )}
           {!scriptsEnabled && (
             <div
               onPointerDown={startStaticResize}

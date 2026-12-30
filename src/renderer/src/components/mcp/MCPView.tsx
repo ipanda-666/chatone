@@ -17,7 +17,7 @@ import {
 } from 'lucide-react'
 import type { MCPServerConfig, MCPToolInfo } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
-import { getBridge } from '@/lib/bridge'
+import { getBridge, isDesktopRuntime } from '@/lib/bridge'
 import { cn, uid } from '@/lib/utils'
 
 interface MCPTemplate {
@@ -131,6 +131,7 @@ export function MCPView() {
   const connectMCPServer = useAppStore((s) => s.connectMCPServer)
   const disconnectMCPServer = useAppStore((s) => s.disconnectMCPServer)
   const refreshMCPStatuses = useAppStore((s) => s.refreshMCPStatuses)
+  const isDesktop = isDesktopRuntime()
 
   const [connectingIds, setConnectingIds] = useState<Record<string, boolean>>({})
   const [expandedTools, setExpandedTools] = useState<Record<string, boolean>>({})
@@ -181,15 +182,24 @@ export function MCPView() {
   const openNewFromTemplate = (tpl?: MCPTemplate) => {
     const base: MCPServerConfig = tpl
       ? { id: uid(), ...tpl.config }
-      : {
-          id: uid(),
-          name: '',
-          description: '',
-          transport: 'stdio',
-          command: 'npx',
-          args: [],
-          enabled: true
-        }
+      : isDesktop
+        ? {
+            id: uid(),
+            name: '',
+            description: '',
+            transport: 'stdio',
+            command: 'npx',
+            args: [],
+            enabled: true
+          }
+        : {
+            id: uid(),
+            name: '',
+            description: '',
+            transport: 'streamable-http',
+            url: 'http://127.0.0.1:8080/mcp',
+            enabled: true
+          }
     openEditor(base)
   }
 
@@ -325,7 +335,9 @@ export function MCPView() {
           <div className="min-w-0">
             <h1 className="truncate text-base font-semibold">MCP 工具服务器管理</h1>
             <p className="truncate text-xs text-[var(--text-muted)]">
-              管理 stdio / SSE / Streamable HTTP 协议的 Model Context Protocol 工具扩展
+              {isDesktop
+                ? '管理 stdio / SSE / Streamable HTTP 协议的 Model Context Protocol 工具扩展'
+                : '当前环境仅支持远程 Streamable HTTP MCP 服务（不支持本地 stdio 与旧版 GET SSE）'}
             </p>
           </div>
         </div>
@@ -365,17 +377,32 @@ export function MCPView() {
               快速添加常用模板
             </div>
             <div className="flex flex-wrap gap-2">
-              {MCP_TEMPLATES.map((tpl) => (
-                <button
-                  key={tpl.label}
-                  type="button"
-                  onClick={() => openNewFromTemplate(tpl)}
-                  className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]"
-                >
-                  <Plus className="h-3.5 w-3.5" />
-                  {tpl.label}
-                </button>
-              ))}
+              {MCP_TEMPLATES.map((tpl) => {
+                const disabled = !isDesktop && tpl.config.transport === 'stdio'
+                return (
+                  <button
+                    key={tpl.label}
+                    type="button"
+                    disabled={disabled}
+                    title={disabled ? '本地 stdio 服务仅桌面端支持' : undefined}
+                    onClick={() => openNewFromTemplate(tpl)}
+                    className={cn(
+                      'inline-flex items-center gap-1.5 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-muted)] px-3 py-1.5 text-xs font-medium text-[var(--text-secondary)] transition',
+                      disabled
+                        ? 'opacity-50 cursor-not-allowed'
+                        : 'hover:border-[var(--accent)]/50 hover:bg-[var(--accent-soft)] hover:text-[var(--accent)]'
+                    )}
+                  >
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>{tpl.label}</span>
+                    {disabled && (
+                      <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-700 dark:text-amber-300">
+                        仅桌面端支持
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
             </div>
           </section>
 
@@ -590,10 +617,19 @@ export function MCPView() {
                     }
                     className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 outline-none dark:border-zinc-700 dark:bg-zinc-800"
                   >
-                    <option value="stdio">stdio (本地进程)</option>
-                    <option value="sse">sse</option>
+                    <option value="stdio" disabled={!isDesktop}>
+                      {isDesktop ? 'stdio (本地进程)' : 'stdio (仅桌面端支持)'}
+                    </option>
+                    <option value="sse" disabled={!isDesktop}>
+                      {isDesktop ? 'sse' : 'sse (旧版 GET SSE，仅桌面端支持)'}
+                    </option>
                     <option value="streamable-http">streamable-http</option>
                   </select>
+                  {!isDesktop && editing.transport !== 'streamable-http' && (
+                    <p className="mt-1 text-[10px] text-amber-600 dark:text-amber-400">
+                      Android / Web 端仅支持 Streamable HTTP，不支持本地 stdio 或旧版 GET SSE。
+                    </p>
+                  )}
                 </div>
               </div>
 

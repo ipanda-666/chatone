@@ -29,12 +29,18 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.InputStreamReader;
+import java.net.InetAddress;
+import java.net.UnknownHostException;
 import java.nio.charset.Charset;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
@@ -48,6 +54,7 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import okhttp3.Call;
+import okhttp3.Dns;
 import okhttp3.Headers;
 import okhttp3.HttpUrl;
 import okhttp3.MediaType;
@@ -68,6 +75,19 @@ public class ChatOneNativePlugin extends Plugin {
     private static final int MAX_REDIRECTS = 5;
     private static final int MAX_ERROR_BODY_CHARS = 8192;
     private static final int MAX_MIRROR_HOSTS = 10;
+    private static final int MAX_CANCELLED_DOWNLOAD_IDS = 64;
+
+    private static final class MirrorPrefix {
+        final String host;
+        final int port;
+        final String pathPrefix;
+
+        MirrorPrefix(String host, int port, String pathPrefix) {
+            this.host = host;
+            this.port = port;
+            this.pathPrefix = pathPrefix;
+        }
+    }
 
     private static final Set<String> ALLOWED_APK_HOSTS = new HashSet<>(Arrays.asList(
         "github.com",
@@ -119,6 +139,17 @@ public class ChatOneNativePlugin extends Plugin {
     private final Map<String, Call> activeStreams = new ConcurrentHashMap<>();
     private final Map<String, Boolean> abortedStreams = new ConcurrentHashMap<>();
     private final AtomicReference<DownloadTask> activeApkTaskRef = new AtomicReference<>(null);
+    private final Set<String> cancelledDownloadIds = Collections.synchronizedSet(
+        Collections.newSetFromMap(
+            new LinkedHashMap<String, Boolean>(MAX_CANCELLED_DOWNLOAD_IDS, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, Boolean> eldest) {
+                    return size() > MAX_CANCELLED_DOWNLOAD_IDS;
+                }
+            }
+        )
+    );
+    private final Object apkFileLock = new Object();
     private final AtomicBoolean destroyed = new AtomicBoolean(false);
     private volatile String lastVerifiedApkPath = null;
 
@@ -133,7 +164,9 @@ public class ChatOneNativePlugin extends Plugin {
     @Override
     public void load() {
         super.load();
-        cleanupUpdatesDirOnStartup();
+        try {
+            executor.submit(this::cleanupUpdatesDirOnStartup);
+        } catch (RejectedExecutionException ignored) {}
     }
 
     @Override
@@ -160,15 +193,138 @@ public class ChatOneNativePlugin extends Plugin {
         super.handleOnDestroy();
     }
 
+    private static boolean isDisallowedIpAddress(InetAddress addr) {
+        if (addr == null) return true;
+        if (addr.isAnyLocalAddress()
+            || addr.isLoopbackAddress()
+            || addr.isLinkLocalAddress()
+            || addr.isSiteLocalAddress()
+            || addr.isMulticastAddress()) {
+            return true;
+        }
+        byte[] bytes = addr.getAddress();
+        if (bytes == null) return true;
+        if (bytes.length == 4) {
+            return isDisallowedIpv4Bytes(bytes[0] & 0xff, bytes[1] & 0xff, bytes[2] & 0xff, bytes[3] & 0xff);
+        }
+        if (bytes.length == 16) {
+            int b0 = bytes[0] & 0xff;
+            int b1 = bytes[1] & 0xff;
+            int b2 = bytes[2] & 0xff;
+            int b3 = bytes[3] & 0xff;
+            boolean first10Zero = true;
+            for (int i = 0; i < 10; i++) {
+                if (bytes[i] != 0) {
+                    first10Zero = false;
+                    break;
+                }
+            }
+            if (first10Zero && (bytes[10] & 0xff) == 0xff && (bytes[11] & 0xff) == 0xff) {
+                return isDisallowedIpv4Bytes(bytes[12] & 0xff, bytes[13] & 0xff, bytes[14] & 0xff, bytes[15] & 0xff);
+            }
+            if (first10Zero && bytes[10] == 0 && bytes[11] == 0) {
+                // ::, ::1, and deprecated IPv4-compatible ::a.b.c.d
+                return true;
+            }
+            // NAT64 well-known prefix 64:ff9b::/96
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xff && b3 == 0x9b) {
+                return true;
+            }
+            // Teredo 2001:0000::/32
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) {
+                return true;
+            }
+            // 6to4 2002::/16
+            if (b0 == 0x20 && b1 == 0x02) {
+                return true;
+            }
+            // ULA fc00::/7
+            if ((b0 & 0xfe) == 0xfc) {
+                return true;
+            }
+            // Link-local fe80::/10 and site-local fec0::/10
+            if (b0 == 0xfe && ((b1 & 0xc0) == 0x80 || (b1 & 0xc0) == 0xc0)) {
+                return true;
+            }
+            // Multicast ff00::/8
+            if (b0 == 0xff) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean isDisallowedIpv4Bytes(int o1, int o2, int o3, int o4) {
+        if (o1 < 0 || o1 > 255 || o2 < 0 || o2 > 255 || o3 < 0 || o3 > 255 || o4 < 0 || o4 > 255) return true;
+        if (o1 == 0) return true; // 0.0.0.0/8
+        if (o1 == 10) return true; // 10.0.0.0/8
+        if (o1 == 100 && o2 >= 64 && o2 <= 127) return true; // CGNAT 100.64.0.0/10
+        if (o1 == 127) return true; // Loopback 127.0.0.0/8
+        if (o1 == 169 && o2 == 254) return true; // Link-local 169.254.0.0/16
+        if (o1 == 172 && o2 >= 16 && o2 <= 31) return true; // 172.16.0.0/12
+        if (o1 == 192 && o2 == 0 && o3 == 0) return true; // 192.0.0.0/24
+        if (o1 == 192 && o2 == 168) return true; // 192.168.0.0/16
+        if (o1 == 198 && (o2 == 18 || o2 == 19)) return true; // Benchmarking 198.18.0.0/15
+        if (o1 >= 224) return true; // Multicast & reserved 224.0.0.0+
+        return false;
+    }
+
+    private static final Dns PUBLIC_ONLY_DNS = hostname -> {
+        if (isDisallowedMirrorHost(hostname)) {
+            throw new UnknownHostException("Blocked private/reserved host: " + hostname);
+        }
+        InetAddress[] addrs = InetAddress.getAllByName(hostname);
+        if (addrs == null || addrs.length == 0) {
+            throw new UnknownHostException("Unable to resolve host: " + hostname);
+        }
+        for (InetAddress addr : addrs) {
+            if (isDisallowedIpAddress(addr)) {
+                throw new UnknownHostException("Blocked private/reserved IP for host: " + hostname);
+            }
+        }
+        return Arrays.asList(addrs);
+    };
+
+    private static void validatePublicNetworkTarget(HttpUrl url) throws Exception {
+        if (url == null) {
+            throw new SecurityException("无效的请求地址");
+        }
+        String host = url.host();
+        if (isDisallowedMirrorHost(host)) {
+            throw new SecurityException("出于安全限制，不允许访问本地、局域网或保留地址");
+        }
+        InetAddress[] addrs;
+        try {
+            addrs = InetAddress.getAllByName(host);
+        } catch (UnknownHostException ex) {
+            throw new SecurityException("无法解析目标主机: " + host, ex);
+        }
+        if (addrs == null || addrs.length == 0) {
+            throw new SecurityException("无法解析目标主机: " + host);
+        }
+        for (InetAddress addr : addrs) {
+            if (isDisallowedIpAddress(addr)) {
+                throw new SecurityException("出于安全限制，目标域名解析到了本地或保留 IP 地址");
+            }
+        }
+    }
+
     private OkHttpClient clientWithTimeout(int timeoutMs) {
+        return clientWithTimeout(timeoutMs, false);
+    }
+
+    private OkHttpClient clientWithTimeout(int timeoutMs, boolean blockPrivateNetwork) {
         int clamped = Math.max(5000, Math.min(300000, timeoutMs));
-        return baseClient.newBuilder()
+        OkHttpClient.Builder b = baseClient.newBuilder()
             .connectTimeout(Math.min(clamped, 30000), TimeUnit.MILLISECONDS)
             .readTimeout(clamped, TimeUnit.MILLISECONDS)
             .writeTimeout(clamped, TimeUnit.MILLISECONDS)
             .followRedirects(false)
-            .followSslRedirects(false)
-            .build();
+            .followSslRedirects(false);
+        if (blockPrivateNetwork) {
+            b.dns(PUBLIC_ONLY_DNS);
+        }
+        return b.build();
     }
 
     private Headers buildHeaders(JSObject headersObj) {
@@ -255,33 +411,134 @@ public class ChatOneNativePlugin extends Plugin {
         if (host.startsWith("[") && host.endsWith("]")) {
             host = host.substring(1, host.length() - 1);
         }
+        while (host.endsWith(".")) {
+            host = host.substring(0, host.length() - 1);
+        }
         if (host.isEmpty() || host.contains(" ") || host.contains("/") || host.contains("@") || host.contains("\\")) {
             return true;
         }
         if ("localhost".equals(host)
+            || host.endsWith(".localhost")
+            || host.endsWith(".local")
+            || "metadata.google.internal".equals(host)
+            || "metadata.goog".equals(host)
             || "::1".equals(host)
             || "::".equals(host)
-            || "0.0.0.0".equals(host)
-            || host.startsWith("127.")
-            || host.startsWith("10.")
-            || host.startsWith("192.168.")
-            || host.startsWith("169.254.")
-            || ((host.startsWith("fc") || host.startsWith("fd")) && host.contains(":"))
-            || host.startsWith("fe80:")
-            || host.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*")) {
+            || "0:0:0:0:0:0:0:1".equals(host)
+            || "0:0:0:0:0:0:0:0".equals(host)
+            || "0.0.0.0".equals(host)) {
             return true;
         }
-        java.util.regex.Matcher mappedHex = java.util.regex.Pattern
-            .compile("^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$")
+        java.util.regex.Matcher ipv4Matcher = java.util.regex.Pattern
+            .compile("^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$")
             .matcher(host);
-        if (mappedHex.matches()) {
-            int hi = Integer.parseInt(mappedHex.group(1), 16);
-            int lo = Integer.parseInt(mappedHex.group(2), 16);
-            String ipv4 = ((hi >> 8) & 0xff) + "." + (hi & 0xff) + "." + ((lo >> 8) & 0xff) + "." + (lo & 0xff);
-            return isDisallowedMirrorHost(ipv4);
+        if (ipv4Matcher.matches()) {
+            int o1 = Integer.parseInt(ipv4Matcher.group(1));
+            int o2 = Integer.parseInt(ipv4Matcher.group(2));
+            int o3 = Integer.parseInt(ipv4Matcher.group(3));
+            int o4 = Integer.parseInt(ipv4Matcher.group(4));
+            return isDisallowedIpv4Bytes(o1, o2, o3, o4);
         }
-        if (host.startsWith("::ffff:")) {
-            return isDisallowedMirrorHost(host.substring("::ffff:".length()));
+        if (host.contains(":")) {
+            if (host.startsWith("fc")
+                || host.startsWith("fd")
+                || host.matches("^fe[89ab].*")
+                || host.matches("^fe[c-f].*")
+                || host.startsWith("ff")
+                || host.startsWith("64:ff9b:")
+                || host.startsWith("0064:ff9b:")
+                || host.startsWith("2002:")
+                || host.startsWith("2001:0:")
+                || host.startsWith("2001:0000:")
+                || host.matches("^::\\d{1,3}(\\.\\d{1,3}){3}$")) {
+                return true;
+            }
+            java.util.regex.Matcher mappedHex = java.util.regex.Pattern
+                .compile("^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$")
+                .matcher(host);
+            if (mappedHex.matches()) {
+                int hi = Integer.parseInt(mappedHex.group(1), 16);
+                int lo = Integer.parseInt(mappedHex.group(2), 16);
+                String ipv4 = ((hi >> 8) & 0xff) + "." + (hi & 0xff) + "." + ((lo >> 8) & 0xff) + "." + (lo & 0xff);
+                return isDisallowedMirrorHost(ipv4);
+            }
+            if (host.startsWith("::ffff:")) {
+                return isDisallowedMirrorHost(host.substring("::ffff:".length()));
+            }
+            // Also parse literal IPv6 addresses to catch expanded forms (e.g. 0:0:0:0:0:ffff:7f00:1)
+            try {
+                if (host.matches("^[0-9a-f:.]+$")) {
+                    InetAddress addr = InetAddress.getByName(host);
+                    return isDisallowedIpAddress(addr);
+                }
+            } catch (Exception ignored) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private List<MirrorPrefix> parseAllowedMirrorPrefixes(JSArray arr) {
+        List<MirrorPrefix> out = new ArrayList<>();
+        if (arr == null || arr.length() == 0) return out;
+        for (int i = 0; i < arr.length() && out.size() < MAX_MIRROR_HOSTS; i++) {
+            try {
+                String raw = arr.getString(i);
+                if (raw == null) continue;
+                String trimmed = raw.trim();
+                if (trimmed.isEmpty()) continue;
+                if (!trimmed.toLowerCase(Locale.ROOT).startsWith("https://")) continue;
+                HttpUrl parsed = HttpUrl.parse(trimmed);
+                if (parsed == null || !"https".equalsIgnoreCase(parsed.scheme())) continue;
+                if (!parsed.username().isEmpty() || !parsed.password().isEmpty()) continue;
+                if (parsed.query() != null || parsed.fragment() != null) continue;
+                String host = parsed.host().toLowerCase(Locale.ROOT);
+                if (isDisallowedMirrorHost(host) || ALLOWED_APK_HOSTS.contains(host)) continue;
+                String encodedPath = parsed.encodedPath();
+                if (encodedPath == null || encodedPath.isEmpty()) encodedPath = "/";
+                if (!encodedPath.endsWith("/")) encodedPath = encodedPath + "/";
+                if (hasPathTraversal(trimmed, encodedPath)) continue;
+                out.add(new MirrorPrefix(host, parsed.port(), encodedPath));
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    private static boolean hasPathTraversal(String rawUrl, String encodedPath) {
+        String lowerRaw = rawUrl.toLowerCase(Locale.ROOT);
+        if (lowerRaw.contains("%2f") || lowerRaw.contains("%5c") || lowerRaw.contains("\\")) {
+            return true;
+        }
+        int schemeEnd = rawUrl.indexOf("://");
+        if (schemeEnd >= 0) {
+            int pathStart = rawUrl.indexOf('/', schemeEnd + 3);
+            if (pathStart >= 0) {
+                int queryIdx = rawUrl.indexOf('?', pathStart);
+                int fragIdx = rawUrl.indexOf('#', pathStart);
+                int pathEnd = rawUrl.length();
+                if (queryIdx >= 0 && queryIdx < pathEnd) pathEnd = queryIdx;
+                if (fragIdx >= 0 && fragIdx < pathEnd) pathEnd = fragIdx;
+                String rawPath = rawUrl.substring(pathStart, pathEnd);
+                for (String seg : rawPath.split("/")) {
+                    if ("..".equals(seg)) return true;
+                }
+            }
+        }
+        if (encodedPath != null) {
+            String[] segments = encodedPath.split("/");
+            for (String seg : segments) {
+                if ("..".equals(seg)) return true;
+                if (seg.contains("%")) {
+                    try {
+                        String decoded = java.net.URLDecoder.decode(seg, "UTF-8");
+                        if ("..".equals(decoded) || decoded.contains("/") || decoded.contains("\\")) {
+                            return true;
+                        }
+                    } catch (Exception ignored) {
+                        return true;
+                    }
+                }
+            }
         }
         return false;
     }
@@ -295,6 +552,7 @@ public class ChatOneNativePlugin extends Plugin {
                 if (raw == null) continue;
                 String candidate = raw.trim().toLowerCase(Locale.ROOT);
                 if (candidate.isEmpty()) continue;
+                if (candidate.contains("://") && !candidate.startsWith("https://")) continue;
                 HttpUrl parsed = candidate.startsWith("https://")
                     ? HttpUrl.parse(candidate)
                     : HttpUrl.parse("https://" + candidate);
@@ -309,11 +567,16 @@ public class ChatOneNativePlugin extends Plugin {
         return out;
     }
 
-    private HttpUrl validateApkUrl(String rawUrl, Set<String> extraAllowedHosts) {
+    private HttpUrl validateApkUrl(
+        String rawUrl,
+        List<MirrorPrefix> allowedMirrorPrefixes,
+        Set<String> extraAllowedHosts
+    ) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("APK 下载地址为空");
         }
-        HttpUrl parsed = HttpUrl.parse(rawUrl.trim());
+        String trimmed = rawUrl.trim();
+        HttpUrl parsed = HttpUrl.parse(trimmed);
         if (parsed == null) {
             throw new IllegalArgumentException("无效的 APK 下载地址");
         }
@@ -324,12 +587,28 @@ public class ChatOneNativePlugin extends Plugin {
             throw new SecurityException("APK 下载地址不允许包含认证信息");
         }
         String host = parsed.host().toLowerCase(Locale.ROOT);
-        boolean allowed = ALLOWED_APK_HOSTS.contains(host)
-            || (extraAllowedHosts != null && extraAllowedHosts.contains(host));
-        if (!allowed) {
-            throw new SecurityException("拒绝从非白名单域名下载 APK: " + host);
+        if (ALLOWED_APK_HOSTS.contains(host)) {
+            return parsed;
         }
-        return parsed;
+        if (allowedMirrorPrefixes != null && !allowedMirrorPrefixes.isEmpty()) {
+            String encodedPath = parsed.encodedPath();
+            if (hasPathTraversal(trimmed, encodedPath)) {
+                throw new SecurityException("APK 镜像地址包含非法路径跳转");
+            }
+            for (MirrorPrefix prefix : allowedMirrorPrefixes) {
+                if (host.equals(prefix.host)
+                    && parsed.port() == prefix.port
+                    && encodedPath != null
+                    && encodedPath.startsWith(prefix.pathPrefix)) {
+                    return parsed;
+                }
+            }
+            throw new SecurityException("拒绝从非白名单镜像路径下载 APK: " + host);
+        }
+        if (extraAllowedHosts != null && extraAllowedHosts.contains(host)) {
+            return parsed;
+        }
+        throw new SecurityException("拒绝从非白名单域名下载 APK: " + host);
     }
 
     private String normalizeSha256(String raw) {
@@ -371,6 +650,19 @@ public class ChatOneNativePlugin extends Plugin {
         Set<Call> trackedRequests,
         AtomicReference<Call> finalCallHolder
     ) throws Exception {
+        return executeWithSafeRedirects(client, initialReq, streamRequestId, trackedRequests, finalCallHolder, false, false, false);
+    }
+
+    private Response executeWithSafeRedirects(
+        OkHttpClient client,
+        Request initialReq,
+        String streamRequestId,
+        Set<Call> trackedRequests,
+        AtomicReference<Call> finalCallHolder,
+        boolean blockPrivateNetwork,
+        boolean strictHttps,
+        boolean disableRedirects
+    ) throws Exception {
         Request currentReq = initialReq;
         for (int hop = 0; hop <= MAX_REDIRECTS; hop++) {
             if (destroyed.get()) {
@@ -378,6 +670,12 @@ public class ChatOneNativePlugin extends Plugin {
             }
             if (streamRequestId != null && Boolean.TRUE.equals(abortedStreams.get(streamRequestId))) {
                 throw new InterruptedException("Aborted");
+            }
+            if (strictHttps && !"https".equalsIgnoreCase(currentReq.url().scheme())) {
+                throw new SecurityException("仅允许 HTTPS 请求");
+            }
+            if (blockPrivateNetwork) {
+                validatePublicNetworkTarget(currentReq.url());
             }
 
             Call okCall = client.newCall(currentReq);
@@ -407,7 +705,7 @@ public class ChatOneNativePlugin extends Plugin {
                 throw ex;
             }
 
-            if (!isRedirectStatus(resp.code())) {
+            if (disableRedirects || !isRedirectStatus(resp.code())) {
                 if (finalCallHolder != null) {
                     finalCallHolder.set(okCall);
                 }
@@ -440,6 +738,9 @@ public class ChatOneNativePlugin extends Plugin {
 
             boolean downgrade = "https".equalsIgnoreCase(currentReq.url().scheme())
                 && "http".equalsIgnoreCase(nextUrl.scheme());
+            if (strictHttps && downgrade) {
+                throw new SecurityException("拒绝 HTTPS 到 HTTP 的降级重定向");
+            }
             boolean crossOrigin = !isSameOrigin(currentReq.url(), nextUrl);
             boolean stripSensitive = downgrade || crossOrigin;
 
@@ -479,6 +780,11 @@ public class ChatOneNativePlugin extends Plugin {
         final String bodyBase64 = call.getString("bodyBase64");
         final String responseType = call.getString("responseType", "text");
         final int timeoutMs = call.getInt("timeoutMs", 30000);
+        final int requestedMaxBytes = call.getInt("maxResponseBytes", MAX_REQUEST_RESPONSE_BYTES);
+        final int maxBytes = Math.max(1, Math.min(MAX_REQUEST_RESPONSE_BYTES, requestedMaxBytes));
+        final boolean blockPrivateNetwork = Boolean.TRUE.equals(call.getBoolean("blockPrivateNetwork", false));
+        final boolean strictHttps = Boolean.TRUE.equals(call.getBoolean("strictHttps", false));
+        final boolean disableRedirects = Boolean.TRUE.equals(call.getBoolean("disableRedirects", false));
 
         try {
             executor.submit(() -> {
@@ -491,9 +797,18 @@ public class ChatOneNativePlugin extends Plugin {
                         .method(method, reqBody)
                         .build();
 
-                    OkHttpClient client = clientWithTimeout(timeoutMs);
+                    OkHttpClient client = clientWithTimeout(timeoutMs, blockPrivateNetwork);
                     AtomicReference<Call> finalCallRef = new AtomicReference<>(null);
-                    try (Response resp = executeWithSafeRedirects(client, req, null, activeRequests, finalCallRef)) {
+                    try (Response resp = executeWithSafeRedirects(
+                        client,
+                        req,
+                        null,
+                        activeRequests,
+                        finalCallRef,
+                        blockPrivateNetwork,
+                        strictHttps,
+                        disableRedirects
+                    )) {
                         JSObject result = new JSObject();
                         int code = resp.code();
                         result.put("status", code);
@@ -501,7 +816,9 @@ public class ChatOneNativePlugin extends Plugin {
                         result.put("headers", headersToJSObject(resp.headers()));
 
                         ResponseBody respBody = resp.body();
-                        byte[] bytes = readResponseBytesBounded(respBody, MAX_REQUEST_RESPONSE_BYTES);
+                        byte[] bytes = disableRedirects && isRedirectStatus(code)
+                            ? new byte[0]
+                            : readResponseBytesBounded(respBody, maxBytes);
                         if ("base64".equalsIgnoreCase(responseType)) {
                             result.put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP));
                             result.put("text", "");
@@ -868,44 +1185,56 @@ public class ChatOneNativePlugin extends Plugin {
     }
 
     private void cleanupUpdatesDirOnStartup() {
-        try {
-            File updatesDir = new File(getContext().getCacheDir(), "updates");
-            if (!updatesDir.exists() || !updatesDir.isDirectory()) return;
-            PackageManager pm = getContext().getPackageManager();
-            String pkgName = getContext().getPackageName();
-            PackageInfo installedInfo = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-                ? pm.getPackageInfo(pkgName, PackageManager.PackageInfoFlags.of(0))
-                : pm.getPackageInfo(pkgName, 0);
-            long installedVersionCode = PackageInfoCompat.getLongVersionCode(installedInfo);
+        synchronized (apkFileLock) {
+            try {
+                File updatesDir = new File(getContext().getCacheDir(), "updates");
+                if (!updatesDir.exists() || !updatesDir.isDirectory()) return;
+                PackageManager pm = getContext().getPackageManager();
+                String pkgName = getContext().getPackageName();
+                PackageInfo installedInfo = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+                    ? pm.getPackageInfo(pkgName, PackageManager.PackageInfoFlags.of(0))
+                    : pm.getPackageInfo(pkgName, 0);
+                long installedVersionCode = PackageInfoCompat.getLongVersionCode(installedInfo);
+                String installedVersionName = installedInfo.versionName != null ? installedInfo.versionName.trim() : "";
 
-            File[] children = updatesDir.listFiles();
-            if (children == null) return;
-            File newestKeepApk = null;
-            long newestModified = -1L;
+                File[] children = updatesDir.listFiles();
+                if (children == null) return;
+                File newestKeepApk = null;
+                long newestModified = -1L;
 
-            for (File f : children) {
-                if (!f.isFile()) continue;
-                String name = f.getName().toLowerCase(Locale.ROOT);
-                if (name.endsWith(".download")) {
-                    //noinspection ResultOfMethodCallIgnored
-                    f.delete();
-                } else if (name.endsWith(".apk")) {
-                    PackageInfo archiveInfo = getArchivePackageInfo(f.getAbsolutePath(), 0);
-                    if (archiveInfo == null
-                        || !pkgName.equals(archiveInfo.packageName)
-                        || PackageInfoCompat.getLongVersionCode(archiveInfo) <= installedVersionCode) {
+                for (File f : children) {
+                    if (!f.isFile()) continue;
+                    String name = f.getName().toLowerCase(Locale.ROOT);
+                    if (name.endsWith(".download")) {
                         //noinspection ResultOfMethodCallIgnored
                         f.delete();
-                    } else if (f.lastModified() >= newestModified) {
-                        newestModified = f.lastModified();
-                        newestKeepApk = f;
+                    } else if (name.endsWith(".apk")) {
+                        PackageInfo archiveInfo = getArchivePackageInfo(f.getAbsolutePath(), 0);
+                        long archiveVersionCode = archiveInfo != null
+                            ? PackageInfoCompat.getLongVersionCode(archiveInfo)
+                            : -1L;
+                        String archiveVersionName = archiveInfo != null && archiveInfo.versionName != null
+                            ? archiveInfo.versionName.trim()
+                            : "";
+                        boolean sameOrOlder = archiveVersionCode < installedVersionCode
+                            || (archiveVersionCode == installedVersionCode
+                                && (archiveVersionName.isEmpty() || archiveVersionName.equals(installedVersionName)));
+                        if (archiveInfo == null
+                            || !pkgName.equals(archiveInfo.packageName)
+                            || sameOrOlder) {
+                            //noinspection ResultOfMethodCallIgnored
+                            f.delete();
+                        } else if (f.lastModified() >= newestModified) {
+                            newestModified = f.lastModified();
+                            newestKeepApk = f;
+                        }
                     }
                 }
-            }
-            if (newestKeepApk != null) {
-                cleanupUpdatesDir(newestKeepApk);
-            }
-        } catch (Exception ignored) {}
+                if (newestKeepApk != null) {
+                    cleanupUpdatesDir(newestKeepApk);
+                }
+            } catch (Exception ignored) {}
+        }
     }
 
     private static String bytesToHex(byte[] bytes) {
@@ -936,6 +1265,25 @@ public class ChatOneNativePlugin extends Plugin {
             sigs = info.signingInfo.hasMultipleSigners()
                 ? info.signingInfo.getApkContentsSigners()
                 : info.signingInfo.getSigningCertificateHistory();
+        } else {
+            //noinspection deprecation
+            sigs = info.signatures;
+        }
+        if (sigs == null) return digests;
+        for (Signature sig : sigs) {
+            if (sig == null) continue;
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            digests.add(bytesToHex(md.digest(sig.toByteArray())));
+        }
+        return digests;
+    }
+
+    private Set<String> extractCurrentCertDigests(PackageInfo info) throws Exception {
+        Set<String> digests = new HashSet<>();
+        if (info == null) return digests;
+        Signature[] sigs = null;
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P && info.signingInfo != null) {
+            sigs = info.signingInfo.getApkContentsSigners();
         } else {
             //noinspection deprecation
             sigs = info.signatures;
@@ -987,12 +1335,55 @@ public class ChatOneNativePlugin extends Plugin {
             throw new SecurityException("APK 包名与当前应用不一致，已拒绝安装");
         }
 
+        long installedVersionCode = PackageInfoCompat.getLongVersionCode(installedInfo);
+        long archiveVersionCode = PackageInfoCompat.getLongVersionCode(archiveInfo);
+        if (archiveVersionCode < installedVersionCode) {
+            throw new SecurityException("拒绝安装低于当前版本的 APK 安装包（降级拦截）");
+        }
+
         Set<String> installedDigests = extractCertDigests(installedInfo);
         Set<String> archiveDigests = extractCertDigests(archiveInfo);
         if (installedDigests.isEmpty() || archiveDigests.isEmpty()) {
             throw new SecurityException("无法读取 APK 签名证书，已拒绝安装");
         }
-        if (!installedDigests.equals(archiveDigests)) {
+
+        boolean signatureValid = installedDigests.equals(archiveDigests);
+        if (!signatureValid
+            && Build.VERSION.SDK_INT >= Build.VERSION_CODES.P
+            && installedInfo.signingInfo != null
+            && archiveInfo.signingInfo != null
+            && !installedInfo.signingInfo.hasMultipleSigners()
+            && !archiveInfo.signingInfo.hasMultipleSigners()) {
+            Set<String> installedCurrent = extractCurrentCertDigests(installedInfo);
+            Signature[] archiveHistory = archiveInfo.signingInfo.getSigningCertificateHistory();
+            if (archiveHistory != null && !installedCurrent.isEmpty()) {
+                for (Signature sig : archiveHistory) {
+                    if (sig == null) continue;
+                    MessageDigest md = MessageDigest.getInstance("SHA-256");
+                    if (installedCurrent.contains(bytesToHex(md.digest(sig.toByteArray())))) {
+                        signatureValid = true;
+                        break;
+                    }
+                }
+            }
+            if (!signatureValid) {
+                Signature[] archiveCurrent = archiveInfo.signingInfo.getApkContentsSigners();
+                if (archiveCurrent != null) {
+                    for (Signature sig : archiveCurrent) {
+                        if (sig != null && pm.hasSigningCertificate(
+                            archiveInfo.packageName,
+                            sig.toByteArray(),
+                            PackageManager.CERT_INPUT_RAW_X509
+                        )) {
+                            signatureValid = true;
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        if (!signatureValid) {
             throw new SecurityException("APK 签名证书与当前已安装应用不一致，已拒绝安装");
         }
     }
@@ -1009,12 +1400,32 @@ public class ChatOneNativePlugin extends Plugin {
     }
 
     @PluginMethod
+    public void checkCachedApk(final PluginCall call) {
+        String requestedPath = call.getString("filePath");
+        boolean exists = false;
+        if (requestedPath != null && !requestedPath.trim().isEmpty()) {
+            File apkFile = new File(requestedPath.trim());
+            exists = isStrictlyInsideUpdatesDir(apkFile)
+                && apkFile.getName().toLowerCase(Locale.ROOT).endsWith(".apk")
+                && apkFile.isFile();
+        }
+        JSObject res = new JSObject();
+        res.put("exists", exists);
+        call.resolve(res);
+    }
+
+    @PluginMethod
     public void downloadApk(final PluginCall call) {
         final HttpUrl initialUrl;
         final String expectedSha256;
-        final Set<String> allowedMirrorHosts = parseAllowedMirrorHosts(call.getArray("allowedMirrorHosts"));
+        final List<MirrorPrefix> allowedMirrorPrefixes = parseAllowedMirrorPrefixes(call.getArray("allowedMirrorPrefixes"));
+        final Set<String> allowedMirrorHosts = allowedMirrorPrefixes.isEmpty()
+            ? parseAllowedMirrorHosts(call.getArray("allowedMirrorHosts"))
+            : Collections.emptySet();
+        final int rawTimeoutMs = call.getInt("callTimeoutMs", call.getInt("timeoutMs", 180000));
+        final int callTimeoutMs = Math.max(10000, Math.min(300000, rawTimeoutMs));
         try {
-            initialUrl = validateApkUrl(call.getString("url"), allowedMirrorHosts);
+            initialUrl = validateApkUrl(call.getString("url"), allowedMirrorPrefixes, allowedMirrorHosts);
             expectedSha256 = normalizeSha256(call.getString("expectedSha256"));
         } catch (Exception ex) {
             call.reject(ex.getMessage() != null ? ex.getMessage() : "APK 下载参数无效", ex);
@@ -1026,7 +1437,14 @@ public class ChatOneNativePlugin extends Plugin {
             ? rawDownloadId.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
             : UUID.randomUUID().toString();
 
+        if (cancelledDownloadIds.contains(downloadId)) {
+            emitApkProgress(downloadId, "cancelled", 0, null, null, null);
+            call.reject("下载已取消");
+            return;
+        }
+
         String rawName = call.getString("fileName", "ChatOne-update.apk");
+        if (rawName == null) rawName = "ChatOne-update.apk";
         String sanitized = rawName.replaceAll("[^a-zA-Z0-9._-]", "_");
         if (sanitized.isEmpty() || ".".equals(sanitized) || "..".equals(sanitized)) {
             sanitized = "ChatOne-update.apk";
@@ -1036,15 +1454,34 @@ public class ChatOneNativePlugin extends Plugin {
         final File updatesDir = getUpdatesDir();
         final File finalFile = new File(updatesDir, finalFileName);
         final File tmpFile = new File(updatesDir, finalFileName + "." + downloadId + ".download");
+        if (!isStrictlyInsideUpdatesDir(finalFile) || !isStrictlyInsideUpdatesDir(tmpFile)) {
+            call.reject("APK 存储路径校验失败");
+            return;
+        }
 
         final DownloadTask task = new DownloadTask(downloadId, tmpFile);
-        final DownloadTask previous = activeApkTaskRef.getAndSet(task);
-        if (previous != null) {
-            previous.cancel();
-        }
+        final java.util.concurrent.CountDownLatch registeredLatch = new java.util.concurrent.CountDownLatch(1);
+        final AtomicBoolean earlyCancelled = new AtomicBoolean(false);
 
         try {
             executor.submit(() -> {
+                try {
+                    registeredLatch.await(2, TimeUnit.SECONDS);
+                } catch (InterruptedException ie) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                if (earlyCancelled.get()) {
+                    emitApkProgress(downloadId, "cancelled", 0, null, null, null);
+                    return;
+                }
+                if (task.cancelled.get() || activeApkTaskRef.get() != task || destroyed.get()) {
+                    if (task.cancelled.get()) {
+                        emitApkProgress(downloadId, "cancelled", 0, null, null, null);
+                    }
+                    return;
+                }
+
                 if (tmpFile.exists()) {
                     //noinspection ResultOfMethodCallIgnored
                     tmpFile.delete();
@@ -1054,9 +1491,11 @@ public class ChatOneNativePlugin extends Plugin {
 
                 Response resp = null;
                 try {
+                    int readTimeoutMs = Math.min(callTimeoutMs, 120000);
                     OkHttpClient dlClient = baseClient.newBuilder()
-                        .connectTimeout(30, TimeUnit.SECONDS)
-                        .readTimeout(120, TimeUnit.SECONDS)
+                        .connectTimeout(Math.min(callTimeoutMs, 30000), TimeUnit.MILLISECONDS)
+                        .readTimeout(readTimeoutMs, TimeUnit.MILLISECONDS)
+                        .callTimeout(callTimeoutMs, TimeUnit.MILLISECONDS)
                         .followRedirects(false)
                         .followSslRedirects(false)
                         .build();
@@ -1066,7 +1505,7 @@ public class ChatOneNativePlugin extends Plugin {
                         if (task.cancelled.get() || destroyed.get()) {
                             throw new InterruptedException("Download cancelled");
                         }
-                        validateApkUrl(currentUrl.toString(), allowedMirrorHosts);
+                        validateApkUrl(currentUrl.toString(), allowedMirrorPrefixes, allowedMirrorHosts);
                         Request req = new Request.Builder()
                             .url(currentUrl)
                             .header("User-Agent", "ChatOne-Android")
@@ -1095,7 +1534,7 @@ public class ChatOneNativePlugin extends Plugin {
                         if (resolved == null) {
                             throw new SecurityException("无效的重定向地址");
                         }
-                        currentUrl = validateApkUrl(resolved.toString(), allowedMirrorHosts);
+                        currentUrl = validateApkUrl(resolved.toString(), allowedMirrorPrefixes, allowedMirrorHosts);
                     }
 
                     if (resp == null || !resp.isSuccessful() || resp.body() == null) {
@@ -1156,30 +1595,37 @@ public class ChatOneNativePlugin extends Plugin {
                         throw new SecurityException("APK SHA-256 校验失败，已删除损坏或被篡改的文件");
                     }
 
-                    // Verify package name & signing certificate before replacing finalFile
+                    // Verify package name, downgrade guard, and signing certificate before replacing finalFile
                     verifyApkFile(tmpFile, null);
 
-                    if (task.cancelled.get() || destroyed.get()) {
-                        throw new InterruptedException("Download cancelled");
+                    String promotedPath;
+                    synchronized (apkFileLock) {
+                        if (activeApkTaskRef.get() != task || task.cancelled.get() || destroyed.get()) {
+                            if (tmpFile.exists()) {
+                                //noinspection ResultOfMethodCallIgnored
+                                tmpFile.delete();
+                            }
+                            throw new InterruptedException("Download cancelled");
+                        }
+                        if (!isStrictlyInsideUpdatesDir(finalFile) || !isStrictlyInsideUpdatesDir(tmpFile)) {
+                            if (tmpFile.exists()) {
+                                //noinspection ResultOfMethodCallIgnored
+                                tmpFile.delete();
+                            }
+                            throw new SecurityException("APK 存储路径校验失败");
+                        }
+                        if (finalFile.exists()) {
+                            //noinspection ResultOfMethodCallIgnored
+                            finalFile.delete();
+                        }
+                        if (!tmpFile.renameTo(finalFile)) {
+                            throw new IllegalStateException("保存 APK 文件失败");
+                        }
+                        promotedPath = finalFile.getCanonicalPath();
+                        lastVerifiedApkPath = promotedPath;
+                        cleanupUpdatesDir(finalFile);
                     }
-
-                    if (finalFile.exists()) {
-                        //noinspection ResultOfMethodCallIgnored
-                        finalFile.delete();
-                    }
-                    if (!tmpFile.renameTo(finalFile)) {
-                        throw new IllegalStateException("保存 APK 文件失败");
-                    }
-
-                    if (!isStrictlyInsideUpdatesDir(finalFile)) {
-                        //noinspection ResultOfMethodCallIgnored
-                        finalFile.delete();
-                        throw new SecurityException("APK 存储路径校验失败");
-                    }
-
-                    lastVerifiedApkPath = finalFile.getCanonicalPath();
-                    cleanupUpdatesDir(finalFile);
-                    emitApkProgress(downloadId, "downloaded", 100, lastVerifiedApkPath, actualSha256, null);
+                    emitApkProgress(downloadId, "downloaded", 100, promotedPath, actualSha256, null);
                 } catch (Exception ex) {
                     if (tmpFile.exists()) {
                         //noinspection ResultOfMethodCallIgnored
@@ -1210,24 +1656,46 @@ public class ChatOneNativePlugin extends Plugin {
                 }
             });
 
+            synchronized (apkFileLock) {
+                if (cancelledDownloadIds.contains(downloadId)) {
+                    earlyCancelled.set(true);
+                    task.cancel();
+                    call.reject("下载已取消");
+                    return;
+                }
+                DownloadTask previous = activeApkTaskRef.getAndSet(task);
+                if (previous != null) {
+                    previous.cancel();
+                }
+            }
+
             JSObject ack = new JSObject();
             ack.put("started", true);
             ack.put("downloadId", downloadId);
             call.resolve(ack);
         } catch (RejectedExecutionException ex) {
-            activeApkTaskRef.compareAndSet(task, null);
             call.reject("下载队列已满，请稍后重试", ex);
+        } finally {
+            registeredLatch.countDown();
         }
     }
 
     @PluginMethod
     public void cancelApkDownload(final PluginCall call) {
         String downloadId = call.getString("downloadId");
-        DownloadTask current = activeApkTaskRef.get();
-        if (current != null) {
-            if (downloadId == null || downloadId.trim().isEmpty() || current.downloadId.equals(downloadId.trim())) {
-                activeApkTaskRef.compareAndSet(current, null);
-                current.cancel();
+        String normalizedId = (downloadId != null && !downloadId.trim().isEmpty())
+            ? downloadId.trim().replaceAll("[^a-zA-Z0-9._-]", "_")
+            : null;
+        synchronized (apkFileLock) {
+            if (normalizedId != null) {
+                cancelledDownloadIds.add(normalizedId);
+            }
+            DownloadTask current = activeApkTaskRef.get();
+            if (current != null) {
+                if (normalizedId == null || current.downloadId.equals(normalizedId)) {
+                    activeApkTaskRef.compareAndSet(current, null);
+                    current.cancel();
+                }
             }
         }
         call.resolve();
@@ -1251,8 +1719,8 @@ public class ChatOneNativePlugin extends Plugin {
             return;
         }
 
-        String requestedPath = call.getString("filePath");
-        String expectedSha256;
+        final String requestedPath = call.getString("filePath");
+        final String expectedSha256;
         try {
             expectedSha256 = normalizeSha256(call.getString("expectedSha256"));
         } catch (Exception ex) {
@@ -1260,59 +1728,73 @@ public class ChatOneNativePlugin extends Plugin {
             return;
         }
 
-        String verifiedPath = lastVerifiedApkPath;
-        String candidatePath = null;
-        if (verifiedPath != null && !verifiedPath.trim().isEmpty() && new File(verifiedPath).exists()) {
-            candidatePath = verifiedPath;
-        } else if (requestedPath != null && !requestedPath.trim().isEmpty()) {
-            candidatePath = requestedPath.trim();
-        }
-
-        if (candidatePath == null || candidatePath.isEmpty()) {
-            call.reject("未找到已下载的 APK 安装包");
-            return;
-        }
-
-        File apkFile = new File(candidatePath);
-        if (!isStrictlyInsideUpdatesDir(apkFile) || !apkFile.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) {
-            call.reject("拒绝安装非受控路径的 APK 文件");
-            return;
-        }
-        if (!apkFile.isFile()) {
-            call.reject("APK 文件不存在，请重新下载");
-            return;
-        }
-
         try {
-            // Re-verify package name, signing certificate, and optional expectedSha256 before launching installer
-            verifyApkFile(apkFile, expectedSha256);
-            lastVerifiedApkPath = apkFile.getCanonicalPath();
-            Uri apkUri = FileProvider.getUriForFile(
-                getContext(),
-                getContext().getPackageName() + ".fileprovider",
-                apkFile
-            );
-            Intent installIntent = new Intent(Intent.ACTION_VIEW);
-            installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
-            installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
-            getContext().startActivity(installIntent);
-            JSObject res = new JSObject();
-            res.put("installed", true);
-            res.put("needsPermission", false);
-            call.resolve(res);
-        } catch (SecurityException ex) {
-            //noinspection ResultOfMethodCallIgnored
-            apkFile.delete();
-            if (lastVerifiedApkPath != null) {
+            executor.submit(() -> {
+                String verifiedPath = lastVerifiedApkPath;
+                String candidatePath = null;
+                if (verifiedPath != null && !verifiedPath.trim().isEmpty() && new File(verifiedPath).exists()) {
+                    candidatePath = verifiedPath;
+                } else if (requestedPath != null && !requestedPath.trim().isEmpty()) {
+                    candidatePath = requestedPath.trim();
+                }
+
+                if (candidatePath == null || candidatePath.isEmpty()) {
+                    call.reject("未找到已下载的 APK 安装包");
+                    return;
+                }
+
+                File apkFile = new File(candidatePath);
+                if (!isStrictlyInsideUpdatesDir(apkFile) || !apkFile.getName().toLowerCase(Locale.ROOT).endsWith(".apk")) {
+                    call.reject("拒绝安装非受控路径的 APK 文件");
+                    return;
+                }
+                if (!apkFile.isFile()) {
+                    call.reject("APK 文件不存在，请重新下载");
+                    return;
+                }
+
                 try {
-                    if (lastVerifiedApkPath.equals(apkFile.getCanonicalPath())) {
-                        lastVerifiedApkPath = null;
+                    // Re-verify package name, downgrade guard, signing certificate, and optional expectedSha256 before launching installer
+                    synchronized (apkFileLock) {
+                        if (!apkFile.isFile()) {
+                            call.reject("APK 文件不存在，请重新下载");
+                            return;
+                        }
+                        verifyApkFile(apkFile, expectedSha256);
+                        lastVerifiedApkPath = apkFile.getCanonicalPath();
                     }
-                } catch (Exception ignored) {}
-            }
-            call.reject(ex.getMessage() != null ? ex.getMessage() : "APK 安全校验失败", ex);
-        } catch (Exception ex) {
-            call.reject(ex.getMessage() != null ? ex.getMessage() : "拉起系统安装器失败", ex);
+                    Uri apkUri = FileProvider.getUriForFile(
+                        getContext(),
+                        getContext().getPackageName() + ".fileprovider",
+                        apkFile
+                    );
+                    Intent installIntent = new Intent(Intent.ACTION_VIEW);
+                    installIntent.setDataAndType(apkUri, "application/vnd.android.package-archive");
+                    installIntent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+                    getContext().startActivity(installIntent);
+                    JSObject res = new JSObject();
+                    res.put("installed", true);
+                    res.put("needsPermission", false);
+                    call.resolve(res);
+                } catch (SecurityException ex) {
+                    synchronized (apkFileLock) {
+                        //noinspection ResultOfMethodCallIgnored
+                        apkFile.delete();
+                        if (lastVerifiedApkPath != null) {
+                            try {
+                                if (lastVerifiedApkPath.equals(apkFile.getCanonicalPath())) {
+                                    lastVerifiedApkPath = null;
+                                }
+                            } catch (Exception ignored) {}
+                        }
+                    }
+                    call.reject(ex.getMessage() != null ? ex.getMessage() : "APK 安全校验失败", ex);
+                } catch (Exception ex) {
+                    call.reject(ex.getMessage() != null ? ex.getMessage() : "拉起系统安装器失败", ex);
+                }
+            });
+        } catch (RejectedExecutionException ex) {
+            call.reject("任务队列已满，请稍后重试", ex);
         }
     }
 

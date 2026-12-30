@@ -11,7 +11,7 @@ import {
   BUILTIN_SNIPPETS,
   DEFAULT_APP_SETTINGS
 } from '@shared/presets'
-import { normalizeMirrorList } from '@shared/updater'
+import { normalizeMirrorList, stripUrlCredentials } from '@shared/updater'
 import type {
   AppSettings,
   AppStateSnapshot,
@@ -24,6 +24,7 @@ import type {
   SlashSnippet,
   WebDAVConfig
 } from '@shared/types'
+import { sanitizeMCPServerConfig } from '../mcp/mcpManager'
 
 interface EncryptedProviderRecord extends Omit<ProviderConfig, 'apiKey'> {
   apiKey?: string
@@ -70,28 +71,12 @@ function sanitizeStringRecord(raw: unknown): Record<string, string> | undefined 
 
 export function stripProxyCredentials(rawProxyUrl: string | undefined): string | undefined {
   if (typeof rawProxyUrl !== 'string') return rawProxyUrl
-  const trimmed = rawProxyUrl.trim()
-  if (!trimmed) return ''
-  const hasScheme = /^[a-zA-Z][a-zA-Z\d+.-]*:\/\//.test(trimmed)
-  try {
-    const parsed = new URL(hasScheme ? trimmed : `http://${trimmed}`)
-    if (!parsed.username && !parsed.password) {
-      return trimmed
-    }
-    parsed.username = ''
-    parsed.password = ''
-    if (hasScheme) {
-      return parsed.toString()
-    }
-    return parsed.toString().replace(/^http:\/\//i, '').replace(/\/$/, '')
-  } catch {
-    const atIdx = trimmed.lastIndexOf('@')
-    if (atIdx !== -1) {
-      const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z\d+.-]*:\/\/)/)
-      return `${schemeMatch ? schemeMatch[1] : ''}${trimmed.slice(atIdx + 1)}`
-    }
-    return trimmed
-  }
+  return stripUrlCredentials(rawProxyUrl)
+}
+
+function stripOptionalUrlCredentials(rawUrl: string | undefined): string | undefined {
+  if (typeof rawUrl !== 'string') return rawUrl
+  return stripUrlCredentials(rawUrl)
 }
 
 function sanitizeWebSearchPatch(
@@ -265,10 +250,17 @@ function mergeSettings(partial?: Partial<AppSettings> | null): AppSettings {
 }
 
 function isValidConversation(c: unknown): c is Conversation {
-  if (!isPlainObject(c) || typeof c.id !== 'string' || !Array.isArray(c.messages)) return false
+  if (!isPlainObject(c) || typeof c.id !== 'string' || !c.id.trim() || !Array.isArray(c.messages)) {
+    return false
+  }
   if (
     !c.messages.every(
-      (m) => isPlainObject(m) && typeof m.role === 'string' && typeof m.content === 'string'
+      (m) =>
+        isPlainObject(m) &&
+        typeof m.id === 'string' &&
+        Boolean(m.id.trim()) &&
+        typeof m.role === 'string' &&
+        typeof m.content === 'string'
     )
   ) {
     return false
@@ -289,12 +281,27 @@ function isValidConversation(c: unknown): c is Conversation {
 }
 
 function isValidKnowledgeBase(k: unknown): k is KnowledgeBase {
-  return (
-    isPlainObject(k) &&
-    typeof k.id === 'string' &&
-    Array.isArray(k.documents) &&
-    Array.isArray(k.chunks)
+  if (
+    !isPlainObject(k) ||
+    typeof k.id !== 'string' ||
+    !k.id.trim() ||
+    !Array.isArray(k.documents) ||
+    !Array.isArray(k.chunks)
+  ) {
+    return false
+  }
+  const docsOk = k.documents.every(
+    (d) => isPlainObject(d) && typeof d.id === 'string' && typeof d.name === 'string'
   )
+  if (!docsOk) return false
+  const chunksOk = k.chunks.every(
+    (ch) =>
+      isPlainObject(ch) &&
+      typeof ch.id === 'string' &&
+      typeof ch.docId === 'string' &&
+      typeof ch.content === 'string'
+  )
+  return chunksOk
 }
 
 function sanitizeProviderRecord(raw: unknown): ProviderConfig | null {
@@ -318,21 +325,11 @@ function sanitizeProviderRecord(raw: unknown): ProviderConfig | null {
   return out
 }
 
-function sanitizeMCPServerRecord(raw: unknown): MCPServerConfig | null {
-  if (!isPlainObject(raw) || typeof raw.id !== 'string') return null
-  const out = { ...(raw as unknown as MCPServerConfig) }
-  if (raw.args !== undefined) {
-    out.args = Array.isArray(raw.args)
-      ? raw.args.filter((a): a is string => typeof a === 'string')
-      : undefined
-  }
-  if (raw.env !== undefined) {
-    out.env = sanitizeStringRecord(raw.env)
-  }
-  if (raw.headers !== undefined) {
-    out.headers = sanitizeStringRecord(raw.headers)
-  }
-  return out
+function normalizeWorkDirForCompare(dir: string | undefined): string {
+  if (typeof dir !== 'string') return ''
+  const trimmed = dir.trim()
+  if (!trimmed) return ''
+  return process.platform === 'win32' ? trimmed.toLowerCase() : trimmed
 }
 
 async function readZipEntryCapped(
@@ -420,13 +417,13 @@ export class LocalStore {
     }
   }
 
-  private enqueueWrite(name: string, data: unknown): void {
+  private enqueueWrite(name: string, data: unknown, compact = false): void {
     const existing = this.debounceTimers.get(name)
     if (existing) {
       clearTimeout(existing.timer)
       this.debounceTimers.delete(name)
     }
-    const json = JSON.stringify(data, null, 2)
+    const json = compact ? JSON.stringify(data) : JSON.stringify(data, null, 2)
     const prev = this.writeQueues.get(name) ?? Promise.resolve()
     const next = prev
       .catch(() => {})
@@ -448,17 +445,30 @@ export class LocalStore {
     })
   }
 
-  private scheduleDebouncedWrite(name: string, getData: () => unknown, delayMs = 200): void {
+  private scheduleDebouncedWrite(
+    name: string,
+    getData: () => unknown,
+    delayMs = 200,
+    compact = false
+  ): void {
     const existing = this.debounceTimers.get(name)
     if (existing) {
       clearTimeout(existing.timer)
     }
     const flushFn = () => {
       this.debounceTimers.delete(name)
-      this.enqueueWrite(name, getData())
+      this.enqueueWrite(name, getData(), compact)
     }
     const timer = setTimeout(flushFn, delayMs)
     this.debounceTimers.set(name, { timer, flushFn })
+  }
+
+  isSecretsEncrypted(): boolean {
+    try {
+      return safeStorage.isEncryptionAvailable()
+    } catch {
+      return false
+    }
   }
 
   async flushPendingWrites(): Promise<void> {
@@ -536,10 +546,18 @@ export class LocalStore {
     return plain ?? ''
   }
 
-  private encryptPrefixedString(key: string, value: string): string {
+  private encryptPrefixedString(
+    key: string,
+    value: string,
+    preserveUnreadable = true
+  ): string {
     if (!value) {
-      const preserved = this.unreadableEncryptedKeys.get(key)
-      return preserved ? `${ENC_PREFIX}${preserved}` : ''
+      if (preserveUnreadable) {
+        const preserved = this.unreadableEncryptedKeys.get(key)
+        return preserved ? `${ENC_PREFIX}${preserved}` : ''
+      }
+      this.unreadableEncryptedKeys.delete(key)
+      return ''
     }
     this.unreadableEncryptedKeys.delete(key)
     const sec = this.encryptSecret(value)
@@ -559,22 +577,28 @@ export class LocalStore {
     return this.decryptSecret(key, undefined, blob)
   }
 
-  private serializeSettings(settings: AppSettings): AppSettings {
+  private serializeSettings(settings: AppSettings, preserveUnreadable = true): AppSettings {
     const copy = structuredClone(settings)
     if (copy.webSearch?.tavilyApiKey !== undefined) {
       copy.webSearch.tavilyApiKey = this.encryptPrefixedString(
         'settings:tavilyApiKey',
-        copy.webSearch.tavilyApiKey
+        copy.webSearch.tavilyApiKey,
+        preserveUnreadable
       )
     }
     if (copy.webdav) {
       copy.webdav.password = this.encryptPrefixedString(
         'settings:webdav.password',
-        copy.webdav.password
+        copy.webdav.password,
+        preserveUnreadable
       )
     }
     if (copy.proxyUrl !== undefined) {
-      copy.proxyUrl = this.encryptPrefixedString('settings:proxyUrl', copy.proxyUrl)
+      copy.proxyUrl = this.encryptPrefixedString(
+        'settings:proxyUrl',
+        copy.proxyUrl,
+        preserveUnreadable
+      )
     }
     return copy
   }
@@ -599,20 +623,27 @@ export class LocalStore {
     return merged
   }
 
-  private serializeMCPServers(servers: MCPServerConfig[]): MCPServerConfig[] {
+  private serializeMCPServers(
+    servers: MCPServerConfig[],
+    preserveUnreadable = true
+  ): MCPServerConfig[] {
     return servers.map((s) => {
       const copy = structuredClone(s)
       if (copy.env) {
         const encEnv: Record<string, string> = {}
         for (const [k, v] of Object.entries(copy.env)) {
-          encEnv[k] = this.encryptPrefixedString(`mcp:${s.id}:env:${k}`, v)
+          encEnv[k] = this.encryptPrefixedString(`mcp:${s.id}:env:${k}`, v, preserveUnreadable)
         }
         copy.env = encEnv
       }
       if (copy.headers) {
         const encHeaders: Record<string, string> = {}
         for (const [k, v] of Object.entries(copy.headers)) {
-          encHeaders[k] = this.encryptPrefixedString(`mcp:${s.id}:headers:${k}`, v)
+          encHeaders[k] = this.encryptPrefixedString(
+            `mcp:${s.id}:headers:${k}`,
+            v,
+            preserveUnreadable
+          )
         }
         copy.headers = encHeaders
       }
@@ -623,7 +654,7 @@ export class LocalStore {
   private deserializeMCPServers(servers: MCPServerConfig[]): MCPServerConfig[] {
     const out: MCPServerConfig[] = []
     for (const raw of servers) {
-      const s = sanitizeMCPServerRecord(raw)
+      const s = sanitizeMCPServerConfig(raw)
       if (!s) continue
       if (s.env) {
         const decEnv: Record<string, string> = {}
@@ -722,22 +753,28 @@ export class LocalStore {
     if (!includeSecrets) {
       snap.providers = snap.providers.map((p) => ({
         ...p,
+        baseUrl: stripOptionalUrlCredentials(p.baseUrl) ?? '',
         apiKey: '',
         customHeaders: undefined
       }))
       snap.settings = {
         ...snap.settings,
         ...(snap.settings.proxyUrl !== undefined
-          ? { proxyUrl: stripProxyCredentials(snap.settings.proxyUrl) }
+          ? { proxyUrl: stripOptionalUrlCredentials(snap.settings.proxyUrl) }
           : {}),
         webSearch: {
           ...snap.settings.webSearch,
-          tavilyApiKey: ''
+          tavilyApiKey: '',
+          ...(snap.settings.webSearch.searxngUrl !== undefined
+            ? { searxngUrl: stripOptionalUrlCredentials(snap.settings.webSearch.searxngUrl) }
+            : {})
         },
         ...(snap.settings.webdav
           ? {
               webdav: {
                 ...snap.settings.webdav,
+                url: stripOptionalUrlCredentials(snap.settings.webdav.url) ?? '',
+                username: '',
                 password: ''
               }
             }
@@ -745,6 +782,7 @@ export class LocalStore {
       }
       snap.mcpServers = snap.mcpServers.map((s) => ({
         ...s,
+        ...(s.url !== undefined ? { url: stripOptionalUrlCredentials(s.url) } : {}),
         env: undefined,
         headers: undefined
       }))
@@ -756,10 +794,20 @@ export class LocalStore {
     return structuredClone(this.state.settings)
   }
 
-  saveSettings(settings: AppSettings): AppSettings {
+  saveSettings(settings: AppSettings, opts?: { preserveUnreadableSecrets?: boolean }): AppSettings {
+    const preserve = opts?.preserveUnreadableSecrets !== false
+    if (!preserve) {
+      this.unreadableEncryptedKeys.delete('settings:tavilyApiKey')
+      this.unreadableEncryptedKeys.delete('settings:webdav.password')
+      this.unreadableEncryptedKeys.delete('settings:proxyUrl')
+    }
     const normalized = mergeSettings(settings)
     this.state.settings = normalized
-    this.scheduleDebouncedWrite('settings', () => this.serializeSettings(this.state.settings), 180)
+    this.scheduleDebouncedWrite(
+      'settings',
+      () => this.serializeSettings(this.state.settings, preserve),
+      180
+    )
     return structuredClone(normalized)
   }
 
@@ -767,12 +815,24 @@ export class LocalStore {
     return structuredClone(this.state.providers)
   }
 
-  saveProviders(providers: ProviderConfig[]): ProviderConfig[] {
+  saveProviders(
+    providers: ProviderConfig[],
+    opts?: { preserveUnreadableSecrets?: boolean }
+  ): ProviderConfig[] {
+    const preserve = opts?.preserveUnreadableSecrets !== false
     const clean = providers.map((p) => {
       const copy = { ...p } as ProviderConfig & { apiKeyEncrypted?: string }
       delete copy.apiKeyEncrypted
       return copy
     })
+
+    if (!preserve) {
+      for (const k of Array.from(this.unreadableEncryptedKeys.keys())) {
+        if (!k.startsWith('settings:') && !k.startsWith('mcp:')) {
+          this.unreadableEncryptedKeys.delete(k)
+        }
+      }
+    }
 
     const serialized: EncryptedProviderFile = {
       providers: clean.map((p) => {
@@ -785,9 +845,11 @@ export class LocalStore {
             ...(sec.encrypted ? { apiKeyEncrypted: sec.encrypted } : { apiKey: sec.plain ?? '' })
           }
         }
-        const preservedEncrypted = this.unreadableEncryptedKeys.get(p.id)
-        if (preservedEncrypted) {
-          return { ...rest, apiKeyEncrypted: preservedEncrypted }
+        if (preserve) {
+          const preservedEncrypted = this.unreadableEncryptedKeys.get(p.id)
+          if (preservedEncrypted) {
+            return { ...rest, apiKeyEncrypted: preservedEncrypted }
+          }
         }
         return { ...rest, apiKey: '' }
       })
@@ -822,10 +884,48 @@ export class LocalStore {
     return structuredClone(this.state.conversations)
   }
 
-  saveConversations(conversations: Conversation[]): Conversation[] {
-    this.state.conversations = structuredClone(conversations)
-    this.scheduleDebouncedWrite('conversations', () => this.state.conversations, 250)
-    return structuredClone(conversations)
+  saveConversations(
+    conversations: Conversation[],
+    opts?: { preserveAutoApprove?: boolean }
+  ): Conversation[] {
+    const preserveAutoApprove = opts?.preserveAutoApprove !== false
+    const existingById = preserveAutoApprove
+      ? new Map(this.state.conversations.map((c) => [c.id, c]))
+      : null
+
+    const next = structuredClone(conversations).map((conv) => {
+      if (!isPlainObject(conv.settings)) {
+        conv.settings = {}
+      }
+      if (preserveAutoApprove && existingById) {
+        const prev = existingById.get(conv.id)
+        const prevDir = normalizeWorkDirForCompare(prev?.settings?.workDir)
+        const nextDir = normalizeWorkDirForCompare(conv.settings.workDir)
+        const keepApproved =
+          Boolean(prev?.settings?.autoApproveAgent) && Boolean(nextDir) && prevDir === nextDir
+        conv.settings.autoApproveAgent = keepApproved
+      }
+      return conv
+    })
+
+    this.state.conversations = next
+    this.scheduleDebouncedWrite('conversations', () => this.state.conversations, 250, true)
+    return next
+  }
+
+  async setConversationAutoApprove(conversationId: string, approved: boolean): Promise<boolean> {
+    const target = this.state.conversations.find((c) => c.id === conversationId)
+    if (!target) {
+      throw new Error('对话不存在')
+    }
+    if (!isPlainObject(target.settings)) {
+      target.settings = {}
+    }
+    const effective = approved && Boolean(target.settings.workDir?.trim())
+    target.settings.autoApproveAgent = effective
+    this.scheduleDebouncedWrite('conversations', () => this.state.conversations, 100, true)
+    await this.flushPendingWrites()
+    return effective
   }
 
   getMemories(): MemoryEntry[] {
@@ -852,12 +952,23 @@ export class LocalStore {
     return structuredClone(this.state.mcpServers)
   }
 
-  saveMCPServers(servers: MCPServerConfig[]): MCPServerConfig[] {
+  saveMCPServers(
+    servers: MCPServerConfig[],
+    opts?: { preserveUnreadableSecrets?: boolean }
+  ): MCPServerConfig[] {
+    const preserve = opts?.preserveUnreadableSecrets !== false
     const clean = servers
-      .map((s) => sanitizeMCPServerRecord(s))
+      .map((s) => sanitizeMCPServerConfig(s))
       .filter((s): s is MCPServerConfig => s !== null)
+    if (!preserve) {
+      for (const k of Array.from(this.unreadableEncryptedKeys.keys())) {
+        if (k.startsWith('mcp:')) {
+          this.unreadableEncryptedKeys.delete(k)
+        }
+      }
+    }
     this.state.mcpServers = structuredClone(clean)
-    this.enqueueWrite('mcp-servers', this.serializeMCPServers(clean))
+    this.enqueueWrite('mcp-servers', this.serializeMCPServers(clean, preserve))
     return structuredClone(clean)
   }
 
@@ -944,47 +1055,92 @@ export class LocalStore {
           .map((p) => sanitizeProviderRecord(p))
           .filter((p): p is ProviderConfig => p !== null)
       : null
+    if (Array.isArray(snap.providers) && snap.providers.length > 0 && nextProviders?.length === 0) {
+      throw new Error('备份中的 providers 列表全部无效，已中止导入以避免清空现有数据')
+    }
+
     const nextPresets = Array.isArray(snap.presets)
       ? snap.presets.filter(
           (p): p is AssistantPreset =>
             isPlainObject(p) && typeof p.id === 'string' && typeof p.name === 'string'
         )
       : null
+    if (Array.isArray(snap.presets) && snap.presets.length > 0 && nextPresets?.length === 0) {
+      throw new Error('备份中的 presets 列表全部无效，已中止导入以避免清空现有数据')
+    }
+
     const nextSnippets = Array.isArray(snap.snippets)
       ? snap.snippets.filter(
           (s): s is SlashSnippet =>
             isPlainObject(s) && typeof s.id === 'string' && typeof s.command === 'string'
         )
       : null
+    if (Array.isArray(snap.snippets) && snap.snippets.length > 0 && nextSnippets?.length === 0) {
+      throw new Error('备份中的 snippets 列表全部无效，已中止导入以避免清空现有数据')
+    }
+
     const nextConvs = Array.isArray(snap.conversations)
-      ? snap.conversations.filter(isValidConversation).map((c) => ({
-          ...c,
-          settings: isPlainObject(c.settings) ? c.settings : {}
-        }))
+      ? snap.conversations.filter(isValidConversation).map((c) => {
+          const settings = isPlainObject(c.settings) ? { ...c.settings } : {}
+          // Never trust imported workspace paths or auto-approve flags
+          delete settings.workDir
+          settings.autoApproveAgent = false
+          return {
+            ...c,
+            settings
+          }
+        })
       : null
+    if (
+      Array.isArray(snap.conversations) &&
+      snap.conversations.length > 0 &&
+      nextConvs?.length === 0
+    ) {
+      throw new Error('备份中的 conversations 列表全部无效，已中止导入以避免清空现有数据')
+    }
+
     const nextMemories = Array.isArray(snap.memories)
       ? snap.memories.filter(
           (m): m is MemoryEntry =>
             isPlainObject(m) && typeof m.id === 'string' && typeof m.content === 'string'
         )
       : null
+    if (Array.isArray(snap.memories) && snap.memories.length > 0 && nextMemories?.length === 0) {
+      throw new Error('备份中的 memories 列表全部无效，已中止导入以避免清空现有数据')
+    }
+
     const nextKBs = Array.isArray(snap.knowledgeBases)
       ? snap.knowledgeBases.filter(isValidKnowledgeBase)
       : null
+    if (
+      Array.isArray(snap.knowledgeBases) &&
+      snap.knowledgeBases.length > 0 &&
+      nextKBs?.length === 0
+    ) {
+      throw new Error('备份中的 knowledgeBases 列表全部无效，已中止导入以避免清空现有数据')
+    }
+
     const nextMCPs = Array.isArray(snap.mcpServers)
       ? snap.mcpServers
-          .map((m) => sanitizeMCPServerRecord(m))
+          .map((m) => sanitizeMCPServerConfig(m))
           .filter((m): m is MCPServerConfig => m !== null)
+          .map((m) =>
+            // Force imported stdio MCP servers disabled to prevent arbitrary command execution on restore
+            m.transport === 'stdio' ? { ...m, enabled: false } : m
+          )
       : null
+    if (Array.isArray(snap.mcpServers) && snap.mcpServers.length > 0 && nextMCPs?.length === 0) {
+      throw new Error('备份中的 mcpServers 列表全部无效，已中止导入以避免清空现有数据')
+    }
 
-    if (nextSettings) this.saveSettings(nextSettings)
-    if (nextProviders) this.saveProviders(nextProviders)
+    if (nextSettings) this.saveSettings(nextSettings, { preserveUnreadableSecrets: false })
+    if (nextProviders) this.saveProviders(nextProviders, { preserveUnreadableSecrets: false })
     if (nextPresets) this.savePresets(nextPresets)
     if (nextSnippets) this.saveSnippets(nextSnippets)
-    if (nextConvs) this.saveConversations(nextConvs)
+    if (nextConvs) this.saveConversations(nextConvs, { preserveAutoApprove: false })
     if (nextMemories) this.saveMemories(nextMemories)
     if (nextKBs) this.saveKnowledgeBases(nextKBs)
-    if (nextMCPs) this.saveMCPServers(nextMCPs)
+    if (nextMCPs) this.saveMCPServers(nextMCPs, { preserveUnreadableSecrets: false })
 
     await this.flushPendingWrites()
     return this.getSnapshot(true)
@@ -1005,6 +1161,7 @@ export class LocalStore {
       throw new Error('WebDAV 远程文件路径无效，请指定具体文件名（如 /chatone-backup.zip）')
     }
     const segments = rawPath.split('/')
+    const cleanSegments: string[] = []
     for (const seg of segments) {
       if (!seg) continue
       let decoded = seg
@@ -1013,11 +1170,25 @@ export class LocalStore {
       } catch {
         throw new Error('WebDAV 远程文件路径包含无效编码')
       }
-      if (decoded === '..' || decoded.includes('/') || decoded.includes('\\') || decoded.includes('\0')) {
-        throw new Error('WebDAV 远程文件路径不允许包含上级目录跳转 (..)')
+      if (
+        decoded === '.' ||
+        decoded === '..' ||
+        decoded.includes('/') ||
+        decoded.includes('\\') ||
+        decoded.includes('\0')
+      ) {
+        throw new Error('WebDAV 远程文件路径不允许包含 .、.. 或路径分隔符')
       }
+      cleanSegments.push(seg)
     }
-    const remotePath = rawPath.startsWith('/') ? rawPath : `/${rawPath}`
+    if (cleanSegments.length === 0) {
+      throw new Error('WebDAV 远程文件路径无效，请指定具体文件名（如 /chatone-backup.zip）')
+    }
+    const remotePath = `/${cleanSegments.join('/')}`
+    const cleanBase = parsed.pathname.replace(/\/+$/, '')
+    parsed.pathname = cleanBase ? `${cleanBase}/` : '/'
+    parsed.search = ''
+    parsed.hash = ''
     return { url: parsed.toString(), remotePath }
   }
 
@@ -1034,13 +1205,16 @@ export class LocalStore {
     if (dir !== '/') {
       let dirExists = false
       try {
-        dirExists = await client.exists(dir)
+        dirExists = await client.exists(dir, { signal: AbortSignal.timeout(30000) })
       } catch (err) {
         const status = (err as { status?: number })?.status
         if (status !== 404) throw err
       }
       if (!dirExists) {
-        await client.createDirectory(dir, { recursive: true })
+        await client.createDirectory(dir, {
+          recursive: true,
+          signal: AbortSignal.timeout(30000)
+        })
       }
     }
     const zipBuf = await this.exportZipBuffer(includeSecrets)
@@ -1063,16 +1237,54 @@ export class LocalStore {
       username: config.username,
       password: config.password
     })
-    const content = await client.getFileContents(remotePath, {
-      format: 'binary',
-      signal: AbortSignal.timeout(30000)
+    try {
+      const info = await client.stat(remotePath, { signal: AbortSignal.timeout(30000) })
+      const size =
+        info && typeof info === 'object' && 'size' in info
+          ? Number((info as { size?: number }).size ?? 0)
+          : 0
+      if (Number.isFinite(size) && size > MAX_IMPORT_BYTES) {
+        throw new Error('远程备份文件过大（超过 100MB 限制）')
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message.includes('超过 100MB')) {
+        throw err
+      }
+      // Continue to streaming download with hard byte cap if server doesn't support PROPFIND size
+    }
+
+    const buf = await new Promise<Buffer>((resolvePromise, rejectPromise) => {
+      const stream = client.createReadStream(remotePath, {
+        signal: AbortSignal.timeout(30000)
+      })
+      const chunks: Buffer[] = []
+      let total = 0
+      let settled = false
+      const fail = (err: Error) => {
+        if (settled) return
+        settled = true
+        if ('destroy' in stream && typeof stream.destroy === 'function') {
+          stream.destroy()
+        }
+        rejectPromise(err)
+      }
+      stream.on('data', (chunk: Buffer | Uint8Array | string) => {
+        if (settled) return
+        const piece = typeof chunk === 'string' ? Buffer.from(chunk, 'utf8') : Buffer.from(chunk)
+        total += piece.byteLength
+        if (total > MAX_IMPORT_BYTES) {
+          fail(new Error('远程备份文件过大（超过 100MB 限制）'))
+          return
+        }
+        chunks.push(piece)
+      })
+      stream.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))))
+      stream.on('end', () => {
+        if (settled) return
+        settled = true
+        resolvePromise(Buffer.concat(chunks))
+      })
     })
-    const buf =
-      content instanceof ArrayBuffer
-        ? Buffer.from(content)
-        : typeof content === 'string'
-          ? Buffer.from(content, 'utf8')
-          : Buffer.from(content as Uint8Array)
     return this.importFromBuffer(buf)
   }
 }

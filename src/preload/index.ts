@@ -67,6 +67,8 @@ const bridge: ChatOneBridge = {
   },
   resolveAgentApproval: (approvalId, approved) =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_APPROVAL_RESOLVE, approvalId, approved),
+  setConversationAutoApprove: (conversationId, approved) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SET_AGENT_AUTO_APPROVE, conversationId, approved),
 
   exportConversation: (conversation, format) =>
     ipcRenderer.invoke(IPC_CHANNELS.EXPORT_CONVERSATION, conversation, format),

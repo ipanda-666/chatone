@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' data:; img-src data: blob: https: http:; font-src data:; base-uri 'none'; form-action 'none';" />
+  <title>ChatOne Sandbox</title>
+  <style>
+    html, body { margin: 0; padding: 0; background: transparent; }
+  </style>
+</head>
+<body>
+  <script>
+    (function () {
+      var params = new URLSearchParams(location.search || '');
+      var frameId = params.get('id') || '';
+      var rendered = false;
+      function onMessage(ev) {
+        if (rendered) return;
+        if (ev.source !== window.parent) return;
+        var data = ev.data;
+        if (!data || data.type !== 'chatone-sandbox-render') return;
+        if (frameId && data.id !== frameId) return;
+        if (typeof data.html !== 'string') return;
+        rendered = true;
+        window.removeEventListener('message', onMessage);
+        document.open();
+        document.write(data.html);
+        document.close();
+      }
+      window.addEventListener('message', onMessage);
+      try {
+        window.parent.postMessage({ type: 'chatone-sandbox-ready', id: frameId }, '*');
+      } catch (e) {}
+    })();
+  </script>
+</body>
+</html>

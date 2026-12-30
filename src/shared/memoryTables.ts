@@ -462,10 +462,28 @@ function mapColumnValues(
   return out
 }
 
+function isDiffPayloadCandidate(val: unknown): boolean {
+  if (!val || typeof val !== 'object') return false
+  if (Array.isArray(val)) {
+    return (
+      val.length === 0 ||
+      val.some((item) => Boolean(item && typeof item === 'object' && !Array.isArray(item) && 'op' in item))
+    )
+  }
+  return Array.isArray((val as Record<string, unknown>).ops)
+}
+
 function extractBalancedJsonValue(raw: string): unknown {
   const len = raw.length
+  const maxTotalSteps = Math.min(500_000, Math.max(50_000, len * 4))
+  const maxCandidates = 64
+  let totalSteps = 0
+  let candidatesSeen = 0
+  let firstParsed: unknown = undefined
+  let hasFirstParsed = false
   let searchFrom = 0
-  while (searchFrom < len) {
+
+  while (searchFrom < len && totalSteps < maxTotalSteps && candidatesSeen < maxCandidates) {
     let start = -1
     for (let i = searchFrom; i < len; i++) {
       const ch = raw[i]
@@ -482,6 +500,8 @@ function extractBalancedJsonValue(raw: string): unknown {
     let endIdx = -1
 
     for (let i = start; i < len; i++) {
+      totalSteps++
+      if (totalSteps >= maxTotalSteps) break
       const ch = raw[i]
       if (inString) {
         if (escaped) {
@@ -512,11 +532,18 @@ function extractBalancedJsonValue(raw: string): unknown {
     }
 
     if (endIdx !== -1) {
+      candidatesSeen++
       const candidate = raw.slice(start, endIdx + 1)
       try {
         const parsed = JSON.parse(candidate) as unknown
         if (parsed && typeof parsed === 'object') {
-          return parsed
+          if (isDiffPayloadCandidate(parsed)) {
+            return parsed
+          }
+          if (!hasFirstParsed) {
+            firstParsed = parsed
+            hasFirstParsed = true
+          }
         }
       } catch {
         // Keep scanning from the next opening bracket
@@ -525,15 +552,22 @@ function extractBalancedJsonValue(raw: string): unknown {
     searchFrom = start + 1
   }
 
+  if (hasFirstParsed) return firstParsed
   return JSON.parse(raw) as unknown
 }
 
-export function parseMemoryTableDiffOps(
+export interface ParsedMemoryTableDiffResult {
+  ops: MemoryTableDiffOp[]
+  truncatedOpsCount: number
+  totalRawOps: number
+}
+
+export function parseMemoryTableDiffOpsWithMeta(
   rawOutput: string,
   tables: MemoryTable[],
   aliasMap: MemoryTableAliasMap,
   idGen: () => string = defaultIdGen
-): MemoryTableDiffOp[] {
+): ParsedMemoryTableDiffResult {
   const cleaned = rawOutput
     .trim()
     .replace(/<think>[\s\S]*?<\/think>/gi, '')
@@ -551,6 +585,7 @@ export function parseMemoryTableDiffOps(
     : parsed && typeof parsed === 'object' && Array.isArray((parsed as Record<string, unknown>).ops)
       ? ((parsed as Record<string, unknown>).ops as unknown[])
       : []
+  const truncatedOpsCount = Math.max(0, rawOps.length - MAX_OPS_PER_UPDATE)
 
   const ops: MemoryTableDiffOp[] = []
   const seenAddKeys = new Set<string>()
@@ -663,7 +698,20 @@ export function parseMemoryTableDiffOps(
     }
   }
 
-  return ops
+  return {
+    ops,
+    truncatedOpsCount,
+    totalRawOps: rawOps.length
+  }
+}
+
+export function parseMemoryTableDiffOps(
+  rawOutput: string,
+  tables: MemoryTable[],
+  aliasMap: MemoryTableAliasMap,
+  idGen: () => string = defaultIdGen
+): MemoryTableDiffOp[] {
+  return parseMemoryTableDiffOpsWithMeta(rawOutput, tables, aliasMap, idGen).ops
 }
 
 export function applyMemoryTableDiffOps(
@@ -784,8 +832,10 @@ export function parseImportedMemoryTablesJson(
             ? (r.cells as Record<string, unknown>)
             : r
         const cells: Record<string, string> = {}
+        const colTypeById = new Map<string, MemoryTableColumnType>()
         for (const col of columns) {
           cells[col.id] = ''
+          colTypeById.set(col.id, col.type ?? 'text')
         }
         for (const [k, v] of Object.entries(srcCells)) {
           if (k === 'id' || k === 'updatedAt') continue
@@ -794,7 +844,7 @@ export function parseImportedMemoryTablesJson(
             colIdMap.get(k.toLowerCase()) ??
             colNameMap.get(k.trim().toLowerCase())
           if (!mappedColId) continue
-          const cleaned = cleanCellValue(v)
+          const cleaned = cleanCellValue(v, colTypeById.get(mappedColId))
           if (cleaned !== null) cells[mappedColId] = cleaned
         }
         rows.push({

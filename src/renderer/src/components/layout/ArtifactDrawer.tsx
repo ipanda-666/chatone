@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Check, Code2, Copy, Download, Eye, RefreshCw, X } from 'lucide-react'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
@@ -29,8 +29,51 @@ const FORBIDDEN_SVG_TAGS = new Set([
   'applet',
   'meta',
   'link',
-  'base'
+  'base',
+  'animate',
+  'set',
+  'animatetransform',
+  'animatemotion',
+  'mpath'
 ])
+
+function hashString(input: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return `${(h >>> 0).toString(36)}-${input.length}`
+}
+
+function decodeCssEscapes(css: string): string {
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  return noComments
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
+      const code = parseInt(hex, 16)
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return ''
+      try {
+        return String.fromCodePoint(code)
+      } catch {
+        return ''
+      }
+    })
+    .replace(/\\([^\r\n])/g, '$1')
+}
+
+function sanitizeSvgStyleText(raw: string): string {
+  const decoded = decodeCssEscapes(raw)
+  return decoded
+    .replace(/<\/style/gi, '\\3c /style')
+    .replace(/@import[^;}]*;?/gi, '')
+    .replace(/expression\s*\(/gi, 'invalid(')
+    .replace(/behavior\s*:/gi, 'invalid:')
+    .replace(/url\s*\(([^)]*)\)/gi, (match, inner: string) => {
+      const cleaned = inner.trim().replace(/^["']|["']$/g, '').trim()
+      return cleaned.startsWith('#') ? match : 'none'
+    })
+    .replace(/(?:javascript|vbscript)\s*:/gi, 'invalid:')
+}
 
 function sanitizeSvgNode(node: Node): void {
   for (const child of Array.from(node.childNodes)) {
@@ -52,22 +95,22 @@ function sanitizeSvgNode(node: Node): void {
         el.removeAttribute(attr.name)
         continue
       }
-      if (localName === 'href') {
+      if (localName === 'href' || name === 'xlink:href') {
         const cleaned = attr.value.replace(/[\u0000-\u0020\u007f-\u009f]+/g, '')
         if (!cleaned.startsWith('#')) {
           el.removeAttribute(attr.name)
         }
         continue
       }
-      if (name === 'style' && /url\s*\(|@import|expression\s*\(|javascript:|vbscript:/i.test(attr.value)) {
-        el.removeAttribute(attr.name)
+      if (name === 'style') {
+        const decodedStyle = decodeCssEscapes(attr.value)
+        if (/url\s*\(|@import|expression\s*\(|behavior\s*:|javascript:|vbscript:/i.test(decodedStyle)) {
+          el.removeAttribute(attr.name)
+        }
       }
     }
     if (localTag === 'style' && el.textContent) {
-      el.textContent = el.textContent
-        .replace(/@import[^;]*;?/gi, '')
-        .replace(/url\s*\(\s*["']?(?!#)[^)]*\)/gi, 'none')
-        .replace(/(?:javascript|vbscript)\s*:/gi, 'invalid:')
+      el.textContent = sanitizeSvgStyleText(el.textContent)
       continue
     }
     sanitizeSvgNode(el)
@@ -85,22 +128,33 @@ function sanitizeSvgMarkup(svg: string): string {
 }
 
 function buildHtmlSrcDoc(code: string, isDark: boolean): string {
-  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:;" />`
+  const cspContent =
+    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; base-uri 'none'; form-action 'none';"
+  const cspMeta = `<meta http-equiv="Content-Security-Policy" content="${cspContent}" />`
   const trimmed = code.trim()
-  if (/<!doctype|<html\b/i.test(trimmed)) {
-    if (/<head\b[^>]*>/i.test(trimmed)) {
-      return trimmed.replace(
-        /<head\b([^>]*)>/i,
-        (_match, attrs: string) => `<head${attrs}>\n${cspMeta}`
-      )
+  if (/<!doctype|<html\b/i.test(trimmed) && typeof DOMParser !== 'undefined') {
+    const doc = new DOMParser().parseFromString(trimmed, 'text/html')
+    // Strip comment nodes before <html> / <head> so comments cannot spoof head placement
+    for (const child of Array.from(doc.childNodes)) {
+      if (child.nodeType === Node.COMMENT_NODE) {
+        child.parentNode?.removeChild(child)
+      }
     }
-    if (/<html\b[^>]*>/i.test(trimmed)) {
-      return trimmed.replace(
-        /<html\b([^>]*)>/i,
-        (_match, attrs: string) => `<html${attrs}>\n<head>${cspMeta}</head>`
-      )
+    if (!doc.head) {
+      const head = doc.createElement('head')
+      doc.documentElement.insertBefore(head, doc.documentElement.firstChild)
     }
-    return `${cspMeta}\n${trimmed}`
+    for (const child of Array.from(doc.documentElement.childNodes)) {
+      if (child === doc.head) break
+      if (child.nodeType === Node.COMMENT_NODE) {
+        child.parentNode?.removeChild(child)
+      }
+    }
+    const metaEl = doc.createElement('meta')
+    metaEl.setAttribute('http-equiv', 'Content-Security-Policy')
+    metaEl.setAttribute('content', cspContent)
+    doc.head.insertBefore(metaEl, doc.head.firstChild)
+    return `<!doctype html>\n${doc.documentElement.outerHTML}`
   }
   return `<!doctype html>
 <html>
@@ -168,12 +222,16 @@ export const ArtifactDrawer: React.FC = () => {
     typeof window !== 'undefined' ? window.matchMedia('(prefers-color-scheme: dark)').matches : false
   )
 
+  const frameId = useId()
+  const iframeRef = useRef<HTMLIFrameElement | null>(null)
+  const srcDocRef = useRef<string>('')
   const prevOpenRef = useRef(false)
   const copyTimerRef = useRef<number | null>(null)
 
   const lang = artifact.language.toLowerCase()
   const isMermaid = lang === 'mermaid'
   const isSvg = lang === 'svg'
+  const isStaticSvg = isSvg || isMermaid
   const isDark = theme === 'dark' || (theme === 'system' && systemIsDark)
 
   useEffect(() => {
@@ -241,6 +299,23 @@ export const ArtifactDrawer: React.FC = () => {
     }
     return buildHtmlSrcDoc(artifact.code, isDark)
   }, [artifact.code, isMermaid, isSvg, mermaidSvg, isDark])
+  srcDocRef.current = srcDoc
+  const srcDocHash = useMemo(() => hashString(srcDoc), [srcDoc])
+
+  useEffect(() => {
+    if (!artifact.open || isStaticSvg || tab !== 'preview') return
+    const onMsg = (ev: MessageEvent) => {
+      if (ev.source !== iframeRef.current?.contentWindow) return
+      const data = ev.data as { type?: string; id?: string } | null
+      if (!data || data.type !== 'chatone-sandbox-ready' || data.id !== frameId) return
+      iframeRef.current?.contentWindow?.postMessage(
+        { type: 'chatone-sandbox-render', id: frameId, html: srcDocRef.current },
+        '*'
+      )
+    }
+    window.addEventListener('message', onMsg)
+    return () => window.removeEventListener('message', onMsg)
+  }, [artifact.open, isStaticSvg, tab, frameId])
 
   if (!artifact.open) return null
 
@@ -257,7 +332,9 @@ export const ArtifactDrawer: React.FC = () => {
 
   const handleDownload = async () => {
     const canExportSvg = isSvg || (isMermaid && Boolean(mermaidSvg))
-    const content = isMermaid ? mermaidSvg || artifact.code : artifact.code
+    const rawContent = isMermaid ? mermaidSvg || artifact.code : artifact.code
+    const content = canExportSvg ? sanitizeSvgMarkup(rawContent) : rawContent
+    if (canExportSvg && !content) return
     const ext = canExportSvg ? 'svg' : isMermaid ? 'mmd' : 'html'
     const mime = canExportSvg
       ? 'image/svg+xml;charset=utf-8'
@@ -373,13 +450,24 @@ export const ArtifactDrawer: React.FC = () => {
               Mermaid 渲染失败：{mermaidError}
             </div>
           ) : (
+          isStaticSvg ? (
             <iframe
               key={`${renderKey}-${lang}-${isDark ? 'dark' : 'light'}`}
               title={artifact.title || 'Artifact Preview'}
-              sandbox={isSvg || isMermaid ? '' : 'allow-scripts'}
+              sandbox=""
               srcDoc={srcDoc}
               className="h-full w-full border-0 bg-transparent"
             />
+          ) : (
+            <iframe
+              ref={iframeRef}
+              key={`${renderKey}-${lang}-${isDark ? 'dark' : 'light'}-${srcDocHash}`}
+              title={artifact.title || 'Artifact Preview'}
+              sandbox="allow-scripts"
+              src={`./sandbox.html?id=${encodeURIComponent(frameId)}`}
+              className="h-full w-full border-0 bg-transparent"
+            />
+          )
           )
         ) : (
           <pre className="h-full w-full overflow-auto p-4 text-xs leading-relaxed font-mono text-zinc-800 dark:text-zinc-200 bg-zinc-50 dark:bg-[#0d1117]">

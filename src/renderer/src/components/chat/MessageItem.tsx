@@ -27,7 +27,7 @@ import {
   Wrench,
   X
 } from 'lucide-react'
-import type { ChatMessage, ToolCallRecord } from '@shared/types'
+import type { ChatMessage, RegexRule, ToolCallRecord } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
 import { pushBackHandler } from '@/lib/backStack'
@@ -41,6 +41,8 @@ interface MessageItemProps {
   isStreaming?: boolean
   searchMatch?: 'active' | 'match' | null
   messagesFromEnd?: number
+  convRegexRules?: RegexRule[]
+  parentConversationId?: string | null
 }
 
 const ToolCallPill: React.FC<{ tool: ToolCallRecord }> = ({ tool }) => {
@@ -118,17 +120,28 @@ const MessageItemInner: React.FC<MessageItemProps> = ({
   message,
   isStreaming = false,
   searchMatch = null,
-  messagesFromEnd = 0
+  messagesFromEnd = 0,
+  convRegexRules: convRegexRulesProp,
+  parentConversationId: parentConversationIdProp
 }) => {
   const providers = useAppStore((s) => s.providers)
   const globalRegexRules = useAppStore((s) => s.settings.regexRules)
   const maxInlineCardDepth = useAppStore((s) => s.settings.maxInlineCardDepth ?? 10)
-  const convRegexRules = useAppStore(
-    (s) => s.conversations.find((c) => c.id === conversationId)?.settings.regexRules
+  const storeConvRegexRules = useAppStore((s) =>
+    convRegexRulesProp !== undefined
+      ? undefined
+      : s.conversations.find((c) => c.id === conversationId)?.settings.regexRules
   )
-  const parentConversationId = useAppStore(
-    (s) => s.conversations.find((c) => c.id === conversationId)?.parentConversationId
+  const storeParentConversationId = useAppStore((s) =>
+    parentConversationIdProp !== undefined
+      ? undefined
+      : s.conversations.find((c) => c.id === conversationId)?.parentConversationId
   )
+  const convRegexRules = convRegexRulesProp !== undefined ? convRegexRulesProp : storeConvRegexRules
+  const parentConversationId =
+    parentConversationIdProp !== undefined
+      ? (parentConversationIdProp ?? undefined)
+      : storeParentConversationId
   const setQuotedText = useAppStore((s) => s.setQuotedText)
   const regenerateMessage = useAppStore((s) => s.regenerateMessage)
   const editAndResendMessage = useAppStore((s) => s.editAndResendMessage)
@@ -199,12 +212,19 @@ const MessageItemInner: React.FC<MessageItemProps> = ({
 
   const renderedContent = showRawView ? message.content : displayTransformed.output
 
-  const providerName = providers.find((p) => p.id === message.providerId)?.name
+  const providerName = useMemo(
+    () => providers.find((p) => p.id === message.providerId)?.name,
+    [providers, message.providerId]
+  )
   const modelLabel = message.modelId || ''
 
-  const enabledModels = providers
-    .filter((p) => p.enabled && p.models.length > 0)
-    .flatMap((p) => p.models.map((m) => ({ provider: p, model: m })))
+  const enabledModels = useMemo(
+    () =>
+      providers
+        .filter((p) => p.enabled && p.models.length > 0)
+        .flatMap((p) => p.models.map((m) => ({ provider: p, model: m }))),
+    [providers]
+  )
 
   const handleCopy = async () => {
     try {
@@ -348,7 +368,7 @@ const MessageItemInner: React.FC<MessageItemProps> = ({
                   value={editValue}
                   onChange={(e) => setEditValue(e.target.value)}
                   onKeyDown={(e) => {
-                    if (e.nativeEvent.isComposing) return
+                    if (e.nativeEvent.isComposing || e.keyCode === 229) return
                     if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                       e.preventDefault()
                       void handleSaveEdit()

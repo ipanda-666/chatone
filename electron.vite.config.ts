@@ -10,6 +10,20 @@ const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { versi
 const DESKTOP_PROD_CSP =
   "default-src 'self' data: blob:; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https: http:; frame-src 'self' data: blob:; worker-src 'self' blob:; connect-src 'self' https: http: ws: wss:;"
 
+function emitSandboxHtmlPlugin(): Plugin {
+  return {
+    name: 'chatone-emit-sandbox-html',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sandbox.html',
+        source: readFileSync(resolve('src/renderer/public/sandbox.html'), 'utf8')
+      })
+    }
+  }
+}
+
 function tightenProdCspPlugin(csp: string): Plugin {
   return {
     name: 'chatone-tighten-prod-csp',
@@ -93,6 +107,7 @@ export default defineConfig({
       react(),
       tailwindcss(),
       tightenProdCspPlugin(DESKTOP_PROD_CSP),
+      emitSandboxHtmlPlugin(),
       katexWoff2OnlyPlugin()
     ],
     build: {

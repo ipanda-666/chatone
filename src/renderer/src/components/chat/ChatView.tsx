@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   ArrowDown,
   ArrowLeft,
@@ -30,7 +31,7 @@ import {
 import { assemblePromptPreview, detectRuntimeOsName } from '@shared/promptAssembly'
 import { providerNeedsApiKey } from '@shared/presets'
 import type { AssistantPreset } from '@shared/types'
-import { useAppStore } from '@/store/useAppStore'
+import { getActiveModel, useAppStore } from '@/store/useAppStore'
 import { getBridge } from '@/lib/bridge'
 import { THEME_PACKS } from '@/lib/beautifyPacks'
 import { cn } from '@/lib/utils'
@@ -99,16 +100,26 @@ export const ChatView: React.FC = () => {
   const [findQuery, setFindQuery] = useState('')
   const [findIndex, setFindIndex] = useState(0)
   const [wallpaperFailedUrl, setWallpaperFailedUrl] = useState<string | null>(null)
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== 'undefined' ? window.innerWidth < 768 : false
+  )
 
   const modelRef = useRef<HTMLDivElement>(null)
+  const modelPortalRef = useRef<HTMLDivElement>(null)
   const paramsRef = useRef<HTMLDivElement>(null)
+  const paramsPortalRef = useRef<HTMLDivElement>(null)
   const tokenRef = useRef<HTMLDivElement>(null)
+  const tokenPortalRef = useRef<HTMLDivElement>(null)
   const themeMenuRef = useRef<HTMLDivElement>(null)
+  const themeMenuPortalRef = useRef<HTMLDivElement>(null)
   const exportRef = useRef<HTMLDivElement>(null)
+  const exportPortalRef = useRef<HTMLDivElement>(null)
   const moreMenuRef = useRef<HTMLDivElement>(null)
+  const moreSheetPortalRef = useRef<HTMLDivElement>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
   const scrollContainerRef = useRef<HTMLDivElement>(null)
   const autoScrollRef = useRef(true)
+  const prevScrollConvIdRef = useRef<string | null>(null)
   const exportTimerRef = useRef<number | null>(null)
   const lastTokenStatsRef = useRef<{
     convId: string
@@ -128,23 +139,56 @@ export const ChatView: React.FC = () => {
   } | null>(null)
 
   useEffect(() => {
+    const mq = window.matchMedia('(max-width: 767px)')
+    const sync = () => setIsMobileViewport(mq.matches)
+    sync()
+    mq.addEventListener('change', sync)
+    return () => mq.removeEventListener('change', sync)
+  }, [])
+
+  useEffect(() => {
     const onDocClick = (e: MouseEvent) => {
-      if (modelRef.current && !modelRef.current.contains(e.target as Node)) {
+      const target = e.target as Node
+      if (
+        modelRef.current &&
+        !modelRef.current.contains(target) &&
+        !(modelPortalRef.current && modelPortalRef.current.contains(target))
+      ) {
         setModelDropdownOpen(false)
       }
-      if (paramsRef.current && !paramsRef.current.contains(e.target as Node)) {
+      if (
+        paramsRef.current &&
+        !paramsRef.current.contains(target) &&
+        !(paramsPortalRef.current && paramsPortalRef.current.contains(target))
+      ) {
         setParamsOpen(false)
       }
-      if (tokenRef.current && !tokenRef.current.contains(e.target as Node)) {
+      if (
+        tokenRef.current &&
+        !tokenRef.current.contains(target) &&
+        !(tokenPortalRef.current && tokenPortalRef.current.contains(target))
+      ) {
         setTokenPopoverOpen(false)
       }
-      if (themeMenuRef.current && !themeMenuRef.current.contains(e.target as Node)) {
+      if (
+        themeMenuRef.current &&
+        !themeMenuRef.current.contains(target) &&
+        !(themeMenuPortalRef.current && themeMenuPortalRef.current.contains(target))
+      ) {
         setThemeMenuOpen(false)
       }
-      if (exportRef.current && !exportRef.current.contains(e.target as Node)) {
+      if (
+        exportRef.current &&
+        !exportRef.current.contains(target) &&
+        !(exportPortalRef.current && exportPortalRef.current.contains(target))
+      ) {
         setExportOpen(false)
       }
-      if (moreMenuRef.current && !moreMenuRef.current.contains(e.target as Node)) {
+      if (
+        moreMenuRef.current &&
+        !moreMenuRef.current.contains(target) &&
+        !(moreSheetPortalRef.current && moreSheetPortalRef.current.contains(target))
+      ) {
         setMoreMenuOpen(false)
       }
     }
@@ -183,15 +227,24 @@ export const ChatView: React.FC = () => {
   const lastMsg = activeConv?.messages[activeConv.messages.length - 1]
 
   useEffect(() => {
-    if (!autoScrollRef.current) return
+    const convChanged = prevScrollConvIdRef.current !== (activeConv?.id ?? null)
+    prevScrollConvIdRef.current = activeConv?.id ?? null
+    if (!autoScrollRef.current && !convChanged) return
     const el = scrollContainerRef.current
     if (!el) return
-    el.scrollTo({ top: el.scrollHeight, behavior: activeStreaming ? 'auto' : 'smooth' })
+    el.scrollTo({
+      top: el.scrollHeight,
+      behavior: convChanged || activeStreaming ? 'auto' : 'smooth'
+    })
   }, [
     activeConv?.id,
     activeConv?.messages.length,
     lastMsg?.content,
     lastMsg?.reasoning,
+    lastMsg?.toolCalls,
+    lastMsg?.error,
+    lastMsg?.searchCitations,
+    lastMsg?.kbCitations,
     activeStreaming
   ])
 
@@ -212,22 +265,12 @@ export const ChatView: React.FC = () => {
     el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
   }
 
-  const currentProvider = useMemo(() => {
-    if (!activeConv) return undefined
-    const pid = activeConv.providerId || settings.defaultProviderId
-    const matched = pid ? providers.find((p) => p.id === pid && p.enabled) : undefined
-    return (
-      matched ??
-      providers.find((p) => p.enabled && p.models.length > 0) ??
-      providers.find((p) => p.enabled)
-    )
-  }, [activeConv, providers, settings.defaultProviderId])
-
-  const currentModelId =
-    activeConv?.modelId ||
-    settings.defaultModelId ||
-    currentProvider?.models[0]?.id ||
-    '未选择模型'
+  const resolvedActiveModel = useMemo(
+    () => (activeConv ? getActiveModel(providers, settings, activeConv) : { provider: undefined, modelId: '' }),
+    [providers, settings, activeConv]
+  )
+  const currentProvider = resolvedActiveModel.provider
+  const currentModelId = resolvedActiveModel.modelId || '未选择模型'
 
   const currentModelInfo = currentProvider?.models.find((m) => m.id === currentModelId)
   const activePreset = presets.find((p) => p.id === activeConv?.settings.presetId)
@@ -333,7 +376,9 @@ export const ChatView: React.FC = () => {
     settings.memoryCharBudget,
     settings.regexRules,
     activeConv?.id,
-    isActiveStreaming ? null : activeConv?.messages,
+    isActiveStreaming && !tokenPopoverOpen && !moreMenuOpen && !promptPreviewOpen
+      ? null
+      : activeConv?.messages,
     activeConv?.settings,
     activeConv?.memoryTables,
     activePreset?.name,
@@ -394,13 +439,7 @@ export const ChatView: React.FC = () => {
   )
 
   const hasReadyProvider = useMemo(
-    () =>
-      providers.some(
-        (p) =>
-          p.enabled &&
-          p.models.length > 0 &&
-          (p.protocol === 'ollama' || Boolean(p.apiKey.trim()))
-      ),
+    () => providers.some((p) => p.enabled && p.models.length > 0 && !providerNeedsApiKey(p)),
     [providers]
   )
 
@@ -600,91 +639,105 @@ export const ChatView: React.FC = () => {
               <ChevronDown className="h-3.5 w-3.5 flex-shrink-0 text-stone-400" />
             </button>
 
-            {modelDropdownOpen && (
-              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:left-0 md:top-10 z-40 md:w-80 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden">
-                <div className="border-b border-[var(--border-subtle)] p-2">
-                  <div className="relative">
-                    <Search className="h-3.5 w-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-                    <input
-                      autoFocus
-                      type="text"
-                      value={modelSearch}
-                      onChange={(e) => setModelSearch(e.target.value)}
-                      placeholder="搜索服务商或模型名称..."
-                      className="w-full rounded-xl bg-[var(--bg-muted)] pl-8 pr-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-stone-400 focus:outline-none"
-                    />
-                  </div>
-                </div>
-
-                <div className="max-h-80 overflow-y-auto p-1.5 space-y-2">
-                  {filteredProviders.length === 0 ? (
-                    <div className="px-3 py-6 text-center text-xs text-zinc-400">
-                      未找到可用模型，请在设置中配置服务商或拉取模型列表
-                    </div>
-                  ) : (
-                    filteredProviders.map((prov) => (
-                      <div key={prov.id} className="space-y-0.5">
-                        <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
-                          <span>{prov.name}</span>
-                          {providerNeedsApiKey(prov) && (
-                            <span className="text-[10px] font-normal text-amber-500">
-                              未填 Key
-                            </span>
-                          )}
-                        </div>
-                        {prov.models.map((m) => {
-                          const selected =
-                            currentProvider?.id === prov.id && currentModelId === m.id
-                          return (
-                            <button
-                              key={`${prov.id}:${m.id}`}
-                              type="button"
-                              onClick={() => {
-                                setModelDropdownOpen(false)
-                                void setConversationModel(activeConv.id, prov.id, m.id)
-                              }}
-                              className={cn(
-                                'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors',
-                                selected
-                                  ? 'bg-teal-500/10 text-teal-900 dark:bg-teal-500/20 dark:text-teal-100'
-                                  : 'text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-white/[0.06]'
-                              )}
-                            >
-                              <div className="min-w-0 flex-1">
-                                <div className="truncate font-medium">{m.name}</div>
-                                <div className="truncate text-[10px] text-zinc-400 font-mono">
-                                  {m.id}
-                                </div>
-                              </div>
-                              <div className="flex items-center gap-1 flex-shrink-0 text-zinc-400">
-                                {m.capabilities?.vision && (
-                                  <span title="支持视觉理解">
-                                    <Eye className="h-3 w-3 text-sky-500" />
-                                  </span>
-                                )}
-                                {m.capabilities?.reasoning && (
-                                  <span title="支持深度推理">
-                                    <Brain className="h-3 w-3 text-teal-500" />
-                                  </span>
-                                )}
-                                {m.capabilities?.tools && (
-                                  <span title="支持工具调用">
-                                    <Wrench className="h-3 w-3 text-amber-500" />
-                                  </span>
-                                )}
-                                {selected && (
-                                  <Check className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400 ml-1" />
-                                )}
-                              </div>
-                            </button>
-                          )
-                        })}
+            {modelDropdownOpen &&
+              (() => {
+                const dropdown = (
+                  <div
+                    ref={modelPortalRef}
+                    className={cn(
+                      'z-50 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl overflow-hidden',
+                      isMobileViewport
+                        ? 'fixed inset-x-3 top-14'
+                        : 'absolute left-0 top-10 w-80'
+                    )}
+                  >
+                    <div className="border-b border-[var(--border-subtle)] p-2">
+                      <div className="relative">
+                        <Search className="h-3.5 w-3.5 text-stone-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                        <input
+                          autoFocus
+                          type="text"
+                          value={modelSearch}
+                          onChange={(e) => setModelSearch(e.target.value)}
+                          placeholder="搜索服务商或模型名称..."
+                          className="w-full rounded-xl bg-[var(--bg-muted)] pl-8 pr-3 py-1.5 text-xs text-[var(--text-primary)] placeholder:text-stone-400 focus:outline-none"
+                        />
                       </div>
-                    ))
-                  )}
-                </div>
-              </div>
-            )}
+                    </div>
+
+                    <div className="max-h-80 overflow-y-auto p-1.5 space-y-2">
+                      {filteredProviders.length === 0 ? (
+                        <div className="px-3 py-6 text-center text-xs text-zinc-400">
+                          未找到可用模型，请在设置中配置服务商或拉取模型列表
+                        </div>
+                      ) : (
+                        filteredProviders.map((prov) => (
+                          <div key={prov.id} className="space-y-0.5">
+                            <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-zinc-400 dark:text-zinc-500">
+                              <span>{prov.name}</span>
+                              {providerNeedsApiKey(prov) && (
+                                <span className="text-[10px] font-normal text-amber-500">
+                                  未填 Key
+                                </span>
+                              )}
+                            </div>
+                            {prov.models.map((m) => {
+                              const selected =
+                                currentProvider?.id === prov.id && currentModelId === m.id
+                              return (
+                                <button
+                                  key={`${prov.id}:${m.id}`}
+                                  type="button"
+                                  onClick={() => {
+                                    setModelDropdownOpen(false)
+                                    void setConversationModel(activeConv.id, prov.id, m.id)
+                                  }}
+                                  className={cn(
+                                    'flex w-full items-center justify-between gap-2 rounded-xl px-2.5 py-1.5 text-left text-xs transition-colors',
+                                    selected
+                                      ? 'bg-teal-500/10 text-teal-900 dark:bg-teal-500/20 dark:text-teal-100'
+                                      : 'text-stone-700 dark:text-zinc-200 hover:bg-stone-100 dark:hover:bg-white/[0.06]'
+                                  )}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="truncate font-medium">{m.name}</div>
+                                    <div className="truncate text-[10px] text-zinc-400 font-mono">
+                                      {m.id}
+                                    </div>
+                                  </div>
+                                  <div className="flex items-center gap-1 flex-shrink-0 text-zinc-400">
+                                    {m.capabilities?.vision && (
+                                      <span title="支持视觉理解">
+                                        <Eye className="h-3 w-3 text-sky-500" />
+                                      </span>
+                                    )}
+                                    {m.capabilities?.reasoning && (
+                                      <span title="支持深度推理">
+                                        <Brain className="h-3 w-3 text-teal-500" />
+                                      </span>
+                                    )}
+                                    {m.capabilities?.tools && (
+                                      <span title="支持工具调用">
+                                        <Wrench className="h-3 w-3 text-amber-500" />
+                                      </span>
+                                    )}
+                                    {selected && (
+                                      <Check className="h-3.5 w-3.5 text-teal-600 dark:text-teal-400 ml-1" />
+                                    )}
+                                  </div>
+                                </button>
+                              )
+                            })}
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )
+                return isMobileViewport && typeof document !== 'undefined'
+                  ? createPortal(dropdown, document.body)
+                  : dropdown
+              })()}
           </div>
 
           {/* System Prompt & Preset Drawer Toggle */}
@@ -750,8 +803,16 @@ export const ChatView: React.FC = () => {
               <span>~{formatTokenCount(tokenStats.total)}</span>
             </button>
 
-            {tokenPopoverOpen && (
-              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:right-0 md:top-9 z-40 md:w-72 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-xl space-y-2.5">
+            {tokenPopoverOpen &&
+              (() => {
+                const popover = (
+                  <div
+                    ref={tokenPortalRef}
+                    className={cn(
+                      'z-50 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3.5 text-xs shadow-xl space-y-2.5',
+                      isMobileViewport ? 'fixed inset-x-3 top-14' : 'absolute right-0 top-9 w-72'
+                    )}
+                  >
                 <div className="flex items-center justify-between font-semibold text-[var(--text-primary)]">
                   <span>上下文用量估算</span>
                   <span className="font-mono text-[11px] text-[var(--text-muted)]">
@@ -841,7 +902,11 @@ export const ChatView: React.FC = () => {
                   </button>
                 </div>
               </div>
-            )}
+                )
+                return isMobileViewport && typeof document !== 'undefined'
+                  ? createPortal(popover, document.body)
+                  : popover
+              })()}
           </div>
 
           {/* In-Conversation Find (Ctrl+F) */}
@@ -884,8 +949,16 @@ export const ChatView: React.FC = () => {
               <span className="hidden @2xl:inline">参数</span>
             </button>
 
-            {paramsOpen && (
-              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:right-0 md:top-10 z-40 md:w-72 max-h-[min(26rem,75vh)] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-4 space-y-3.5 text-xs">
+            {paramsOpen &&
+              (() => {
+                const popover = (
+                  <div
+                    ref={paramsPortalRef}
+                    className={cn(
+                      'z-50 max-h-[min(26rem,75vh)] overflow-y-auto rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl p-4 space-y-3.5 text-xs',
+                      isMobileViewport ? 'fixed inset-x-3 top-14' : 'absolute right-0 top-10 w-72'
+                    )}
+                  >
                 <div className="flex items-center justify-between">
                   <span className="font-semibold text-[var(--text-primary)]">
                     对话推理参数
@@ -1004,7 +1077,11 @@ export const ChatView: React.FC = () => {
                   />
                 </div>
               </div>
-            )}
+                )
+                return isMobileViewport && typeof document !== 'undefined'
+                  ? createPortal(popover, document.body)
+                  : popover
+              })()}
           </div>
 
           {/* Quick Theme / Wallpaper Switcher */}
@@ -1024,8 +1101,16 @@ export const ChatView: React.FC = () => {
               <span className="hidden @2xl:inline">皮肤</span>
             </button>
 
-            {themeMenuOpen && (
-              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:right-0 md:top-10 z-40 md:w-64 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl">
+            {themeMenuOpen &&
+              (() => {
+                const popover = (
+                  <div
+                    ref={themeMenuPortalRef}
+                    className={cn(
+                      'z-50 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-2 shadow-xl',
+                      isMobileViewport ? 'fixed inset-x-3 top-14' : 'absolute right-0 top-10 w-64'
+                    )}
+                  >
                 <div className="mb-1.5 flex items-center justify-between px-1.5 text-[11px] font-medium text-[var(--text-muted)]">
                   <span>快速氛围换肤</span>
                   {wallpaperUrl && (
@@ -1078,7 +1163,11 @@ export const ChatView: React.FC = () => {
                   上传壁纸 / AI 一句话美化
                 </button>
               </div>
-            )}
+                )
+                return isMobileViewport && typeof document !== 'undefined'
+                  ? createPortal(popover, document.body)
+                  : popover
+              })()}
           </div>
 
           {/* Export Dropdown */}
@@ -1093,8 +1182,16 @@ export const ChatView: React.FC = () => {
               <span className="hidden @2xl:inline">导出</span>
             </button>
 
-            {exportOpen && (
-              <div className="max-md:fixed max-md:inset-x-3 max-md:top-14 md:absolute md:right-0 md:top-10 z-40 md:w-36 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl py-1 text-xs">
+            {exportOpen &&
+              (() => {
+                const popover = (
+                  <div
+                    ref={exportPortalRef}
+                    className={cn(
+                      'z-50 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-xl py-1 text-xs',
+                      isMobileViewport ? 'fixed inset-x-3 top-14' : 'absolute right-0 top-10 w-36'
+                    )}
+                  >
                 {(
                   [
                     ['markdown', 'Markdown (.md)'],
@@ -1113,7 +1210,11 @@ export const ChatView: React.FC = () => {
                   </button>
                 ))}
               </div>
-            )}
+                )
+                return isMobileViewport && typeof document !== 'undefined'
+                  ? createPortal(popover, document.body)
+                  : popover
+              })()}
           </div>
 
           <span className="mx-0.5 hidden @lg:block h-4 w-px bg-[var(--border-subtle)]" />
@@ -1208,13 +1309,15 @@ export const ChatView: React.FC = () => {
               <MoreHorizontal className="h-4 w-4" />
             </button>
 
-            {moreMenuOpen && (
-              <>
-                <div
-                  onClick={() => setMoreMenuOpen(false)}
-                  className="fixed inset-0 z-30 bg-black/25 backdrop-blur-[1px]"
-                />
-                <div className="fixed inset-x-3 bottom-16 max-h-[75dvh] overflow-y-auto z-40 rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-2xl space-y-3 text-xs">
+            {moreMenuOpen &&
+              typeof document !== 'undefined' &&
+              createPortal(
+                <div ref={moreSheetPortalRef}>
+                  <div
+                    onClick={() => setMoreMenuOpen(false)}
+                    className="fixed inset-0 z-[55] bg-black/25 backdrop-blur-[1px]"
+                  />
+                  <div className="fixed inset-x-3 bottom-16 max-h-[75dvh] overflow-y-auto z-[56] rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] p-3 shadow-2xl space-y-3 text-xs">
                   <div className="flex items-center justify-between border-b border-[var(--border-subtle)] pb-2">
                     <span className="font-semibold text-[var(--text-primary)]">更多工具与对话设置</span>
                     <button
@@ -1450,8 +1553,9 @@ export const ChatView: React.FC = () => {
                     </div>
                   </div>
                 </div>
-              </>
-            )}
+                </div>,
+                document.body
+              )}
           </div>
         </div>
       </header>
@@ -1764,6 +1868,8 @@ export const ChatView: React.FC = () => {
                     isStreaming={activeStreaming?.messageId === msg.id}
                     searchMatch={searchMatch}
                     messagesFromEnd={activeConv.messages.length - 1 - idx}
+                    convRegexRules={activeConv.settings.regexRules}
+                    parentConversationId={activeConv.parentConversationId}
                   />
                 )
               })}

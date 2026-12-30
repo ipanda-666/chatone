@@ -73,10 +73,64 @@ function findTagOpenEnd(src: string, startIdx: number): number {
   return -1
 }
 
+const REGEX_PREFIX_KEYWORDS = new Set([
+  'return',
+  'case',
+  'throw',
+  'typeof',
+  'in',
+  'of',
+  'instanceof',
+  'void',
+  'delete',
+  'else',
+  'do',
+  'yield',
+  'await'
+])
+
+const REGEX_PREFIX_CHARS = new Set([
+  '(',
+  ',',
+  '=',
+  ':',
+  '[',
+  '!',
+  '&',
+  '|',
+  '?',
+  '{',
+  '}',
+  ';',
+  '~',
+  '^',
+  '%',
+  '*',
+  '+',
+  '-',
+  '<',
+  '>'
+])
+
+function isIdentStart(ch: string): boolean {
+  const c = ch.charCodeAt(0)
+  return (
+    (c >= 65 && c <= 90) ||
+    (c >= 97 && c <= 122) ||
+    c === 95 ||
+    c === 36
+  )
+}
+
+function isIdentPart(ch: string): boolean {
+  const c = ch.charCodeAt(0)
+  return isIdentStart(ch) || (c >= 48 && c <= 57)
+}
+
 /**
  * Finds the end index (after closing `</script>`) starting after the opening `<script...>` tag,
- * skipping quoted JS strings, template literals, and comments so `"</div>"` or `"</script>"`
- * literals do not prematurely close the block.
+ * skipping quoted JS strings, template literals, comments, and regex literals so `"</div>"`,
+ * `"</script>"`, or `/<\/script>/` literals do not prematurely close the block.
  */
 function findScriptBlockEnd(src: string, contentStart: number): number {
   const len = src.length
@@ -84,18 +138,55 @@ function findScriptBlockEnd(src: string, contentStart: number): number {
   let escaped = false
   let inLineComment = false
   let inBlockComment = false
+  let inRegex = false
+  let inRegexCharClass = false
+  let canStartRegex = true
+  let prevNonWs = ''
 
   for (let i = contentStart; i < len; i++) {
     const ch = src[i]
     const next = src[i + 1]
     if (inLineComment) {
-      if (ch === '\n' || ch === '\r') inLineComment = false
+      if (ch === '\n' || ch === '\r') {
+        inLineComment = false
+        canStartRegex = true
+      }
       continue
     }
     if (inBlockComment) {
       if (ch === '*' && next === '/') {
         inBlockComment = false
         i++
+      }
+      continue
+    }
+    if (inRegex) {
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (ch === '\\') {
+        escaped = true
+        continue
+      }
+      if (ch === '[') {
+        inRegexCharClass = true
+        continue
+      }
+      if (ch === ']') {
+        inRegexCharClass = false
+        continue
+      }
+      if (ch === '\n' || ch === '\r') {
+        inRegex = false
+        inRegexCharClass = false
+        canStartRegex = true
+        continue
+      }
+      if (ch === '/' && !inRegexCharClass) {
+        inRegex = false
+        canStartRegex = false
+        prevNonWs = '/'
       }
       continue
     }
@@ -110,6 +201,8 @@ function findScriptBlockEnd(src: string, contentStart: number): number {
       }
       if (ch === inStr) {
         inStr = null
+        canStartRegex = false
+        prevNonWs = ch
       }
       continue
     }
@@ -123,6 +216,17 @@ function findScriptBlockEnd(src: string, contentStart: number): number {
       i++
       continue
     }
+    if (ch === '/') {
+      if (canStartRegex) {
+        inRegex = true
+        inRegexCharClass = false
+        escaped = false
+      } else {
+        canStartRegex = true
+        prevNonWs = '/'
+      }
+      continue
+    }
     if (ch === '"' || ch === '\'' || ch === '`') {
       inStr = ch
       continue
@@ -131,6 +235,35 @@ function findScriptBlockEnd(src: string, contentStart: number): number {
       const m = /^<\/script\s*>/i.exec(src.slice(i, i + 16))
       if (m) return i + m[0].length
     }
+    if (ch === '\n' || ch === '\r') {
+      canStartRegex = true
+      continue
+    }
+    if (ch === ' ' || ch === '\t') {
+      continue
+    }
+    if (isIdentStart(ch)) {
+      let j = i + 1
+      while (j < len && isIdentPart(src[j])) j++
+      const word = src.slice(i, j)
+      canStartRegex = prevNonWs !== '.' && REGEX_PREFIX_KEYWORDS.has(word)
+      prevNonWs = src[j - 1]
+      i = j - 1
+      continue
+    }
+    if (ch >= '0' && ch <= '9') {
+      canStartRegex = false
+      prevNonWs = ch
+      continue
+    }
+    if (REGEX_PREFIX_CHARS.has(ch)) {
+      canStartRegex = true
+    } else if (ch === ')' || ch === ']') {
+      canStartRegex = false
+    } else {
+      canStartRegex = false
+    }
+    prevNonWs = ch
   }
   return -1
 }
@@ -384,8 +517,27 @@ function splitRawHtmlFromText(
 
     let endIdx = -1
     if (foundTag === 'doctype') {
-      const htmlClose = /<\/html\s*>/i.exec(chunk.slice(foundIdx))
-      endIdx = htmlClose ? foundIdx + htmlClose.index + htmlClose[0].length : -1
+      const doctypeEnd = findTagOpenEnd(chunk, foundIdx)
+      if (doctypeEnd !== -1) {
+        let probeIdx = doctypeEnd + 1
+        while (probeIdx < len) {
+          const ws = /^\s*/.exec(chunk.slice(probeIdx))?.[0].length ?? 0
+          probeIdx += ws
+          if (chunk.startsWith('<!--', probeIdx)) {
+            const cEnd = chunk.indexOf('-->', probeIdx + 4)
+            if (cEnd === -1) {
+              probeIdx = len
+              break
+            }
+            probeIdx = cEnd + 3
+            continue
+          }
+          break
+        }
+        if (/^<html(?=[\s>])/i.test(chunk.slice(probeIdx, probeIdx + 16))) {
+          endIdx = findBalancedTagEnd(chunk, probeIdx, 'html')
+        }
+      }
     } else if (foundTag === 'script') {
       const openEnd = findTagOpenEnd(chunk, foundIdx)
       if (openEnd !== -1) {
@@ -456,13 +608,26 @@ function splitRawHtmlFromText(
   }
 }
 
+function isClosingFenceLine(lineNoNl: string, fenceChar: string, fenceLen: number): boolean {
+  let i = 0
+  while (i < lineNoNl.length && (lineNoNl[i] === ' ' || lineNoNl[i] === '\t')) i++
+  let count = 0
+  while (i < lineNoNl.length && lineNoNl[i] === fenceChar) {
+    count++
+    i++
+  }
+  if (count < fenceLen) return false
+  while (i < lineNoNl.length && (lineNoNl[i] === ' ' || lineNoNl[i] === '\t')) i++
+  return i === lineNoNl.length
+}
+
 /**
  * Splits markdown content into standard Markdown segments and inline sandboxed HTML/CSS cards.
  */
 export function splitContentSegments(
   rawContent: string,
   inlineHtmlMode: 'off' | 'cards' | 'all-html' = 'all-html',
-  streaming = false
+  _streaming = false
 ): ContentSegment[] {
   if (!rawContent) return []
   const content = rawContent.replace(/\r\n?/g, '\n')
@@ -471,53 +636,86 @@ export function splitContentSegments(
   }
 
   const segments: ContentSegment[] = []
-  // Match closed fenced code blocks (``` or ~~~), including empty fences like ```html\n```
-  const fenceRe = /(^|\n)([ \t]*)(`{3,}|~{3,})([^\n]*)\n(?:([\s\S]*?)\n)?\2\3(?=\n|$)/g
-  let lastIndex = 0
-  let match: RegExpExecArray | null
-
   const pushNonFence = (chunk: string) => {
     if (!chunk) return
     splitRawHtmlFromText(chunk, segments)
   }
 
-  while ((match = fenceRe.exec(content)) !== null) {
-    const matchStart = match.index + match[1].length
-    const before = content.slice(lastIndex, matchStart)
-    pushNonFence(before)
+  const len = content.length
+  let pos = 0
+  let nonFenceStart = 0
+  let inFence = false
+  let fenceChar = ''
+  let fenceLen = 0
+  let fenceLang = ''
+  let fenceBlockStart = 0
+  let fenceBodyStart = 0
 
-    const lang = match[4].trim().split(/\s+/)[0]?.toLowerCase() ?? ''
-    const code = match[5] ?? ''
-    const shouldRenderInline =
-      Boolean(code.trim()) &&
-      (CARD_FENCE_LANGS.has(lang) ||
-        (inlineHtmlMode === 'all-html' && HTML_FENCE_LANGS.has(lang)))
+  while (pos < len) {
+    const nlIdx = content.indexOf('\n', pos)
+    const lineEnd = nlIdx === -1 ? len : nlIdx
+    const nextPos = nlIdx === -1 ? len : nlIdx + 1
+    const lineNoNl = content.slice(pos, lineEnd)
 
-    if (shouldRenderInline && (!streaming || match[0].length > 0)) {
-      segments.push({
-        type: 'html-card',
-        html: code,
-        label: CARD_FENCE_LANGS.has(lang) ? '美化组件' : 'HTML 渲染',
-        fromFence: true
-      })
-    } else {
-      segments.push({
-        type: 'markdown',
-        content: content.slice(matchStart, match.index + match[0].length)
-      })
+    if (!inFence) {
+      const openMatch = /^[ \t]*(`{3,}|~{3,})/.exec(lineNoNl)
+      if (openMatch) {
+        const marker = openMatch[1]
+        const ch = marker[0]
+        const after = lineNoNl.slice(openMatch[0].length)
+        // CommonMark: backtick fence info strings cannot contain backticks
+        if (ch === '~' || !after.includes('`')) {
+          if (pos > nonFenceStart) {
+            pushNonFence(content.slice(nonFenceStart, pos))
+          }
+          inFence = true
+          fenceChar = ch
+          fenceLen = marker.length
+          fenceLang = after.trim().split(/\s+/)[0]?.toLowerCase() ?? ''
+          fenceBlockStart = pos
+          fenceBodyStart = nextPos
+          pos = nextPos
+          continue
+        }
+      }
+    } else if (isClosingFenceLine(lineNoNl, fenceChar, fenceLen)) {
+      let code = content.slice(fenceBodyStart, pos)
+      if (code.endsWith('\n')) {
+        code = code.slice(0, -1)
+      }
+      const shouldRenderInline =
+        Boolean(code.trim()) &&
+        (CARD_FENCE_LANGS.has(fenceLang) ||
+          (inlineHtmlMode === 'all-html' && HTML_FENCE_LANGS.has(fenceLang)))
+
+      if (shouldRenderInline) {
+        segments.push({
+          type: 'html-card',
+          html: code,
+          label: CARD_FENCE_LANGS.has(fenceLang) ? '美化组件' : 'HTML 渲染',
+          fromFence: true
+        })
+      } else {
+        segments.push({
+          type: 'markdown',
+          content: content.slice(fenceBlockStart, lineEnd)
+        })
+      }
+      inFence = false
+      fenceChar = ''
+      fenceLen = 0
+      fenceLang = ''
+      nonFenceStart = lineEnd
     }
 
-    lastIndex = match.index + match[0].length
+    pos = nextPos
   }
 
-  const tail = content.slice(lastIndex)
-  if (tail) {
-    if (streaming && /(?:^|\n)[ \t]*(?:`{3,}|~{3,})/.test(tail)) {
-      // Unclosed code fence while streaming -> keep as markdown
-      segments.push({ type: 'markdown', content: tail })
-    } else {
-      pushNonFence(tail)
-    }
+  if (inFence) {
+    // Unclosed code fence: keep verbatim as markdown (O(n), no backtracking)
+    segments.push({ type: 'markdown', content: content.slice(fenceBlockStart) })
+  } else if (nonFenceStart < len) {
+    pushNonFence(content.slice(nonFenceStart))
   }
 
   // Merge adjacent markdown segments to avoid unnecessary ReactMarkdown splits

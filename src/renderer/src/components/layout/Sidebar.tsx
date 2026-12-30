@@ -335,7 +335,7 @@ export const Sidebar: React.FC = () => {
                 value={editingTitle}
                 onChange={(e) => setEditingTitle(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
                     e.preventDefault()
                     void commitRename(conv.id)
                   } else if (e.key === 'Escape') {

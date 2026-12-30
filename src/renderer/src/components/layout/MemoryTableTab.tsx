@@ -726,7 +726,7 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
               <div className="flex flex-wrap items-center gap-1.5 border-t border-[var(--border-subtle)] pt-2">
                 <button
                   type="button"
-                  disabled={updating || conversation.messages.length === 0}
+                  disabled={updating || Boolean(bgStatus?.busy) || conversation.messages.length === 0}
                   onClick={() => void handleAiUpdate(true)}
                   className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2 py-1 hover:bg-[var(--bg-muted)] disabled:opacity-45"
                 >
@@ -973,6 +973,7 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                       value={renameDraft}
                       onChange={(e) => setRenameDraft(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
                         if (e.key === 'Enter') {
                           e.preventDefault()
                           void handleCommitRename()
@@ -1091,6 +1092,7 @@ export const MemoryTableTab: React.FC<MemoryTableTabProps> = ({ conversation }) 
                       value={newColName}
                       onChange={(e) => setNewColName(e.target.value)}
                       onKeyDown={(e) => {
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return
                         if (e.key === 'Enter') {
                           e.preventDefault()
                           void handleAddColumn(activeTable.id)

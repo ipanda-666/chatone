@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react'
+import React, { useEffect, useMemo, useRef, useState } from 'react'
 import {
   Check,
   KeyRound,
@@ -38,7 +38,6 @@ export const ApiSetupModal: React.FC = () => {
   const updateSettings = useAppStore((s) => s.updateSettings)
   const setConversationModel = useAppStore((s) => s.setConversationModel)
   const testProvider = useAppStore((s) => s.testProvider)
-  const fetchModels = useAppStore((s) => s.fetchModels)
   const sendMessage = useAppStore((s) => s.sendMessage)
   const setQuotedText = useAppStore((s) => s.setQuotedText)
   const setTurnNote = useAppStore((s) => s.setTurnNote)
@@ -49,6 +48,7 @@ export const ApiSetupModal: React.FC = () => {
   const [apiKeyDraft, setApiKeyDraft] = useState('')
   const [baseUrlDraft, setBaseUrlDraft] = useState('')
   const [selectedModelId, setSelectedModelId] = useState('')
+  const [fetchedModelsByProvider, setFetchedModelsByProvider] = useState<Record<string, ModelInfo[]>>({})
 
   // Custom third-party provider state
   const [customName, setCustomName] = useState('')
@@ -62,6 +62,17 @@ export const ApiSetupModal: React.FC = () => {
   const [testing, setTesting] = useState(false)
   const [fetching, setFetching] = useState(false)
   const [feedback, setFeedback] = useState<{ ok: boolean; text: string } | null>(null)
+
+  const openRef = useRef(modal.open)
+  const busyRef = useRef(busy)
+  const selectedIdRef = useRef(selectedId)
+  const tabRef = useRef(tab)
+  const reqGenRef = useRef(0)
+
+  openRef.current = modal.open
+  busyRef.current = busy
+  selectedIdRef.current = selectedId
+  tabRef.current = tab
 
   const mainstreamProviders = useMemo(() => {
     const byId = new Map<string, ProviderConfig>()
@@ -84,8 +95,17 @@ export const ApiSetupModal: React.FC = () => {
   const selectedProvider =
     mainstreamProviders.find((p) => p.id === selectedId) ?? mainstreamProviders[0]
 
+  const effectiveModels = useMemo(() => {
+    if (!selectedProvider) return []
+    return fetchedModelsByProvider[selectedProvider.id] ?? selectedProvider.models
+  }, [selectedProvider, fetchedModelsByProvider])
+
   useEffect(() => {
-    if (!modal.open) return
+    if (!modal.open) {
+      reqGenRef.current += 1
+      return
+    }
+    reqGenRef.current += 1
     const conv = modal.conversationId
       ? conversations.find((c) => c.id === modal.conversationId)
       : undefined
@@ -104,16 +124,46 @@ export const ApiSetupModal: React.FC = () => {
     } else {
       setTab('custom')
     }
+    setFetchedModelsByProvider({})
+    setCustomName('')
+    setCustomProtocol('openai')
+    setCustomBaseUrl('')
+    setCustomApiKey('')
+    setCustomModelId('')
+    setCustomModels([])
+    setTesting(false)
+    setFetching(false)
     setFeedback(null)
     setBusy(false)
   }, [modal.open, modal.conversationId])
 
   useEffect(() => {
+    if (!modal.open || tab !== 'mainstream') return
+    if (
+      effectiveModels.length > 0 &&
+      (!selectedModelId || !effectiveModels.some((m) => m.id === selectedModelId))
+    ) {
+      setSelectedModelId(effectiveModels[0].id)
+    }
+  }, [modal.open, tab, effectiveModels, selectedModelId])
+
+  const safeClose = () => {
+    if (busyRef.current) return
+    reqGenRef.current += 1
+    closeApiSetupModal()
+  }
+
+  useEffect(() => {
     if (!modal.open) return
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') closeApiSetupModal()
+      if (e.key === 'Escape' && !busyRef.current) {
+        reqGenRef.current += 1
+        closeApiSetupModal()
+      }
     }
     const removeBack = pushBackHandler(() => {
+      if (busyRef.current) return true
+      reqGenRef.current += 1
       closeApiSetupModal()
       return true
     })
@@ -127,10 +177,14 @@ export const ApiSetupModal: React.FC = () => {
   if (!modal.open) return null
 
   const handleSelectMainstream = (prov: ProviderConfig) => {
+    reqGenRef.current += 1
+    setTesting(false)
+    setFetching(false)
     setSelectedId(prov.id)
     setApiKeyDraft(prov.apiKey || '')
     setBaseUrlDraft(prov.baseUrl || '')
-    setSelectedModelId(prov.models[0]?.id || '')
+    const cached = fetchedModelsByProvider[prov.id]
+    setSelectedModelId((cached ?? prov.models)[0]?.id || '')
     setFeedback(null)
   }
 
@@ -142,7 +196,8 @@ export const ApiSetupModal: React.FC = () => {
       ...selectedProvider,
       enabled: true,
       baseUrl,
-      apiKey
+      apiKey,
+      models: effectiveModels
     }
   }
 
@@ -169,7 +224,8 @@ export const ApiSetupModal: React.FC = () => {
   }
 
   const handleTest = async () => {
-    const candidate = tab === 'mainstream' ? buildMainstreamCandidate() : buildCustomCandidate()
+    const reqTab = tab
+    const candidate = reqTab === 'mainstream' ? buildMainstreamCandidate() : buildCustomCandidate()
     if (!candidate) return
     if (!candidate.baseUrl) {
       setFeedback({ ok: false, text: '请先填写 API 地址（Base URL）' })
@@ -179,18 +235,26 @@ export const ApiSetupModal: React.FC = () => {
       setFeedback({ ok: false, text: '请先填写 API 令牌（Key）' })
       return
     }
+    const gen = ++reqGenRef.current
+    const reqProviderId = candidate.id
     setTesting(true)
     setFeedback(null)
     try {
       const res = await testProvider(candidate)
+      if (!openRef.current || reqGenRef.current !== gen || tabRef.current !== reqTab) return
+      if (reqTab === 'mainstream' && selectedIdRef.current !== reqProviderId) return
       setFeedback({
         ok: res.ok,
         text: `${res.ok ? '连接成功' : '连接失败'}（${res.latencyMs}ms）：${res.message}`
       })
     } catch (err) {
+      if (!openRef.current || reqGenRef.current !== gen || tabRef.current !== reqTab) return
+      if (reqTab === 'mainstream' && selectedIdRef.current !== reqProviderId) return
       setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) })
     } finally {
-      setTesting(false)
+      if (reqGenRef.current === gen) {
+        setTesting(false)
+      }
     }
   }
 
@@ -204,20 +268,25 @@ export const ApiSetupModal: React.FC = () => {
       setFeedback({ ok: false, text: '请先填写 API 令牌（Key）' })
       return
     }
+    const gen = ++reqGenRef.current
     setFetching(true)
     setFeedback(null)
     try {
       // Call bridge directly without saving an incomplete custom provider first
       const models = await getBridge().fetchProviderModels(candidate)
+      if (!openRef.current || reqGenRef.current !== gen || tabRef.current !== 'custom') return
       setCustomModels(models)
       if (models.length > 0 && !customModelId.trim()) {
         setCustomModelId(models[0].id)
       }
       setFeedback({ ok: true, text: `已拉取 ${models.length} 个可用模型` })
     } catch (err) {
+      if (!openRef.current || reqGenRef.current !== gen || tabRef.current !== 'custom') return
       setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) })
     } finally {
-      setFetching(false)
+      if (reqGenRef.current === gen) {
+        setFetching(false)
+      }
     }
   }
 
@@ -228,23 +297,49 @@ export const ApiSetupModal: React.FC = () => {
       setFeedback({ ok: false, text: '请先填写 API 令牌（Key）' })
       return
     }
+    const gen = ++reqGenRef.current
+    const reqProviderId = candidate.id
     setFetching(true)
     setFeedback(null)
     try {
-      const models = await fetchModels(candidate)
-      if (models.length > 0 && !models.some((m) => m.id === selectedModelId)) {
-        setSelectedModelId(models[0].id)
+      // Call bridge directly so unsaved drafts/enabled flags/models are never persisted before clicking Save
+      const models = await getBridge().fetchProviderModels(candidate)
+      if (
+        !openRef.current ||
+        reqGenRef.current !== gen ||
+        tabRef.current !== 'mainstream' ||
+        selectedIdRef.current !== reqProviderId
+      ) {
+        return
       }
-      setFeedback({ ok: true, text: `已拉取 ${models.length} 个最新模型` })
+      if (models.length > 0) {
+        setFetchedModelsByProvider((prev) => ({ ...prev, [reqProviderId]: models }))
+        if (!models.some((m) => m.id === selectedModelId)) {
+          setSelectedModelId(models[0].id)
+        }
+        setFeedback({ ok: true, text: `已拉取 ${models.length} 个最新模型` })
+      } else {
+        setFeedback({ ok: false, text: '接口未返回任何模型，已保留原有模型列表' })
+      }
     } catch (err) {
+      if (
+        !openRef.current ||
+        reqGenRef.current !== gen ||
+        tabRef.current !== 'mainstream' ||
+        selectedIdRef.current !== reqProviderId
+      ) {
+        return
+      }
       setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) })
     } finally {
-      setFetching(false)
+      if (reqGenRef.current === gen) {
+        setFetching(false)
+      }
     }
   }
 
   const handleSaveAndSend = async () => {
-    if (busy) return
+    if (busy || fetching) return
     setFeedback(null)
 
     const candidate = tab === 'mainstream' ? buildMainstreamCandidate() : buildCustomCandidate()
@@ -276,7 +371,15 @@ export const ApiSetupModal: React.FC = () => {
       ]
     }
 
+    const targetConvId = modal.conversationId
+    const pendingText = modal.pendingText
+    const pendingAtts = modal.pendingAttachments
+    const pendingTurnNote = modal.pendingTurnNote
+    const shouldClearComposer = modal.clearComposerOnSuccess === true
+    const hasPendingMessage = Boolean(targetConvId && (pendingText.trim() || pendingAtts.length > 0))
+
     setBusy(true)
+    busyRef.current = true
     try {
       await upsertProvider(candidate)
       await updateSettings({
@@ -284,46 +387,74 @@ export const ApiSetupModal: React.FC = () => {
         defaultModelId: finalModelId
       })
 
-      const targetConvId = modal.conversationId
-      const pendingText = modal.pendingText
-      const pendingAtts = modal.pendingAttachments
-      const pendingTurnNote = modal.pendingTurnNote
-      const shouldClearComposer = modal.clearComposerOnSuccess === true
+      if (!openRef.current) return
 
       if (targetConvId) {
         await setConversationModel(targetConvId, candidate.id, finalModelId)
       }
 
-      closeApiSetupModal()
+      if (!openRef.current) return
 
-      if (targetConvId && (pendingText.trim() || pendingAtts.length > 0)) {
+      if (hasPendingMessage && targetConvId) {
         const res = await sendMessage(targetConvId, pendingText, pendingAtts, {
           turnNote: pendingTurnNote || undefined
         })
-        if (res.ok) {
-          if (pendingTurnNote) setTurnNote(targetConvId, '')
-          if (shouldClearComposer) {
-            setQuotedText(null, targetConvId)
-            requestComposerClear(targetConvId)
+        if (!res.ok) {
+          if (openRef.current) {
+            setFeedback({ ok: false, text: res.error || '发送失败，请检查模型配置后重试' })
           }
+          return
+        }
+        if (
+          pendingTurnNote &&
+          (useAppStore.getState().turnNoteByConv[targetConvId]?.trim() ?? '') === pendingTurnNote.trim()
+        ) {
+          setTurnNote(targetConvId, '')
+        }
+        if (shouldClearComposer) {
+          setQuotedText(null, targetConvId)
+          requestComposerClear(
+            targetConvId,
+            pendingText,
+            pendingAtts.map((a) => a.id)
+          )
         }
       }
+
+      if (openRef.current) {
+        closeApiSetupModal()
+      }
     } catch (err) {
-      setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) })
+      if (openRef.current) {
+        setFeedback({ ok: false, text: err instanceof Error ? err.message : String(err) })
+      }
     } finally {
+      busyRef.current = false
       setBusy(false)
     }
   }
 
   const isWeb = isWebRuntime()
   const hasPending = Boolean(modal.pendingText.trim() || modal.pendingAttachments.length > 0)
+  const mainstreamKeyOptional =
+    selectedProvider?.protocol === 'ollama' || selectedProvider?.id === 'lmstudio'
+  const customKeyOptional = customProtocol === 'ollama'
 
   return (
     <div
       className="fixed inset-0 z-[70] flex items-center justify-center bg-black/55 p-3 sm:p-4 backdrop-blur-xs"
-      onClick={closeApiSetupModal}
+      onClick={safeClose}
     >
-      <div
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          void handleSaveAndSend()
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.nativeEvent.isComposing || e.keyCode === 229)) {
+            e.preventDefault()
+          }
+        }}
         onClick={(e) => e.stopPropagation()}
         className="flex max-h-[92dvh] w-full max-w-2xl flex-col overflow-hidden rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] shadow-2xl"
       >
@@ -344,9 +475,10 @@ export const ApiSetupModal: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={closeApiSetupModal}
+            disabled={busy}
+            onClick={safeClose}
             aria-label="关闭"
-            className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)]"
+            className="inline-flex min-h-8 min-w-8 shrink-0 items-center justify-center rounded-lg text-[var(--text-muted)] hover:bg-[var(--bg-muted)] hover:text-[var(--text-primary)] disabled:opacity-40"
           >
             <X className="h-4 w-4" />
           </button>
@@ -358,6 +490,9 @@ export const ApiSetupModal: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                reqGenRef.current += 1
+                setTesting(false)
+                setFetching(false)
                 setTab('mainstream')
                 setFeedback(null)
               }}
@@ -374,6 +509,9 @@ export const ApiSetupModal: React.FC = () => {
             <button
               type="button"
               onClick={() => {
+                reqGenRef.current += 1
+                setTesting(false)
+                setFetching(false)
                 setTab('custom')
                 setFeedback(null)
               }}
@@ -426,19 +564,19 @@ export const ApiSetupModal: React.FC = () => {
                 <div className="space-y-3 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/30 p-3.5">
                   <div>
                     <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                      {selectedProvider.protocol === 'ollama' ? 'API 令牌（本地 Ollama 可留空）' : 'API 令牌（Key）'}
+                      {mainstreamKeyOptional ? 'API 令牌（可选）' : 'API 令牌（Key）'}
                     </label>
                     <input
                       type="password"
                       value={apiKeyDraft}
                       onChange={(e) => setApiKeyDraft(e.target.value)}
                       placeholder={
-                        selectedProvider.protocol === 'ollama'
-                          ? '无需填写'
+                        mainstreamKeyOptional
+                          ? '本地服务可留空（可选）'
                           : '粘贴你的 API Key（如 sk-...）'
                       }
                       autoComplete="off"
-                      className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[var(--text-primary)] outline-none focus:border-teal-600"
+                      className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                     />
                   </div>
 
@@ -458,13 +596,17 @@ export const ApiSetupModal: React.FC = () => {
                           拉取最新
                         </button>
                       </div>
-                      {selectedProvider.models.length > 0 ? (
+                      {effectiveModels.length > 0 ? (
                         <select
-                          value={selectedModelId}
+                          value={
+                            effectiveModels.some((m) => m.id === selectedModelId)
+                              ? selectedModelId
+                              : effectiveModels[0]?.id || ''
+                          }
                           onChange={(e) => setSelectedModelId(e.target.value)}
-                          className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[var(--text-primary)] outline-none focus:border-teal-600"
+                          className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                         >
-                          {selectedProvider.models.map((m) => (
+                          {effectiveModels.map((m) => (
                             <option key={m.id} value={m.id}>
                               {m.name} ({m.id})
                             </option>
@@ -476,7 +618,7 @@ export const ApiSetupModal: React.FC = () => {
                           value={selectedModelId}
                           onChange={(e) => setSelectedModelId(e.target.value)}
                           placeholder="输入模型 ID 或点右上角拉取"
-                          className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[var(--text-primary)] outline-none focus:border-teal-600"
+                          className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                         />
                       )}
                     </div>
@@ -490,7 +632,7 @@ export const ApiSetupModal: React.FC = () => {
                         value={baseUrlDraft}
                         onChange={(e) => setBaseUrlDraft(e.target.value)}
                         placeholder={selectedProvider.baseUrl}
-                        className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[var(--text-primary)] outline-none focus:border-teal-600"
+                        className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                       />
                     </div>
                   </div>
@@ -509,7 +651,7 @@ export const ApiSetupModal: React.FC = () => {
                     value={customName}
                     onChange={(e) => setCustomName(e.target.value)}
                     placeholder="例如：我的中转 API"
-                    className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-[var(--text-primary)] outline-none focus:border-teal-600"
+                    className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                   />
                 </div>
                 <div>
@@ -519,7 +661,7 @@ export const ApiSetupModal: React.FC = () => {
                   <select
                     value={customProtocol}
                     onChange={(e) => setCustomProtocol(e.target.value as ProviderProtocol)}
-                    className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-[var(--text-primary)] outline-none focus:border-teal-600"
+                    className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-2.5 text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                   >
                     {PROTOCOLS.map((p) => (
                       <option key={p.id} value={p.id}>
@@ -539,21 +681,21 @@ export const ApiSetupModal: React.FC = () => {
                   value={customBaseUrl}
                   onChange={(e) => setCustomBaseUrl(e.target.value)}
                   placeholder={PROTOCOLS.find((p) => p.id === customProtocol)?.placeholderUrl}
-                  className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[var(--text-primary)] outline-none focus:border-teal-600"
+                  className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                 />
               </div>
 
               <div>
                 <label className="mb-1 block text-[11px] font-medium text-[var(--text-secondary)]">
-                  API 令牌（Key）
+                  {customKeyOptional ? 'API 令牌（可选）' : 'API 令牌（Key）'}
                 </label>
                 <input
                   type="password"
                   value={customApiKey}
                   onChange={(e) => setCustomApiKey(e.target.value)}
-                  placeholder="粘贴你的令牌（如 sk-...）"
+                  placeholder={customKeyOptional ? '本地 Ollama 可留空（可选）' : '粘贴你的令牌（如 sk-...）'}
                   autoComplete="off"
-                  className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[var(--text-primary)] outline-none focus:border-teal-600"
+                  className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                 />
               </div>
 
@@ -578,7 +720,7 @@ export const ApiSetupModal: React.FC = () => {
                   value={customModelId}
                   onChange={(e) => setCustomModelId(e.target.value)}
                   placeholder="如 gpt-6.3-astra / deepseek-flash / claude-sonnet-5-6"
-                  className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-[var(--text-primary)] outline-none focus:border-teal-600"
+                  className="h-10 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3 font-mono text-base sm:text-xs text-[var(--text-primary)] outline-none focus:border-teal-600"
                 />
                 {customModels.length > 0 && (
                   <datalist id="chatone-custom-api-models">
@@ -623,7 +765,7 @@ export const ApiSetupModal: React.FC = () => {
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-subtle)] bg-[var(--bg-muted)]/20 px-4 py-3 sm:px-5">
           <button
             type="button"
-            disabled={testing || busy}
+            disabled={testing || busy || fetching}
             onClick={() => void handleTest()}
             className="inline-flex h-9 items-center gap-1.5 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] disabled:opacity-50"
           >
@@ -634,15 +776,15 @@ export const ApiSetupModal: React.FC = () => {
           <div className="flex items-center gap-2">
             <button
               type="button"
-              onClick={closeApiSetupModal}
-              className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)]"
+              disabled={busy}
+              onClick={safeClose}
+              className="h-9 rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] px-3.5 text-xs font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-muted)] disabled:opacity-40"
             >
               稍后再说
             </button>
             <button
-              type="button"
-              disabled={busy}
-              onClick={() => void handleSaveAndSend()}
+              type="submit"
+              disabled={busy || fetching}
               className="chatone-btn-primary inline-flex h-9 items-center gap-1.5 rounded-xl px-4 text-xs font-medium disabled:opacity-50"
             >
               {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
@@ -650,7 +792,7 @@ export const ApiSetupModal: React.FC = () => {
             </button>
           </div>
         </div>
-      </div>
+      </form>
     </div>
   )
 }

@@ -33,8 +33,8 @@ export function isMobileUserAgent(): boolean {
     const nav = navigator as Navigator & {
       userAgentData?: { mobile?: boolean }
     }
-    if (typeof nav.userAgentData?.mobile === 'boolean') {
-      return nav.userAgentData.mobile
+    if (nav.userAgentData?.mobile === true) {
+      return true
     }
     const ua = navigator.userAgent || ''
     if (/Android|webOS|iPhone|iPad|iPod|BlackBerry|IEMobile|Opera Mini|Mobile|HarmonyOS|MicroMessenger/i.test(ua)) {

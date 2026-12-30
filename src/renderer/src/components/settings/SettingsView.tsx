@@ -39,6 +39,7 @@ import {
   GITHUB_RELEASES_PAGE,
   MAX_UPDATE_MIRROR_URLS,
   normalizeMirrorList,
+  normalizeMirrorPrefix,
   parseMirrorUrlsInput
 } from '@shared/updater'
 import { useAppStore } from '@/store/useAppStore'
@@ -70,6 +71,22 @@ function formatUpdateModeLabel(mode?: string): string {
     default:
       return mode || ''
   }
+}
+
+function findRejectedMirrorLines(rawText: string): string[] {
+  if (!rawText) return []
+  const parts = rawText.split(/[\r\n,;]+/)
+  const rejected: string[] = []
+  const seen = new Set<string>()
+  for (const part of parts) {
+    const trimmed = part.trim()
+    if (!trimmed) continue
+    if (!normalizeMirrorPrefix(trimmed) && !seen.has(trimmed)) {
+      seen.add(trimmed)
+      rejected.push(trimmed)
+    }
+  }
+  return rejected
 }
 
 function getProviderFingerprint(p: ProviderConfig | null): string {
@@ -173,8 +190,12 @@ export function SettingsView() {
     arch: string
     version: string
     shortcutError?: string
+    secretsEncrypted?: boolean
   } | null>(null)
 
+  const mountedRef = useRef(true)
+  const settingsRef = useRef(settings)
+  settingsRef.current = settings
   const providerSaveTimerRef = useRef<number | null>(null)
   const settingsSaveTimerRef = useRef<number | null>(null)
   const copyTimerRef = useRef<number | null>(null)
@@ -185,8 +206,25 @@ export function SettingsView() {
   const searxngFocusedRef = useRef(false)
   const webdavFocusedRef = useRef(false)
   const mirrorUrlsFocusedRef = useRef(false)
+  const shortcutDraftRef = useRef(shortcutDraft)
+  shortcutDraftRef.current = shortcutDraft
+  const proxyDraftRef = useRef(proxyDraft)
+  proxyDraftRef.current = proxyDraft
+  const tavilyKeyDraftRef = useRef(tavilyKeyDraft)
+  tavilyKeyDraftRef.current = tavilyKeyDraft
+  const searxngUrlDraftRef = useRef(searxngUrlDraft)
+  searxngUrlDraftRef.current = searxngUrlDraft
   const mirrorUrlsDraftRef = useRef(mirrorUrlsDraft)
   mirrorUrlsDraftRef.current = mirrorUrlsDraft
+  const mirrorHasRejectedRef = useRef(false)
+  const shortcutDirtyRef = useRef(false)
+  const proxyDirtyRef = useRef(false)
+  const tavilyDirtyRef = useRef(false)
+  const searxngDirtyRef = useRef(false)
+  const webdavDirtyRef = useRef(false)
+  const mirrorDirtyRef = useRef(false)
+  const lastSavedMirrorKeyRef = useRef<string | null>(null)
+  const mirrorSavePromiseRef = useRef<Promise<void> | null>(null)
   const providerDraftRef = useRef<ProviderConfig | null>(null)
   const webdavDraftRef = useRef<WebDAVConfig>({
     url: 'https://dav.jianguoyun.com/dav/',
@@ -239,24 +277,47 @@ export function SettingsView() {
   }, [selectedProvider, selectedProviderFingerprint])
 
   useEffect(() => {
-    if (!shortcutFocusedRef.current) setShortcutDraft(settings.globalShortcut)
+    if (!shortcutFocusedRef.current) {
+      shortcutDirtyRef.current = false
+      setShortcutDraft(settings.globalShortcut)
+    }
   }, [settings.globalShortcut])
 
   useEffect(() => {
-    if (!proxyFocusedRef.current) setProxyDraft(settings.proxyUrl || '')
+    if (!proxyFocusedRef.current) {
+      proxyDirtyRef.current = false
+      setProxyDraft(settings.proxyUrl || '')
+    }
   }, [settings.proxyUrl])
 
   useEffect(() => {
-    if (!tavilyFocusedRef.current) setTavilyKeyDraft(settings.webSearch.tavilyApiKey || '')
+    if (!tavilyFocusedRef.current) {
+      tavilyDirtyRef.current = false
+      setTavilyKeyDraft(settings.webSearch.tavilyApiKey || '')
+    }
   }, [settings.webSearch.tavilyApiKey])
 
   useEffect(() => {
-    if (!searxngFocusedRef.current) setSearxngUrlDraft(settings.webSearch.searxngUrl || '')
+    if (!searxngFocusedRef.current) {
+      searxngDirtyRef.current = false
+      setSearxngUrlDraft(settings.webSearch.searxngUrl || '')
+    }
   }, [settings.webSearch.searxngUrl])
 
   const normalizedMirrorKey = normalizeMirrorList(settings.updateMirrorUrls ?? []).join('\n')
+  const rejectedMirrorLines = useMemo(
+    () => findRejectedMirrorLines(mirrorUrlsDraft),
+    [mirrorUrlsDraft]
+  )
+  mirrorHasRejectedRef.current = rejectedMirrorLines.length > 0
   useEffect(() => {
-    if (!mirrorUrlsFocusedRef.current) setMirrorUrlsDraft(normalizedMirrorKey)
+    if (lastSavedMirrorKeyRef.current === normalizedMirrorKey) {
+      lastSavedMirrorKeyRef.current = null
+    }
+    if (!mirrorUrlsFocusedRef.current && !mirrorHasRejectedRef.current) {
+      mirrorDirtyRef.current = false
+      setMirrorUrlsDraft(normalizedMirrorKey)
+    }
   }, [normalizedMirrorKey])
 
   const webdavConfig: WebDAVConfig = settings.webdav ?? {
@@ -270,6 +331,7 @@ export function SettingsView() {
 
   useEffect(() => {
     if (!settingsSaveTimerRef.current && !webdavFocusedRef.current) {
+      webdavDirtyRef.current = false
       setWebdavDraft(webdavConfig)
     }
   }, [
@@ -280,37 +342,169 @@ export function SettingsView() {
     webdavConfig.lastBackupAt
   ])
 
-  const flushPendingSavesOnLeave = () => {
-    if (providerSaveTimerRef.current) {
-      clearTimeout(providerSaveTimerRef.current)
-      providerSaveTimerRef.current = null
-      const pendingProvider = providerDraftRef.current
-      if (pendingProvider) {
-        void upsertProviderRef.current(pendingProvider).catch(() => {})
+  const resetAllFocusRefs = () => {
+    providerFocusedRef.current = false
+    shortcutFocusedRef.current = false
+    proxyFocusedRef.current = false
+    tavilyFocusedRef.current = false
+    searxngFocusedRef.current = false
+    webdavFocusedRef.current = false
+    mirrorUrlsFocusedRef.current = false
+  }
+
+  const flushMirrorUrlsDraft = async (resetFocus = true) => {
+    if (resetFocus) {
+      mirrorUrlsFocusedRef.current = false
+    }
+    const raw = mirrorUrlsDraftRef.current
+    const parsed = parseMirrorUrlsInput(raw)
+    const nextKey = parsed.join('\n')
+    const persistedKey = normalizeMirrorList(settingsRef.current.updateMirrorUrls ?? []).join('\n')
+    const rejected = findRejectedMirrorLines(raw)
+    mirrorHasRejectedRef.current = rejected.length > 0
+    if (resetFocus && rejected.length === 0 && raw !== nextKey && mountedRef.current) {
+      setMirrorUrlsDraft(nextKey)
+    }
+    const wasDirty = mirrorDirtyRef.current
+    mirrorDirtyRef.current = false
+    if (!wasDirty && nextKey === persistedKey) return
+    if (nextKey === persistedKey) return
+    if (lastSavedMirrorKeyRef.current === nextKey) {
+      if (mirrorSavePromiseRef.current) {
+        await mirrorSavePromiseRef.current
+      }
+      return
+    }
+    lastSavedMirrorKeyRef.current = nextKey
+    let savePromise: Promise<void> | null = null
+    savePromise = (async () => {
+      try {
+        await updateSettingsRef.current({ updateMirrorUrls: parsed })
+      } catch {
+        lastSavedMirrorKeyRef.current = null
+      } finally {
+        if (savePromise && mirrorSavePromiseRef.current === savePromise) {
+          mirrorSavePromiseRef.current = null
+        }
+      }
+    })()
+    mirrorSavePromiseRef.current = savePromise
+    await savePromise
+  }
+
+  const flushShortcutDraft = async () => {
+    shortcutFocusedRef.current = false
+    if (!shortcutDirtyRef.current) return
+    shortcutDirtyRef.current = false
+    const normalized = shortcutDraftRef.current.trim() || 'CommandOrControl+Shift+Space'
+    if (normalized !== settingsRef.current.globalShortcut) {
+      try {
+        await updateSettingsRef.current({ globalShortcut: normalized })
+        if (mountedRef.current) {
+          const info = await getBridge().getPlatformInfo().catch(() => null)
+          if (info && mountedRef.current) setPlatformInfo(info)
+        }
+      } catch {
+        // ignore save errors during flush
       }
     }
+  }
+
+  const flushProxyDraft = async () => {
+    proxyFocusedRef.current = false
+    if (!proxyDirtyRef.current) return
+    proxyDirtyRef.current = false
+    const normalized = proxyDraftRef.current.trim()
+    if (normalized !== (settingsRef.current.proxyUrl || '')) {
+      await updateSettingsRef.current({ proxyUrl: normalized }).catch(() => {})
+    }
+  }
+
+  const flushSearchDrafts = async () => {
+    tavilyFocusedRef.current = false
+    searxngFocusedRef.current = false
+    const patch: Partial<WebSearchConfig> = {}
+    if (tavilyDirtyRef.current) {
+      tavilyDirtyRef.current = false
+      if (tavilyKeyDraftRef.current !== (settingsRef.current.webSearch.tavilyApiKey || '')) {
+        patch.tavilyApiKey = tavilyKeyDraftRef.current
+      }
+    }
+    if (searxngDirtyRef.current) {
+      searxngDirtyRef.current = false
+      if (searxngUrlDraftRef.current !== (settingsRef.current.webSearch.searxngUrl || '')) {
+        patch.searxngUrl = searxngUrlDraftRef.current
+      }
+    }
+    if (Object.keys(patch).length > 0) {
+      await updateSettingsRef.current({
+        webSearch: { ...settingsRef.current.webSearch, ...patch }
+      }).catch(() => {})
+    }
+  }
+
+  const flushWebdavDraft = async () => {
+    webdavFocusedRef.current = false
+    const hadTimer = Boolean(settingsSaveTimerRef.current)
     if (settingsSaveTimerRef.current) {
       clearTimeout(settingsSaveTimerRef.current)
       settingsSaveTimerRef.current = null
-      void updateSettingsRef.current({ webdav: webdavDraftRef.current }).catch(() => {})
     }
-    if (mirrorUrlsFocusedRef.current) {
-      mirrorUrlsFocusedRef.current = false
-      const parsed = parseMirrorUrlsInput(mirrorUrlsDraftRef.current)
-      void updateSettingsRef.current({ updateMirrorUrls: parsed }).catch(() => {})
-    }
+    if (!hadTimer && !webdavDirtyRef.current) return
+    webdavDirtyRef.current = false
+    await updateSettingsRef.current({ webdav: webdavDraftRef.current }).catch(() => {})
   }
+
+  const flushAllPendingDrafts = async () => {
+    resetAllFocusRefs()
+    const hasPendingProvider = Boolean(
+      providerSaveTimerRef.current ||
+        (providerDraftRef.current &&
+          getProviderFingerprint(providerDraftRef.current) !== prevProviderFingerprintRef.current)
+    )
+    const tasks: Array<Promise<unknown>> = [
+      ...(hasPendingProvider ? [flushProviderDraft().catch(() => {})] : []),
+      flushShortcutDraft().catch(() => {}),
+      flushProxyDraft().catch(() => {}),
+      flushSearchDrafts().catch(() => {}),
+      flushWebdavDraft().catch(() => {}),
+      flushMirrorUrlsDraft(true).catch(() => {})
+    ]
+    await Promise.all(tasks)
+  }
+
+  const flushPendingSavesOnLeave = () => {
+    void flushAllPendingDrafts()
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      flushPendingSavesOnLeave()
+      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
+    }
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      void flushAllPendingDrafts()
+    }
+  }, [tab])
 
   useEffect(() => {
     getBridge()
       .getPlatformInfo()
-      .then(setPlatformInfo)
+      .then((info) => {
+        if (mountedRef.current) setPlatformInfo(info)
+      })
       .catch(() => undefined)
     if (isWeb && typeof navigator !== 'undefined' && navigator.storage) {
       void Promise.all([
         navigator.storage.persisted?.().catch(() => null) ?? Promise.resolve(null),
         navigator.storage.estimate?.().catch(() => null) ?? Promise.resolve(null)
       ]).then(([persisted, est]) => {
+        if (!mountedRef.current) return
         setStorageInfo((prev) => ({
           ...prev,
           supported: true,
@@ -319,10 +513,6 @@ export function SettingsView() {
           quota: est?.quota
         }))
       })
-    }
-    return () => {
-      flushPendingSavesOnLeave()
-      if (copyTimerRef.current) clearTimeout(copyTimerRef.current)
     }
   }, [])
 
@@ -365,15 +555,22 @@ export function SettingsView() {
     const next = { ...webdavDraftRef.current, ...patch }
     webdavDraftRef.current = next
     setWebdavDraft(next)
+    if (Object.keys(patch).length > 0) {
+      webdavDirtyRef.current = true
+    }
     if (settingsSaveTimerRef.current) {
       clearTimeout(settingsSaveTimerRef.current)
       settingsSaveTimerRef.current = null
     }
     if (immediate) {
+      if (!webdavDirtyRef.current) return
+      webdavDirtyRef.current = false
       void updateSettingsRef.current({ webdav: next }).catch(() => {})
     } else {
       settingsSaveTimerRef.current = window.setTimeout(() => {
         settingsSaveTimerRef.current = null
+        if (!webdavDirtyRef.current) return
+        webdavDirtyRef.current = false
         void updateSettingsRef.current({ webdav: next }).catch(() => {})
       }, 350)
     }
@@ -640,7 +837,7 @@ export function SettingsView() {
                 key={item.id}
                 type="button"
                 onClick={() => {
-                  void flushProviderDraft().catch(() => {})
+                  void flushAllPendingDrafts().catch(() => {})
                   setTab(item.id)
                 }}
                 className={cn(
@@ -1202,12 +1399,12 @@ export function SettingsView() {
                       onFocus={() => {
                         tavilyFocusedRef.current = true
                       }}
-                      onChange={(e) => setTavilyKeyDraft(e.target.value)}
+                      onChange={(e) => {
+                        tavilyDirtyRef.current = true
+                        setTavilyKeyDraft(e.target.value)
+                      }}
                       onBlur={() => {
-                        tavilyFocusedRef.current = false
-                        void updateSettings({
-                          webSearch: { ...settings.webSearch, tavilyApiKey: tavilyKeyDraft }
-                        }).catch(() => {})
+                        void flushSearchDrafts()
                       }}
                       placeholder="tvly-..."
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
@@ -1226,12 +1423,12 @@ export function SettingsView() {
                       onFocus={() => {
                         searxngFocusedRef.current = true
                       }}
-                      onChange={(e) => setSearxngUrlDraft(e.target.value)}
+                      onChange={(e) => {
+                        searxngDirtyRef.current = true
+                        setSearxngUrlDraft(e.target.value)
+                      }}
                       onBlur={() => {
-                        searxngFocusedRef.current = false
-                        void updateSettings({
-                          webSearch: { ...settings.webSearch, searxngUrl: searxngUrlDraft }
-                        }).catch(() => {})
+                        void flushSearchDrafts()
                       }}
                       placeholder="https://searx.example.com"
                       className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
@@ -1392,15 +1589,12 @@ export function SettingsView() {
                             onFocus={() => {
                               shortcutFocusedRef.current = true
                             }}
-                            onChange={(e) => setShortcutDraft(e.target.value)}
-                            onBlur={async () => {
-                              shortcutFocusedRef.current = false
-                              const normalized = shortcutDraft.trim() || 'CommandOrControl+Shift+Space'
-                              if (normalized !== settings.globalShortcut) {
-                                await updateSettings({ globalShortcut: normalized }).catch(() => {})
-                                const info = await getBridge().getPlatformInfo().catch(() => null)
-                                if (info) setPlatformInfo(info)
-                              }
+                            onChange={(e) => {
+                              shortcutDirtyRef.current = true
+                              setShortcutDraft(e.target.value)
+                            }}
+                            onBlur={() => {
+                              void flushShortcutDraft()
                             }}
                             placeholder="CommandOrControl+Shift+Space"
                             className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
@@ -1423,12 +1617,12 @@ export function SettingsView() {
                             onFocus={() => {
                               proxyFocusedRef.current = true
                             }}
-                            onChange={(e) => setProxyDraft(e.target.value)}
+                            onChange={(e) => {
+                              proxyDirtyRef.current = true
+                              setProxyDraft(e.target.value)
+                            }}
                             onBlur={() => {
-                              proxyFocusedRef.current = false
-                              if (proxyDraft.trim() !== (settings.proxyUrl || '')) {
-                                void updateSettings({ proxyUrl: proxyDraft.trim() }).catch(() => {})
-                              }
+                              void flushProxyDraft()
                             }}
                             placeholder="http://127.0.0.1:7890"
                             className="h-9 w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 font-mono outline-none dark:border-zinc-700 dark:bg-zinc-800"
@@ -1549,13 +1743,16 @@ export function SettingsView() {
                           appUpdate.stage === 'downloading' ||
                           appUpdate.stage === 'installing'
                         }
-                        onClick={() => {
+                        onClick={async () => {
                           setUpdateInstallErr(null)
-                          void checkForUpdates(true).catch((err) => {
+                          await flushMirrorUrlsDraft(true)
+                          try {
+                            await checkForUpdates(true)
+                          } catch (err) {
                             setUpdateInstallErr(
                               err instanceof Error ? err.message : '检查更新失败'
                             )
-                          })
+                          }
                         }}
                         className="chatone-btn-primary inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-3 text-xs font-medium disabled:opacity-50"
                       >
@@ -1610,9 +1807,11 @@ export function SettingsView() {
                       <input
                         type="checkbox"
                         checked={settings.updateMirrorEnabled !== false}
-                        onChange={(e) =>
-                          void updateSettings({ updateMirrorEnabled: e.target.checked }).catch(() => {})
-                        }
+                        onChange={async (e) => {
+                          const enabled = e.target.checked
+                          await flushMirrorUrlsDraft(true)
+                          await updateSettings({ updateMirrorEnabled: enabled }).catch(() => {})
+                        }}
                         className="h-4 w-4 shrink-0 rounded accent-teal-600"
                       />
                     </label>
@@ -1624,19 +1823,32 @@ export function SettingsView() {
                       <textarea
                         rows={3}
                         value={mirrorUrlsDraft}
+                        autoCapitalize="none"
+                        autoCorrect="off"
+                        spellCheck={false}
                         onFocus={() => {
                           mirrorUrlsFocusedRef.current = true
                         }}
-                        onChange={(e) => setMirrorUrlsDraft(e.target.value)}
+                        onChange={(e) => {
+                          mirrorDirtyRef.current = true
+                          setMirrorUrlsDraft(e.target.value)
+                        }}
                         onBlur={() => {
-                          mirrorUrlsFocusedRef.current = false
-                          const parsed = parseMirrorUrlsInput(mirrorUrlsDraft)
-                          setMirrorUrlsDraft(parsed.join('\n'))
-                          void updateSettings({ updateMirrorUrls: parsed }).catch(() => {})
+                          void flushMirrorUrlsDraft(true)
                         }}
                         placeholder={'https://你的域名/\nhttps://mirror.example.com/'}
-                        className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-[11px] leading-relaxed outline-none focus:border-teal-500 dark:border-zinc-700 dark:bg-zinc-800"
+                        className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-base leading-relaxed outline-none focus:border-teal-500 sm:text-[11px] dark:border-zinc-700 dark:bg-zinc-800"
                       />
+                      {rejectedMirrorLines.length > 0 && (
+                        <div className="mt-1.5 flex items-start gap-1.5 rounded-lg border border-amber-300/60 bg-amber-50/80 px-2.5 py-1.5 text-[11px] text-amber-800 dark:border-amber-500/30 dark:bg-amber-950/40 dark:text-amber-200">
+                          <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <span className="break-all">
+                            以下 {rejectedMirrorLines.length} 行未生效（仅支持不含查询参数/认证信息的公网 HTTPS 前缀）：
+                            {rejectedMirrorLines.slice(0, 3).join('、')}
+                            {rejectedMirrorLines.length > 3 ? ' 等' : ''}
+                          </span>
+                        </div>
+                      )}
                       <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
                         <span>
                           已生效：{normalizeMirrorList(settings.updateMirrorUrls ?? []).length} 个有效 HTTPS 镜像前缀
@@ -1646,7 +1858,7 @@ export function SettingsView() {
                         </span>
                       </div>
                       <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
-                        安全说明：仅允许公网 HTTPS 前缀（自动过滤 HTTP / 内网地址 / 认证信息）。校验文件 SHA256SUMS.txt 优先从 GitHub 原站获取；安装包均强校验 SHA-256，Android 端额外校验包名与固定签名证书，防止镜像调包。
+                        安全说明：仅允许公网 HTTPS 前缀（自动过滤 HTTP / 内网地址 / 认证信息）。桌面端校验文件 SHA256SUMS.txt 仅从 GitHub 原站获取（绝不回退至镜像），安装包均强校验 SHA-256；Android 端优先从 GitHub 原站获取校验文件并额外校验包名与固定签名证书，防止镜像调包。
                       </p>
                     </div>
                   </div>
@@ -1720,21 +1932,39 @@ export function SettingsView() {
 
                         {appUpdate.stage === 'available' && (
                           <div className="flex flex-wrap items-center gap-2">
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setUpdateInstallErr(null)
-                                void downloadUpdate().catch((err) => {
-                                  setUpdateInstallErr(
-                                    err instanceof Error ? err.message : '下载更新失败'
-                                  )
-                                })
-                              }}
-                              className="chatone-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
-                            >
-                              <Download className="h-3.5 w-3.5" />
-                              下载更新包
-                            </button>
+                            {appUpdate.canInstallInApp === false ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void getBridge()
+                                    .openExternal(appUpdate.releaseUrl || GITHUB_RELEASES_PAGE)
+                                    .catch(() => {})
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-lg border border-amber-400/70 bg-white px-3.5 py-1.5 text-xs font-medium text-amber-800 hover:bg-amber-50 dark:border-amber-500/40 dark:bg-zinc-900 dark:text-amber-200 dark:hover:bg-zinc-800"
+                              >
+                                <ExternalLink className="h-3.5 w-3.5" />
+                                请前往发布页手动下载（未获取到官方校验文件）
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  setUpdateInstallErr(null)
+                                  await flushMirrorUrlsDraft(true)
+                                  try {
+                                    await downloadUpdate()
+                                  } catch (err) {
+                                    setUpdateInstallErr(
+                                      err instanceof Error ? err.message : '下载更新失败'
+                                    )
+                                  }
+                                }}
+                                className="chatone-btn-primary inline-flex items-center gap-1.5 rounded-lg px-3.5 py-1.5 text-xs font-medium"
+                              >
+                                <Download className="h-3.5 w-3.5" />
+                                下载更新包
+                              </button>
+                            )}
                           </div>
                         )}
 
@@ -1777,6 +2007,15 @@ export function SettingsView() {
                 </section>
               )}
 
+              {isDesktop && platformInfo?.secretsEncrypted === false && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-400/40 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    当前系统密钥环不可用，API Key 与凭据将以明文形式保存在本地配置目录中。建议确保系统钥匙串/密钥环服务已启用，并妥善保护本机账户与备份文件。
+                  </span>
+                </div>
+              )}
+
               {platformInfo && (
                 <div className="chatone-card rounded-xl px-4 py-3 text-xs text-[var(--text-muted)]">
                   运行环境：{runtimeKind} ({platformInfo.platform} / {platformInfo.arch}) · v
@@ -1793,6 +2032,15 @@ export function SettingsView() {
               {backupMsg && (
                 <div className="rounded-xl border border-teal-500/30 bg-teal-600/10 px-4 py-2.5 text-xs text-teal-800 dark:text-teal-200">
                   {backupMsg}
+                </div>
+              )}
+
+              {isDesktop && platformInfo?.secretsEncrypted === false && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-400/40 bg-amber-50/80 px-4 py-3 text-xs text-amber-900 dark:border-amber-500/30 dark:bg-amber-950/35 dark:text-amber-200">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                  <span>
+                    当前系统密钥环不可用，API Key 与凭据将以明文形式保存在本地配置目录中。建议确保系统钥匙串/密钥环服务已启用，并妥善保护本机账户与备份文件。
+                  </span>
                 </div>
               )}
 

@@ -8,6 +8,10 @@ export interface NativeHttpRequestOptions {
   bodyBase64?: string
   responseType?: 'text' | 'base64'
   timeoutMs?: number
+  maxResponseBytes?: number
+  blockPrivateNetwork?: boolean
+  strictHttps?: boolean
+  disableRedirects?: boolean
 }
 
 export interface NativeHttpResponse {
@@ -73,8 +77,11 @@ export interface ChatOneNativePluginInterface {
     downloadId?: string
     expectedSha256?: string
     allowedMirrorHosts?: string[]
+    allowedMirrorPrefixes?: string[]
+    timeoutMs?: number
   }): Promise<{ started: boolean; downloadId?: string }>
   cancelApkDownload(options?: { downloadId?: string }): Promise<void>
+  checkCachedApk?(options: { filePath: string }): Promise<{ exists: boolean }>
   installApk(options: {
     filePath?: string
     expectedSha256?: string

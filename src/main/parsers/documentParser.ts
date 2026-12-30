@@ -5,8 +5,16 @@ import { isIP } from 'node:net'
 import { basename, dirname, extname, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import * as cheerio from 'cheerio'
+import JSZip from 'jszip'
 import mammoth from 'mammoth'
-import { Agent, fetch as undiciFetch, type Response as UndiciResponse } from 'undici'
+import {
+  Agent,
+  EnvHttpProxyAgent,
+  ProxyAgent,
+  fetch as undiciFetch,
+  getGlobalDispatcher,
+  type Response as UndiciResponse
+} from 'undici'
 import * as XLSX from 'xlsx'
 import type { Attachment } from '@shared/types'
 
@@ -31,6 +39,14 @@ const BINARY_REJECT_EXTS = new Set([
 ])
 const MAX_FILE_BYTES = 25 * 1024 * 1024 // 25 MB
 const MAX_WEBPAGE_BYTES = 3 * 1024 * 1024 // 3 MB
+const MAX_ZIP_ENTRY_COUNT = 2000
+const MAX_ZIP_ENTRY_BYTES = 30 * 1024 * 1024 // 30 MB per entry
+const MAX_ZIP_TOTAL_BYTES = 80 * 1024 * 1024 // 80 MB total uncompressed
+const MAX_XLSX_SHEETS = 20
+const MAX_XLSX_ROWS = 2000
+const MAX_XLSX_COLS = 100
+const MAX_PDF_PAGES = 200
+const PDF_PARSE_TIMEOUT_MS = 45_000
 
 let pdfWorkerLoaded = false
 
@@ -216,6 +232,122 @@ function resolvePdfResourceDir(subDir: 'standard_fonts' | 'cmaps'): string | und
   }
 }
 
+function decodeTextBuffer(buf: Buffer): string {
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(buf)
+  } catch {
+    try {
+      return new TextDecoder('gb18030').decode(buf)
+    } catch {
+      return buf.toString('utf8')
+    }
+  }
+}
+
+async function verifyZipSafety(buffer: Buffer, label: string): Promise<void> {
+  const zip = await JSZip.loadAsync(buffer)
+  const files = Object.values(zip.files)
+  if (files.length > MAX_ZIP_ENTRY_COUNT) {
+    throw new Error(`${label} 文件内部条目过多（超过 ${MAX_ZIP_ENTRY_COUNT} 项），已中止解析`)
+  }
+  let totalBytes = 0
+  for (const entry of files) {
+    if (entry.dir) continue
+    await new Promise<void>((resolvePromise, rejectPromise) => {
+      let entryBytes = 0
+      let settled = false
+      const stream = entry.nodeStream('nodebuffer')
+      const fail = (err: Error) => {
+        if (settled) return
+        settled = true
+        if ('destroy' in stream && typeof stream.destroy === 'function') {
+          stream.destroy()
+        }
+        rejectPromise(err)
+      }
+      stream.on('data', (chunk: Buffer) => {
+        if (settled) return
+        entryBytes += chunk.byteLength
+        totalBytes += chunk.byteLength
+        if (entryBytes > MAX_ZIP_ENTRY_BYTES) {
+          fail(
+            new Error(
+              `${label} 内部单文件解压体积超过 ${Math.round(MAX_ZIP_ENTRY_BYTES / 1024 / 1024)}MB 限制，已中止解析`
+            )
+          )
+          return
+        }
+        if (totalBytes > MAX_ZIP_TOTAL_BYTES) {
+          fail(
+            new Error(
+              `${label} 解压总体积超过 ${Math.round(MAX_ZIP_TOTAL_BYTES / 1024 / 1024)}MB 限制，已中止解析`
+            )
+          )
+        }
+      })
+      stream.on('error', (err) => fail(err instanceof Error ? err : new Error(String(err))))
+      stream.on('end', () => {
+        if (settled) return
+        settled = true
+        resolvePromise()
+      })
+    })
+  }
+}
+
+function clampSheetRef(sheet: XLSX.WorkSheet): void {
+  const ref = sheet['!ref']
+  if (typeof ref !== 'string' || !ref) return
+  try {
+    const range = XLSX.utils.decode_range(ref)
+    const maxRow = range.s.r + MAX_XLSX_ROWS - 1
+    const maxCol = range.s.c + MAX_XLSX_COLS - 1
+    let changed = false
+    if (range.e.r > maxRow) {
+      range.e.r = maxRow
+      changed = true
+    }
+    if (range.e.c > maxCol) {
+      range.e.c = maxCol
+      changed = true
+    }
+    if (changed) {
+      sheet['!ref'] = XLSX.utils.encode_range(range)
+    }
+  } catch {
+    // ignore malformed range
+  }
+}
+
+function isZipContainerBuffer(buffer: Buffer): boolean {
+  return (
+    buffer.byteLength >= 4 &&
+    buffer[0] === 0x50 &&
+    buffer[1] === 0x4b &&
+    (buffer[2] === 0x03 || buffer[2] === 0x05)
+  )
+}
+
+function hasActiveProxyDispatcher(): boolean {
+  try {
+    const dispatcher = getGlobalDispatcher()
+    if (dispatcher instanceof ProxyAgent) return true
+    if (dispatcher instanceof EnvHttpProxyAgent) {
+      return Boolean(
+        process.env.HTTP_PROXY ||
+          process.env.HTTPS_PROXY ||
+          process.env.ALL_PROXY ||
+          process.env.http_proxy ||
+          process.env.https_proxy ||
+          process.env.all_proxy
+      )
+    }
+  } catch {
+    // ignore
+  }
+  return false
+}
+
 export async function extractPdfText(buffer: Buffer): Promise<string> {
   const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs')
   if (!pdfWorkerLoaded) {
@@ -233,43 +365,64 @@ export async function extractPdfText(buffer: Buffer): Promise<string> {
     data: new Uint8Array(buffer),
     useSystemFonts: true,
     disableFontFace: true,
+    isEvalSupported: false,
     ...(standardFontDataUrl ? { standardFontDataUrl } : {}),
     ...(cMapUrl ? { cMapUrl, cMapPacked: true } : {})
   })
-  let doc: Awaited<typeof loadingTask.promise> | null = null
+  const docRef: { current: Awaited<typeof loadingTask.promise> | null } = { current: null }
+  let timer: NodeJS.Timeout | undefined
+  let timedOut = false
+  const timeoutPromise = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      timedOut = true
+      reject(new Error(`PDF 解析超时（超过 ${Math.round(PDF_PARSE_TIMEOUT_MS / 1000)}s）`))
+      void loadingTask.destroy().catch(() => {})
+    }, PDF_PARSE_TIMEOUT_MS)
+  })
   try {
-    doc = await loadingTask.promise
-    const pages: string[] = []
-    for (let i = 1; i <= doc.numPages; i++) {
-      const page = await doc.getPage(i)
-      try {
-        const content = await page.getTextContent()
-        const parts: string[] = []
-        for (const item of content.items) {
-          if (!('str' in item)) continue
-          parts.push(item.str)
-          if ('hasEOL' in item && item.hasEOL) {
-            parts.push('\n')
-          } else {
-            parts.push(' ')
+    const extractTask = (async () => {
+      const doc = await loadingTask.promise
+      docRef.current = doc
+      const pages: string[] = []
+      const totalPages = doc.numPages
+      const pageLimit = Math.min(totalPages, MAX_PDF_PAGES)
+      for (let i = 1; i <= pageLimit; i++) {
+        if (timedOut) break
+        const page = await doc.getPage(i)
+        try {
+          const content = await page.getTextContent()
+          const parts: string[] = []
+          for (const item of content.items) {
+            if (!('str' in item)) continue
+            parts.push(item.str)
+            if ('hasEOL' in item && item.hasEOL) {
+              parts.push('\n')
+            } else {
+              parts.push(' ')
+            }
           }
+          const text = parts
+            .join('')
+            .replace(/[ \t]+\n/g, '\n')
+            .replace(/\n{3,}/g, '\n\n')
+            .trim()
+          if (text) {
+            pages.push(`[第 ${i} 页]\n${text}`)
+          }
+        } finally {
+          page.cleanup()
         }
-        const text = parts
-          .join('')
-          .replace(/[ \t]+\n/g, '\n')
-          .replace(/\n{3,}/g, '\n\n')
-          .trim()
-        if (text) {
-          pages.push(`[第 ${i} 页]\n${text}`)
-        }
-      } finally {
-        page.cleanup()
       }
-    }
-    return pages.join('\n\n')
+      if (totalPages > MAX_PDF_PAGES) {
+        pages.push(`...[PDF 共 ${totalPages} 页，仅解析前 ${MAX_PDF_PAGES} 页]`)
+      }
+      return pages.join('\n\n')
+    })()
+    return await Promise.race([extractTask, timeoutPromise])
   } finally {
+    if (timer) clearTimeout(timer)
     try {
-      await doc?.destroy()
+      await docRef.current?.destroy()
     } catch {
       // ignore
     }
@@ -293,17 +446,19 @@ export async function extractTextFromBuffer(buffer: Buffer, fileName: string): P
   }
 
   if (ext === '.docx') {
+    await verifyZipSafety(buffer, 'DOCX')
     const res = await mammoth.extractRawText({ buffer })
     return res.value.trim()
   }
 
   if (ext === '.csv') {
-    const csvStr = buffer.toString('utf8').replace(/^\uFEFF/, '')
-    const wb = XLSX.read(csvStr, { type: 'string' })
+    const csvStr = decodeTextBuffer(buffer).replace(/^\uFEFF/, '')
+    const wb = XLSX.read(csvStr, { type: 'string', sheetRows: MAX_XLSX_ROWS })
     const sections: string[] = []
-    for (const sheetName of wb.SheetNames) {
+    for (const sheetName of wb.SheetNames.slice(0, MAX_XLSX_SHEETS)) {
       const sheet = wb.Sheets[sheetName]
       if (!sheet) continue
+      clampSheetRef(sheet)
       const csv = XLSX.utils.sheet_to_csv(sheet)
       if (csv.trim()) {
         sections.push(`### 工作表: ${sheetName}\n\`\`\`csv\n${csv.trim()}\n\`\`\``)
@@ -313,15 +468,23 @@ export async function extractTextFromBuffer(buffer: Buffer, fileName: string): P
   }
 
   if (ext === '.xlsx' || ext === '.xls') {
-    const wb = XLSX.read(buffer, { type: 'buffer' })
+    if (ext === '.xlsx' || isZipContainerBuffer(buffer)) {
+      await verifyZipSafety(buffer, ext.toUpperCase().slice(1))
+    }
+    const wb = XLSX.read(buffer, { type: 'buffer', sheetRows: MAX_XLSX_ROWS })
     const sections: string[] = []
-    for (const sheetName of wb.SheetNames) {
+    const sheetNames = wb.SheetNames.slice(0, MAX_XLSX_SHEETS)
+    for (const sheetName of sheetNames) {
       const sheet = wb.Sheets[sheetName]
       if (!sheet) continue
+      clampSheetRef(sheet)
       const csv = XLSX.utils.sheet_to_csv(sheet)
       if (csv.trim()) {
         sections.push(`### 工作表: ${sheetName}\n\`\`\`csv\n${csv.trim()}\n\`\`\``)
       }
+    }
+    if (wb.SheetNames.length > MAX_XLSX_SHEETS) {
+      sections.push(`...[工作簿共 ${wb.SheetNames.length} 个工作表，仅解析前 ${MAX_XLSX_SHEETS} 个]`)
     }
     return sections.join('\n\n')
   }
@@ -330,7 +493,7 @@ export async function extractTextFromBuffer(buffer: Buffer, fileName: string): P
     throw new Error(`文件 "${fileName}" 包含二进制内容，无法作为纯文本解析`)
   }
 
-  return buffer.toString('utf8')
+  return decodeTextBuffer(buffer)
 }
 
 export async function parseFileAttachment(filePath: string): Promise<Attachment> {
@@ -494,10 +657,11 @@ export async function fetchReadableWebpage(
 ): Promise<{ title: string; text: string }> {
   let resolved = await assertSafePublicHttpUrl(rawUrl)
   let res: UndiciResponse | null = null
+  const useGlobalProxy = hasActiveProxyDispatcher()
 
   for (let hop = 0; hop < 4; hop++) {
     const expectedHost = resolved.url.hostname.replace(/^\[|\]$/g, '').toLowerCase()
-    const pinned = resolved.pinnedAddress
+    const pinned = !useGlobalProxy ? resolved.pinnedAddress : undefined
     const pinnedDispatcher = pinned
       ? new Agent({
           connect: {
@@ -545,7 +709,8 @@ export async function fetchReadableWebpage(
     if (res.status >= 300 && res.status < 400) {
       const loc = res.headers.get('location')
       await res.body?.cancel().catch(() => {})
-      if (!loc) break
+      if (!loc) throw new Error(`网页重定向缺少 Location 头 (HTTP ${res.status})`)
+      if (hop === 3) throw new Error('网页重定向次数过多')
       const nextUrl = new URL(loc, resolved.url).toString()
       resolved = await assertSafePublicHttpUrl(nextUrl)
       continue

@@ -14,7 +14,7 @@ import {
 } from 'lucide-react'
 import type { FileTreeEntry } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
-import { getBridge } from '@/lib/bridge'
+import { getBridge, isDesktopRuntime } from '@/lib/bridge'
 import { cn, formatBytes } from '@/lib/utils'
 
 interface TreeNodeProps {
@@ -82,7 +82,9 @@ export const WorkPanel: React.FC = () => {
   const conversations = useAppStore((s) => s.conversations)
   const activeConversationId = useAppStore((s) => s.activeConversationId)
   const updateConversationSettings = useAppStore((s) => s.updateConversationSettings)
+  const setConversationAutoApprove = useAppStore((s) => s.setConversationAutoApprove)
   const pendingApprovals = useAppStore((s) => s.pendingApprovals)
+  const isDesktop = isDesktopRuntime()
 
   const activeConv = conversations.find((c) => c.id === activeConversationId)
   const workDir = activeConv?.settings.workDir ?? ''
@@ -122,15 +124,15 @@ export const WorkPanel: React.FC = () => {
   }, [])
 
   useEffect(() => {
-    if (workPanelOpen && workDir) {
+    if (isDesktop && workPanelOpen && workDir) {
       void loadTree(workDir)
-    } else if (!workDir) {
+    } else if (!workDir || !isDesktop) {
       treeSeqRef.current++
       setTree([])
       setError(null)
       setLoading(false)
     }
-  }, [workPanelOpen, workDir, loadTree])
+  }, [isDesktop, workPanelOpen, workDir, loadTree])
 
   if (!workPanelOpen) return null
 
@@ -159,12 +161,13 @@ export const WorkPanel: React.FC = () => {
   }
 
   const handleToggleAutoApprove = async () => {
-    if (!activeConv || toggling) return
+    if (!activeConv || toggling || !isDesktop) return
     setToggling(true)
+    setError(null)
     try {
-      await updateConversationSettings(activeConv.id, {
-        autoApproveAgent: !autoApproveAgent
-      })
+      await setConversationAutoApprove(activeConv.id, !autoApproveAgent)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err))
     } finally {
       setToggling(false)
     }
@@ -197,6 +200,18 @@ export const WorkPanel: React.FC = () => {
       </div>
 
       {/* Directory Controls */}
+      {!isDesktop ? (
+        <div className="flex flex-1 flex-col items-center justify-center px-6 text-center text-xs text-zinc-500 dark:text-zinc-400 space-y-2.5">
+          <FolderOpen className="h-9 w-9 opacity-40" />
+          <div className="font-semibold text-[var(--text-primary)]">
+            本地工作区仅支持桌面端
+          </div>
+          <p className="leading-relaxed">
+            移动端 / 网页版受沙箱限制，无法访问本地文件夹、浏览代码树或执行 Agent 命令。请使用桌面客户端体验完整工作区能力。
+          </p>
+        </div>
+      ) : (
+      <>
       <div className="space-y-3 border-b border-[var(--border-subtle)] p-3">
         <div className="flex items-center gap-1.5">
           <button
@@ -306,6 +321,8 @@ export const WorkPanel: React.FC = () => {
           </div>
         )}
       </div>
+      </>
+      )}
     </aside>
     </>
   )

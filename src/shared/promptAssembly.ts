@@ -364,6 +364,10 @@ function extractLeadingAtomMatcher(branch: string): ((ch: string) => boolean) | 
   return (ch) => ch === first
 }
 
+function isPlainLiteralBranch(branch: string): boolean {
+  return Boolean(branch) && !/[\\^$.|?*+()[\]{}]/.test(branch)
+}
+
 function hasOverlappingAlternation(rawGroupBody: string): boolean {
   const body = stripGroupPrefix(rawGroupBody)
   if (!body.includes('|')) return false
@@ -378,16 +382,15 @@ function hasOverlappingAlternation(rawGroupBody: string): boolean {
   for (const b of branches) {
     if (!b) return true // Empty branch inside a repeated group `(a|)+`
     if (seen.has(b)) return true // Exact duplicate `(a|a)+`
-    seen.add(b)
-    // Literal prefix overlap like `(a|ab)+` or `(ab|a)+`
-    if (/^[a-zA-Z0-9_\- ]+$/.test(b)) {
+    // Literal prefix overlap like `(a|ab)+`, `(ab|a)+`, `(中|中文)+`
+    if (isPlainLiteralBranch(b)) {
       for (const prev of seen) {
-        if (prev === b) continue
-        if (/^[a-zA-Z0-9_\- ]+$/.test(prev) && (prev.startsWith(b) || b.startsWith(prev))) {
+        if (isPlainLiteralBranch(prev) && (prev.startsWith(b) || b.startsWith(prev))) {
           return true
         }
       }
     }
+    seen.add(b)
     matchers.push(extractLeadingAtomMatcher(b))
   }
 
@@ -410,16 +413,63 @@ function hasOverlappingAlternation(rawGroupBody: string): boolean {
         for (const ch of sampleChars) {
           if (mi(ch) && mj(ch)) return true
         }
+        const extraChars = [bi[0], bj[0]].filter((c) => c && !'\\[.'.includes(c))
+        for (const ch of extraChars) {
+          if (mi(ch) && mj(ch)) return true
+        }
       }
     }
   }
   return false
 }
 
+function readAtomAt(pattern: string, pos: number): { atom: string; endPos: number } | null {
+  const ch = pattern[pos]
+  if (!ch || ch === '(' || ch === ')' || ch === '|' || ch === '^' || ch === '$') return null
+  if (ch === '\\' && pos + 1 < pattern.length) {
+    return { atom: pattern.slice(pos, pos + 2), endPos: pos + 2 }
+  }
+  if (ch === '[') {
+    let escaped = false
+    for (let i = pos + 1; i < pattern.length; i++) {
+      const c = pattern[i]
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (c === '\\') {
+        escaped = true
+        continue
+      }
+      if (c === ']') {
+        return { atom: pattern.slice(pos, i + 1), endPos: i + 1 }
+      }
+    }
+    return null
+  }
+  return { atom: ch, endPos: pos + 1 }
+}
+
+function unboundedAtomsOverlap(a: string, b: string): boolean {
+  if (a === b) return true
+  const ma = extractLeadingAtomMatcher(a)
+  const mb = extractLeadingAtomMatcher(b)
+  if (!ma || !mb) return false
+  const sampleChars = Array.from({ length: 95 }, (_, i) => String.fromCharCode(32 + i))
+  sampleChars.push('\t', '\n', '\r')
+  for (const ch of sampleChars) {
+    if (ma(ch) && mb(ch)) return true
+  }
+  if (a === '.' && mb(b[0]) && b[0] !== '\n' && b[0] !== '\r') return true
+  if (b === '.' && ma(a[0]) && a[0] !== '\n' && a[0] !== '\r') return true
+  return false
+}
+
 /**
  * Lightweight heuristic guard against nested unbounded/bounded quantifiers,
- * wildcard repeating groups, and overlapping alternations (e.g. `(a+)+`, `((a+)b)+`,
- * `(a{1,5}){20}`, `(a+){10}`, `(a|a)+`, `(.*a){10}`).
+ * adjacent overlapping unbounded atoms, wildcard repeating groups, and overlapping
+ * alternations (e.g. `(a+)+`, `((a+)b)+`, `.*.*`, `a+a+`, `(a{1,5}){20}`, `(a+){10}`,
+ * `(a|a)+`, `(中|中文)+`, `(.*a){10}`).
  */
 export function isSuspiciousRegexPattern(pattern: string): boolean {
   if (!pattern || pattern.length > 1000) return Boolean(pattern && pattern.length > 1000)
@@ -430,36 +480,36 @@ export function isSuspiciousRegexPattern(pattern: string): boolean {
     hasOverlappingAlt: boolean
     varMax: number
     startIdx: number
+    lastUnboundedAtom: string | null
+  }
+  const topFrame: GroupFrame = {
+    hasUnbounded: false,
+    hasVariable: false,
+    hasOptional: false,
+    hasOverlappingAlt: false,
+    varMax: 1,
+    startIdx: 0,
+    lastUnboundedAtom: null
   }
   const stack: GroupFrame[] = []
-  let inCharClass = false
-  let escaped = false
+  const currentFrame = () => (stack.length > 0 ? stack[stack.length - 1] : topFrame)
+
   for (let i = 0; i < pattern.length; i++) {
     const ch = pattern[i]
-    if (escaped) {
-      escaped = false
-      continue
-    }
-    if (ch === '\\') {
-      escaped = true
-      continue
-    }
-    if (inCharClass) {
-      if (ch === ']') inCharClass = false
-      continue
-    }
-    if (ch === '[') {
-      inCharClass = true
+    if (ch === '|' || ch === '^' || ch === '$') {
+      currentFrame().lastUnboundedAtom = null
       continue
     }
     if (ch === '(') {
+      currentFrame().lastUnboundedAtom = null
       stack.push({
         hasUnbounded: false,
         hasVariable: false,
         hasOptional: false,
         hasOverlappingAlt: false,
         varMax: 1,
-        startIdx: i + 1
+        startIdx: i + 1,
+        lastUnboundedAtom: null
       })
       continue
     }
@@ -485,13 +535,24 @@ export function isSuspiciousRegexPattern(pattern: string): boolean {
           }
           if (altOverlap) return true
         }
+        const parent = currentFrame()
         if (stack.length > 0) {
-          const parent = stack[stack.length - 1]
           parent.hasUnbounded = parent.hasUnbounded || frame.hasUnbounded || outer.isUnbounded
           parent.hasVariable = parent.hasVariable || frame.hasVariable || outer.isVariable
           parent.hasOptional = parent.hasOptional || frame.hasOptional || outer.isOptional
           parent.hasOverlappingAlt = parent.hasOverlappingAlt || altOverlap
-          parent.varMax = Math.max(parent.varMax, frame.varMax, outer.varMax)
+          if (frame.hasVariable || outer.isVariable) {
+            const innerMax = frame.hasVariable ? Math.max(2, frame.varMax) : 1
+            const outerFactor = Number.isFinite(outer.maxRepeat) ? Math.max(1, outer.maxRepeat) : 10000
+            const nestedVarMax =
+              frame.hasVariable && outerFactor >= 2
+                ? Math.min(10000, Math.pow(innerMax, outerFactor))
+                : Math.min(10000, innerMax * outerFactor)
+            parent.varMax = Math.min(10000, Math.max(parent.varMax, nestedVarMax))
+          }
+        }
+        if (!outer.isOptional) {
+          parent.lastUnboundedAtom = null
         }
       }
       if (outer.matched) {
@@ -499,14 +560,44 @@ export function isSuspiciousRegexPattern(pattern: string): boolean {
       }
       continue
     }
+
+    const atomInfo = readAtomAt(pattern, i)
+    if (atomInfo) {
+      const q = parseQuantifierAt(pattern, atomInfo.endPos)
+      const cur = currentFrame()
+      if (q.matched) {
+        if (q.isUnbounded) {
+          if (cur.lastUnboundedAtom && unboundedAtomsOverlap(cur.lastUnboundedAtom, atomInfo.atom)) {
+            return true
+          }
+          cur.lastUnboundedAtom = atomInfo.atom
+        } else if (!q.isOptional) {
+          cur.lastUnboundedAtom = null
+        }
+        if (stack.length > 0) {
+          if (q.isUnbounded) cur.hasUnbounded = true
+          if (q.isVariable) {
+            cur.hasVariable = true
+            cur.varMax = Math.min(10000, Math.max(cur.varMax, q.varMax))
+          }
+          if (q.isOptional) cur.hasOptional = true
+        }
+        i = q.endPos - 1
+      } else {
+        cur.lastUnboundedAtom = null
+        i = atomInfo.endPos - 1
+      }
+      continue
+    }
+
     const q = parseQuantifierAt(pattern, i)
     if (q.matched) {
+      const cur = currentFrame()
       if (stack.length > 0) {
-        const cur = stack[stack.length - 1]
         if (q.isUnbounded) cur.hasUnbounded = true
         if (q.isVariable) {
           cur.hasVariable = true
-          cur.varMax = Math.max(cur.varMax, q.varMax)
+          cur.varMax = Math.min(10000, Math.max(cur.varMax, q.varMax))
         }
         if (q.isOptional) cur.hasOptional = true
       }
@@ -1222,24 +1313,72 @@ export function selectMemoriesAndTablesForInjection(
   }
 }
 
+const REGEX_PREV_KEYWORDS = new Set(['return', 'case', 'throw', 'typeof', 'in', 'of'])
+const REGEX_PREV_PUNCT = new Set(['(', ',', '=', ':', '[', '!', '&', '|', '?', '{', '}', ';'])
+
+function canStartRegexLiteral(prevToken: string, prevTokenIsNewline: boolean): boolean {
+  if (!prevToken) return true
+  if (prevTokenIsNewline) return true
+  if (REGEX_PREV_PUNCT.has(prevToken)) return true
+  if (REGEX_PREV_KEYWORDS.has(prevToken)) return true
+  return false
+}
+
 function findScriptCloseTagEnd(src: string, contentStart: number): number {
   const len = src.length
   let inStr: string | null = null
+  let inRegex = false
+  let inRegexCharClass = false
   let escaped = false
   let inLineComment = false
   let inBlockComment = false
+  let prevToken = ''
+  let prevTokenIsNewline = true
 
   for (let i = contentStart; i < len; i++) {
     const ch = src[i]
     const next = src[i + 1]
     if (inLineComment) {
-      if (ch === '\n' || ch === '\r') inLineComment = false
+      if (ch === '\n' || ch === '\r') {
+        inLineComment = false
+        prevTokenIsNewline = true
+      }
       continue
     }
     if (inBlockComment) {
       if (ch === '*' && next === '/') {
         inBlockComment = false
         i++
+      }
+      continue
+    }
+    if (inRegex) {
+      if (escaped) {
+        escaped = false
+        continue
+      }
+      if (ch === '\\') {
+        escaped = true
+        continue
+      }
+      if (inRegexCharClass) {
+        if (ch === ']') inRegexCharClass = false
+        continue
+      }
+      if (ch === '[') {
+        inRegexCharClass = true
+        continue
+      }
+      if (ch === '/') {
+        inRegex = false
+        prevToken = '/'
+        prevTokenIsNewline = false
+        continue
+      }
+      if (ch === '\n' || ch === '\r') {
+        // Unterminated regex literal ends at newline in JS
+        inRegex = false
+        prevTokenIsNewline = true
       }
       continue
     }
@@ -1254,6 +1393,8 @@ function findScriptCloseTagEnd(src: string, contentStart: number): number {
       }
       if (ch === inStr) {
         inStr = null
+        prevToken = 'str'
+        prevTokenIsNewline = false
       }
       continue
     }
@@ -1267,6 +1408,12 @@ function findScriptCloseTagEnd(src: string, contentStart: number): number {
       i++
       continue
     }
+    if (ch === '/' && canStartRegexLiteral(prevToken, prevTokenIsNewline)) {
+      inRegex = true
+      inRegexCharClass = false
+      escaped = false
+      continue
+    }
     if (ch === '"' || ch === '\'' || ch === '`') {
       inStr = ch
       continue
@@ -1277,6 +1424,23 @@ function findScriptCloseTagEnd(src: string, contentStart: number): number {
         return i
       }
     }
+    if (ch === '\n' || ch === '\r') {
+      prevTokenIsNewline = true
+      continue
+    }
+    if (ch === ' ' || ch === '\t' || ch === '\f' || ch === '\v') {
+      continue
+    }
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1
+      while (end < len && /[A-Za-z0-9_$]/.test(src[end])) end++
+      prevToken = src.slice(i, end)
+      prevTokenIsNewline = false
+      i = end - 1
+      continue
+    }
+    prevToken = ch
+    prevTokenIsNewline = false
   }
   return -1
 }

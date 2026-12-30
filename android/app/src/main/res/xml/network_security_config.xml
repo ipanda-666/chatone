@@ -24,5 +24,7 @@
         <domain includeSubdomains="true">tavily.com</domain>
         <domain includeSubdomains="true">bing.com</domain>
         <domain includeSubdomains="true">duckduckgo.com</domain>
+        <domain includeSubdomains="true">jianguoyun.com</domain>
+        <domain includeSubdomains="true">nutstore.net</domain>
     </domain-config>
 </network-security-config>

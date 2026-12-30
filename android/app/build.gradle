@@ -9,7 +9,7 @@ def androidxEspressoCoreVersion = rootProject.ext.androidxEspressoCoreVersion
 
 def releaseVersionName = (project.findProperty('CHATONE_VERSION_NAME') ?: System.getenv('CHATONE_VERSION_NAME') ?: '1.0.0').toString()
 def computeVersionCode = { String ver ->
-    def clean = ver.replaceFirst(/^[vV]/, '').replaceAll(/-.*$/, '')
+    def clean = ver.replaceFirst(/^[vV]/, '').replaceAll(/[+-].*$/, '')
     def parts = clean.tokenize('.')
     try {
         int major = parts.size() > 0 ? parts[0].toInteger() : 1

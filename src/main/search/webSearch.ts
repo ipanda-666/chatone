@@ -2,6 +2,9 @@ import * as cheerio from 'cheerio'
 import type { SearchCitation, WebSearchConfig } from '@shared/types'
 import { fetchReadableWebpage } from '../parsers/documentParser'
 
+const MAX_SEARCH_RESPONSE_BYTES = 2 * 1024 * 1024 // 2 MB
+const MAX_SEARXNG_REDIRECTS = 3
+
 function safeDecodeURIComponent(str: string): string {
   try {
     return decodeURIComponent(str)
@@ -12,6 +15,35 @@ function safeDecodeURIComponent(str: string): string {
 
 function combineSignal(signal: AbortSignal | undefined, timeoutMs: number): AbortSignal {
   return signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs)
+}
+
+async function readTextCapped(res: Response, maxBytes = MAX_SEARCH_RESPONSE_BYTES): Promise<string> {
+  const cl = Number(res.headers.get('content-length') || 0)
+  if (Number.isFinite(cl) && cl > maxBytes) {
+    await res.body?.cancel().catch(() => {})
+    throw new Error(`搜索响应体过大（超过 ${Math.round(maxBytes / 1024 / 1024)}MB 限制）`)
+  }
+  if (!res.body) return ''
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (value) {
+        total += value.byteLength
+        if (total > maxBytes) {
+          await reader.cancel().catch(() => {})
+          throw new Error(`搜索响应体过大（超过 ${Math.round(maxBytes / 1024 / 1024)}MB 限制）`)
+        }
+        chunks.push(value)
+      }
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  return Buffer.concat(chunks).toString('utf8')
 }
 
 function decodeBingTrackingUrl(href: string): string {
@@ -46,8 +78,11 @@ async function searchDuckDuckGo(
     },
     signal: combineSignal(signal, 12000)
   })
-  if (!res.ok) throw new Error(`DuckDuckGo 请求失败: HTTP ${res.status}`)
-  const html = await res.text()
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {})
+    throw new Error(`DuckDuckGo 请求失败: HTTP ${res.status}`)
+  }
+  const html = await readTextCapped(res)
   const $ = cheerio.load(html)
   const items: SearchCitation[] = []
 
@@ -83,8 +118,11 @@ async function searchBing(
     },
     signal: combineSignal(signal, 12000)
   })
-  if (!res.ok) throw new Error(`Bing 请求失败: HTTP ${res.status}`)
-  const html = await res.text()
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {})
+    throw new Error(`Bing 请求失败: HTTP ${res.status}`)
+  }
+  const html = await readTextCapped(res)
   const $ = cheerio.load(html)
   const items: SearchCitation[] = []
   $('li.b_algo').each((_, el) => {
@@ -120,10 +158,11 @@ async function searchTavily(
     signal: combineSignal(signal, 15000)
   })
   if (!res.ok) {
-    const text = await res.text().catch(() => '')
+    const text = await readTextCapped(res, 64 * 1024).catch(() => '')
     throw new Error(`Tavily 请求失败: HTTP ${res.status}${text ? ` - ${text.slice(0, 160)}` : ''}`)
   }
-  const json = (await res.json()) as {
+  const rawJson = await readTextCapped(res)
+  const json = JSON.parse(rawJson) as {
     results?: Array<{ title?: string; url?: string; content?: string }>
   }
   return (json.results ?? [])
@@ -152,11 +191,47 @@ async function searchSearXNG(
     throw new Error('SearXNG 地址必须使用 http 或 https')
   }
   const cleanUrl = parsed.toString().replace(/\/+$/, '')
-  const res = await fetch(`${cleanUrl}/search?q=${encodeURIComponent(query)}&format=json`, {
-    signal: combineSignal(signal, 15000)
-  })
-  if (!res.ok) throw new Error(`SearXNG 请求失败: HTTP ${res.status}`)
-  const json = (await res.json()) as {
+  const reqSignal = combineSignal(signal, 15000)
+  let currentUrl = `${cleanUrl}/search?q=${encodeURIComponent(query)}&format=json`
+  let res: Response | null = null
+  for (let hop = 0; hop <= MAX_SEARXNG_REDIRECTS; hop++) {
+    res = await fetch(currentUrl, {
+      redirect: 'manual',
+      signal: reqSignal
+    })
+    if (res.status >= 300 && res.status < 400) {
+      const location = res.headers.get('location')
+      await res.body?.cancel().catch(() => {})
+      if (!location) {
+        throw new Error(`SearXNG 重定向缺少 Location 头: HTTP ${res.status}`)
+      }
+      if (hop === MAX_SEARXNG_REDIRECTS) {
+        throw new Error(`SearXNG 重定向次数过多（超过 ${MAX_SEARXNG_REDIRECTS} 次）`)
+      }
+      let nextUrl: URL
+      try {
+        nextUrl = new URL(location, currentUrl)
+      } catch {
+        throw new Error('SearXNG 重定向地址无效')
+      }
+      if (
+        (nextUrl.protocol !== 'http:' && nextUrl.protocol !== 'https:') ||
+        nextUrl.origin !== parsed.origin
+      ) {
+        throw new Error('出于安全限制，已阻止 SearXNG 跨源或非 HTTP(S) 重定向')
+      }
+      currentUrl = nextUrl.toString()
+      continue
+    }
+    break
+  }
+  if (!res) throw new Error('SearXNG 请求未收到响应')
+  if (!res.ok) {
+    await res.body?.cancel().catch(() => {})
+    throw new Error(`SearXNG 请求失败: HTTP ${res.status}`)
+  }
+  const rawJson = await readTextCapped(res)
+  const json = JSON.parse(rawJson) as {
     results?: Array<{ title?: string; url?: string; content?: string }>
   }
   return (json.results ?? [])

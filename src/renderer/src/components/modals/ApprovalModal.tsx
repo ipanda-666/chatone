@@ -26,7 +26,10 @@ export function ApprovalModal() {
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs">
+    <div
+      data-chatone-approval
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-xs"
+    >
       <div className="w-full max-w-lg overflow-hidden rounded-2xl border border-amber-300/60 bg-[var(--bg-surface)] shadow-2xl dark:border-amber-500/40">
         <div className="flex items-center justify-between border-b border-zinc-200 bg-amber-50/70 px-5 py-3.5 dark:border-zinc-800 dark:bg-amber-500/10">
           <div className="flex items-center gap-2.5">

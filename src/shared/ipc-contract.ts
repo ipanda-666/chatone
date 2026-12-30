@@ -71,6 +71,7 @@ export interface ChatOneBridge {
 
   onAgentApprovalRequest(listener: (req: AgentApprovalRequest) => void): () => void
   resolveAgentApproval(approvalId: string, approved: boolean): Promise<void>
+  setConversationAutoApprove?(conversationId: string, approved: boolean): Promise<boolean>
 
   exportConversation(
     conversation: Conversation,
@@ -87,7 +88,13 @@ export interface ChatOneBridge {
   backupWebDAV(config: WebDAVConfig, includeSecrets?: boolean): Promise<{ ok: boolean; path: string }>
   restoreWebDAV(config: WebDAVConfig): Promise<AppStateSnapshot>
   openExternal(url: string): Promise<void>
-  getPlatformInfo(): Promise<{ platform: string; arch: string; version: string; shortcutError?: string }>
+  getPlatformInfo(): Promise<{
+    platform: string
+    arch: string
+    version: string
+    shortcutError?: string
+    secretsEncrypted?: boolean
+  }>
 
   getUpdateState(): Promise<AppUpdateState>
   checkForUpdates(manual?: boolean): Promise<AppUpdateState>
@@ -137,6 +144,7 @@ export const IPC_CHANNELS = {
 
   AGENT_APPROVAL_REQUEST: 'chatone:agent-approval-request',
   AGENT_APPROVAL_RESOLVE: 'chatone:agent-approval-resolve',
+  SET_AGENT_AUTO_APPROVE: 'chatone:set-agent-auto-approve',
 
   EXPORT_CONVERSATION: 'chatone:export-conversation',
   EXPORT_TEXT_FILE: 'chatone:export-text-file',

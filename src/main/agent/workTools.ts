@@ -324,8 +324,14 @@ export async function readWorkspaceFileSnippet(
   }
 }
 
-async function handleListDir(workDir: string, rawPath?: string): Promise<string> {
+async function handleListDir(
+  workDir: string,
+  rawPath?: string,
+  signal?: AbortSignal
+): Promise<string> {
+  if (signal?.aborted) throw new Error('已取消目录读取')
   const target = await resolveInsideWorkspace(workDir, rawPath ?? '.')
+  if (signal?.aborted) throw new Error('已取消目录读取')
   const st = await statSafe(target)
   if (!st || !st.isDirectory()) {
     throw new Error(`目录不存在: ${rawPath ?? '.'}`)
@@ -344,6 +350,7 @@ async function handleListDir(workDir: string, rawPath?: string): Promise<string>
 
   const lines: string[] = []
   for (const d of dirents) {
+    if (signal?.aborted) throw new Error('已取消目录读取')
     if (d.isDirectory()) {
       lines.push(`[DIR]  ${d.name}/`)
     } else {
@@ -358,9 +365,12 @@ async function handleReadFile(
   workDir: string,
   rawPath: string,
   startLine?: number,
-  endLine?: number
+  endLine?: number,
+  signal?: AbortSignal
 ): Promise<string> {
+  if (signal?.aborted) throw new Error('已取消文件读取')
   const target = await resolveInsideWorkspace(workDir, rawPath)
+  if (signal?.aborted) throw new Error('已取消文件读取')
   const st = await statSafe(target)
   if (!st || st.isDirectory()) {
     throw new Error(`文件不存在: ${rawPath}`)
@@ -371,6 +381,7 @@ async function handleReadFile(
   }
 
   const buf = await readFile(target)
+  if (signal?.aborted) throw new Error('已取消文件读取')
   if (buf.subarray(0, 4096).includes(0)) {
     throw new Error(`文件 "${rawPath}" 为二进制文件，无法作为文本读取`)
   }
@@ -385,8 +396,12 @@ async function handleReadFile(
       ? Math.min(lines.length, Math.floor(endLine!))
       : lines.length
     if (end < start) return '(行号范围为空)'
-    const slice = lines.slice(start - 1, end)
-    return slice.map((line, i) => `${start + i}: ${line}`).join('\n').slice(0, 100000)
+    const out: string[] = []
+    for (let i = start - 1; i < end; i++) {
+      if (i % 500 === 0 && signal?.aborted) throw new Error('已取消文件读取')
+      out.push(`${i + 1}: ${lines[i]}`)
+    }
+    return out.join('\n').slice(0, 100000)
   }
 
   if (content.length > 100000) {
@@ -434,12 +449,15 @@ async function handleSearchFiles(
   workDir: string,
   query: string,
   rawPath?: string,
-  maxResults = 30
+  maxResults = 30,
+  signal?: AbortSignal
 ): Promise<string> {
+  if (signal?.aborted) throw new Error('已取消文件搜索')
   if (!query.trim()) {
     throw new Error('搜索关键词不能为空')
   }
   const startDir = await resolveInsideWorkspace(workDir, rawPath ?? '.')
+  if (signal?.aborted) throw new Error('已取消文件搜索')
   const rootResolved = resolve(workDir)
   const limit = Number.isFinite(maxResults)
     ? Math.max(1, Math.min(100, Math.floor(maxResults)))
@@ -448,19 +466,23 @@ async function handleSearchFiles(
   const matches: string[] = []
 
   const scanFile = async (full: string): Promise<void> => {
+    if (signal?.aborted) throw new Error('已取消文件搜索')
     const st = await statSafe(full)
     if (!st || !st.isFile() || st.size > MAX_SEARCH_FILE_BYTES) return
     let text: string
     try {
       const buf = await readFile(full)
+      if (signal?.aborted) throw new Error('已取消文件搜索')
       if (buf.subarray(0, 4096).includes(0)) return
       text = buf.toString('utf8')
-    } catch {
+    } catch (err) {
+      if (signal?.aborted) throw err
       return
     }
     const rel = relative(rootResolved, full).replace(/\\/g, '/')
     const lines = text.split(/\r?\n/)
     for (let i = 0; i < lines.length; i++) {
+      if (i % 500 === 0 && signal?.aborted) throw new Error('已取消文件搜索')
       if (lines[i].toLowerCase().includes(lowerQuery)) {
         matches.push(`${rel}:${i + 1}: ${lines[i].trim().slice(0, 240)}`)
         if (matches.length >= limit) break
@@ -469,6 +491,7 @@ async function handleSearchFiles(
   }
 
   const walk = async (dir: string): Promise<void> => {
+    if (signal?.aborted) throw new Error('已取消文件搜索')
     if (matches.length >= limit) return
     let dirents
     try {
@@ -477,6 +500,7 @@ async function handleSearchFiles(
       return
     }
     for (const d of dirents) {
+      if (signal?.aborted) throw new Error('已取消文件搜索')
       if (matches.length >= limit) break
       if (d.isSymbolicLink()) continue
       if (d.isDirectory()) {
@@ -499,9 +523,13 @@ async function handleSearchFiles(
   return matches.length > 0 ? matches.join('\n') : `未找到包含 "${query}" 的匹配项`
 }
 
-function decodeProcessOutput(chunks: Buffer[]): string {
+function decodeProcessOutput(chunks: Buffer[], truncated = false): string {
   if (chunks.length === 0) return ''
   const buf = Buffer.concat(chunks)
+  if (truncated) {
+    // Truncating at a fixed byte cap can split a multi-byte UTF-8 sequence at the tail
+    return new TextDecoder('utf-8', { fatal: false }).decode(buf)
+  }
   try {
     return new TextDecoder('utf-8', { fatal: true }).decode(buf)
   } catch {
@@ -520,10 +548,11 @@ function killProcessTree(pid: number): void {
   if (!pid || pid <= 0) return
   try {
     if (process.platform === 'win32') {
-      spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
+      const killer = spawn('taskkill', ['/pid', String(pid), '/T', '/F'], {
         windowsHide: true,
         stdio: 'ignore'
       })
+      killer.on('error', () => {})
     } else {
       process.kill(-pid, 'SIGKILL')
     }
@@ -550,6 +579,7 @@ async function handleRunCommand(
   }
 
   const cwd = await resolveInsideWorkspace(workDir, rawCwd ?? '.')
+  if (signal?.aborted) throw new Error('已取消命令执行')
   const cwdSt = await statSafe(cwd)
   if (!cwdSt || !cwdSt.isDirectory()) {
     throw new Error(`命令执行目录不存在: ${rawCwd ?? '.'}`)
@@ -575,6 +605,7 @@ async function handleRunCommand(
   }
 
   const verifiedCwd = await resolveInsideWorkspace(workDir, rawCwd ?? '.')
+  if (signal?.aborted) throw new Error('已取消命令执行')
 
   return new Promise<string>((resolvePromise, rejectPromise) => {
     const child = spawn(command, {
@@ -589,6 +620,8 @@ async function handleRunCommand(
     const stderrChunks: Buffer[] = []
     let stdoutBytes = 0
     let stderrBytes = 0
+    let stdoutTruncated = false
+    let stderrTruncated = false
     let settled = false
     let timedOut = false
     let aborted = false
@@ -614,14 +647,32 @@ async function handleRunCommand(
 
     child.stdout?.on('data', (chunk: Buffer) => {
       if (stdoutBytes < maxBytes) {
-        stdoutChunks.push(chunk)
-        stdoutBytes += chunk.byteLength
+        const remaining = maxBytes - stdoutBytes
+        if (chunk.byteLength > remaining) {
+          stdoutChunks.push(chunk.subarray(0, remaining))
+          stdoutBytes = maxBytes
+          stdoutTruncated = true
+        } else {
+          stdoutChunks.push(chunk)
+          stdoutBytes += chunk.byteLength
+        }
+      } else {
+        stdoutTruncated = true
       }
     })
     child.stderr?.on('data', (chunk: Buffer) => {
       if (stderrBytes < maxBytes) {
-        stderrChunks.push(chunk)
-        stderrBytes += chunk.byteLength
+        const remaining = maxBytes - stderrBytes
+        if (chunk.byteLength > remaining) {
+          stderrChunks.push(chunk.subarray(0, remaining))
+          stderrBytes = maxBytes
+          stderrTruncated = true
+        } else {
+          stderrChunks.push(chunk)
+          stderrBytes += chunk.byteLength
+        }
+      } else {
+        stderrTruncated = true
       }
     })
 
@@ -636,8 +687,8 @@ async function handleRunCommand(
       if (settled) return
       settled = true
       cleanup()
-      const stdout = decodeProcessOutput(stdoutChunks)
-      const stderr = decodeProcessOutput(stderrChunks)
+      const stdout = decodeProcessOutput(stdoutChunks, stdoutTruncated)
+      const stderr = decodeProcessOutput(stderrChunks, stderrTruncated)
       if (aborted) {
         rejectPromise(new Error('命令执行被用户中止'))
         return
@@ -683,7 +734,11 @@ export async function executeWorkTool(
 
   switch (toolName) {
     case 'list_dir':
-      return handleListDir(opts.workDir, typeof args.path === 'string' ? args.path : undefined)
+      return handleListDir(
+        opts.workDir,
+        typeof args.path === 'string' ? args.path : undefined,
+        opts.signal
+      )
     case 'read_file': {
       if (typeof args.path !== 'string' || !args.path.trim()) {
         throw new Error('read_file 参数错误：缺少有效的 path 字符串')
@@ -692,7 +747,8 @@ export async function executeWorkTool(
         opts.workDir,
         args.path,
         typeof args.startLine === 'number' ? args.startLine : undefined,
-        typeof args.endLine === 'number' ? args.endLine : undefined
+        typeof args.endLine === 'number' ? args.endLine : undefined,
+        opts.signal
       )
     }
     case 'write_file': {
@@ -719,7 +775,8 @@ export async function executeWorkTool(
         opts.workDir,
         args.query,
         typeof args.path === 'string' ? args.path : undefined,
-        typeof args.maxResults === 'number' ? args.maxResults : undefined
+        typeof args.maxResults === 'number' ? args.maxResults : undefined,
+        opts.signal
       )
     }
     case 'run_command': {

@@ -9,6 +9,20 @@ const pkg = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as { versi
 const MOBILE_PROD_CSP =
   "default-src 'self' capacitor: data: blob:; script-src 'self' capacitor:; style-src 'self' capacitor: 'unsafe-inline'; font-src 'self' capacitor: data:; img-src 'self' capacitor: data: blob: https: http:; frame-src 'self' capacitor: data: blob:; worker-src 'self' capacitor: blob:; connect-src 'self' capacitor: https: http: ws: wss:;"
 
+function emitSandboxHtmlPlugin(): Plugin {
+  return {
+    name: 'chatone-emit-sandbox-html',
+    apply: 'build',
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'sandbox.html',
+        source: readFileSync(resolve('src/renderer/public/sandbox.html'), 'utf8')
+      })
+    }
+  }
+}
+
 function tightenMobileCspPlugin(): Plugin {
   return {
     name: 'chatone-tighten-mobile-csp',
@@ -69,7 +83,7 @@ export default defineConfig({
       '@shared': resolve('src/shared')
     }
   },
-  plugins: [react(), tailwindcss(), tightenMobileCspPlugin(), katexWoff2OnlyPlugin()],
+  plugins: [react(), tailwindcss(), tightenMobileCspPlugin(), emitSandboxHtmlPlugin(), katexWoff2OnlyPlugin()],
   build: {
     outDir: resolve('dist-mobile'),
     emptyOutDir: true,

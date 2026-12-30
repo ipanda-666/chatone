@@ -30,6 +30,82 @@ export interface EnabledMCPTool {
   tool: MCPToolInfo
 }
 
+const MCP_CONNECT_TIMEOUT_MS = 25_000
+const MCP_CLOSE_TIMEOUT_MS = 5_000
+
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v)
+}
+
+function sanitizeStringRecord(raw: unknown): Record<string, string> | undefined {
+  if (!isPlainObject(raw)) return undefined
+  const out: Record<string, string> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string') {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+export function sanitizeMCPServerConfig(raw: unknown): MCPServerConfig | null {
+  if (!isPlainObject(raw) || typeof raw.id !== 'string' || !raw.id.trim()) return null
+  const transport = raw.transport
+  if (transport !== 'stdio' && transport !== 'sse' && transport !== 'streamable-http') {
+    return null
+  }
+  const out: MCPServerConfig = {
+    id: raw.id,
+    name: typeof raw.name === 'string' ? raw.name : raw.id,
+    transport,
+    enabled: raw.enabled === true
+  }
+  if (typeof raw.description === 'string') out.description = raw.description
+  if (typeof raw.command === 'string') out.command = raw.command
+  if (raw.args !== undefined) {
+    out.args = Array.isArray(raw.args)
+      ? raw.args.filter((a): a is string => typeof a === 'string')
+      : undefined
+  }
+  if (raw.env !== undefined) {
+    out.env = sanitizeStringRecord(raw.env)
+  }
+  if (typeof raw.url === 'string') out.url = raw.url
+  if (raw.headers !== undefined) {
+    out.headers = sanitizeStringRecord(raw.headers)
+  }
+  return out
+}
+
+async function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), timeoutMs)
+      })
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+async function safeCloseClientAndTransport(
+  client: Client | null | undefined,
+  transport: Transport | null | undefined
+): Promise<void> {
+  const tasks: Array<Promise<unknown>> = []
+  if (client) tasks.push(client.close())
+  if (transport) tasks.push(transport.close())
+  if (tasks.length === 0) return
+  await withTimeout(
+    Promise.allSettled(tasks),
+    MCP_CLOSE_TIMEOUT_MS,
+    'MCP close timeout'
+  ).catch(() => {})
+}
+
 function buildAugmentedEnv(extraEnv?: Record<string, string>): Record<string, string> {
   const base: Record<string, string> = { ...getDefaultEnvironment() }
   if (process.platform === 'win32') {
@@ -227,7 +303,10 @@ export class MCPManager {
 
         transport.onclose = () => {
           const current = this.entries.get(config.id)
-          if (current?.transport === transport || lastTransportError) {
+          if (
+            current?.transport === transport ||
+            (this.generations.get(config.id) === gen && Boolean(lastTransportError))
+          ) {
             if (current?.transport === transport) {
               this.entries.delete(config.id)
             }
@@ -256,9 +335,13 @@ export class MCPManager {
           }
         }
 
-        await client.connect(transport)
+        await withTimeout(
+          client.connect(transport),
+          MCP_CONNECT_TIMEOUT_MS,
+          `MCP 服务器 "${config.name}" 连接超时 (${Math.round(MCP_CONNECT_TIMEOUT_MS / 1000)}s)`
+        )
         if (this.generations.get(config.id) !== gen) {
-          await Promise.allSettled([client.close(), transport.close()])
+          await safeCloseClientAndTransport(client, transport)
           return (
             this.statuses.get(config.id) ?? {
               id: config.id,
@@ -268,9 +351,13 @@ export class MCPManager {
           )
         }
 
-        const listed = await client.listTools()
+        const listed = await withTimeout(
+          client.listTools(),
+          MCP_CONNECT_TIMEOUT_MS,
+          `MCP 服务器 "${config.name}" 获取工具列表超时 (${Math.round(MCP_CONNECT_TIMEOUT_MS / 1000)}s)`
+        )
         if (this.generations.get(config.id) !== gen) {
-          await Promise.allSettled([client.close(), transport.close()])
+          await safeCloseClientAndTransport(client, transport)
           return (
             this.statuses.get(config.id) ?? {
               id: config.id,
@@ -296,7 +383,7 @@ export class MCPManager {
         this.emitStatuses()
         return status
       } catch (err) {
-        await Promise.allSettled([client?.close(), transport?.close()])
+        await safeCloseClientAndTransport(client, transport)
         const baseMsg = err instanceof Error ? err.message : String(err)
         const tail = stderrTail.trim()
         const errorMsg = tail ? `${baseMsg}\n[stderr]\n${tail.slice(-600)}` : baseMsg
@@ -306,8 +393,10 @@ export class MCPManager {
           error: errorMsg,
           tools: []
         }
-        this.statuses.set(config.id, status)
-        this.emitStatuses()
+        if (this.generations.get(config.id) === gen) {
+          this.statuses.set(config.id, status)
+          this.emitStatuses()
+        }
         return status
       }
     })
@@ -317,7 +406,7 @@ export class MCPManager {
     const entry = this.entries.get(serverId)
     this.entries.delete(serverId)
     if (entry) {
-      await Promise.allSettled([entry.client.close(), entry.transport.close()])
+      await safeCloseClientAndTransport(entry.client, entry.transport)
     }
     this.statuses.set(serverId, {
       id: serverId,
@@ -336,15 +425,19 @@ export class MCPManager {
 
   async syncServerConfigs(servers: MCPServerConfig[]): Promise<void> {
     const map = new Map(servers.map((s) => [s.id, s]))
+    const tasks: Array<Promise<unknown>> = []
     for (const [id, entry] of Array.from(this.entries.entries())) {
       const next = map.get(id)
       if (!next || !next.enabled) {
-        await this.disconnectServer(id)
+        tasks.push(this.disconnectServer(id))
       } else if (mcpConnectionConfigSignature(entry.config) !== mcpConnectionConfigSignature(next)) {
-        await this.connectServer(next)
+        tasks.push(this.connectServer(next))
       } else {
         entry.config = next
       }
+    }
+    if (tasks.length > 0) {
+      await Promise.allSettled(tasks)
     }
   }
 

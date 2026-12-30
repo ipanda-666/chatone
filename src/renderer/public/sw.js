@@ -5,6 +5,7 @@ const CACHE_NAME = `${CACHE_PREFIX}${CACHE_VERSION}`
 const PRECACHE_URLS = [
   './',
   './index.html',
+  './sandbox.html',
   './manifest.webmanifest',
   './icons/favicon-32.png',
   './icons/apple-touch-icon.png',
@@ -12,10 +13,15 @@ const PRECACHE_URLS = [
   './icons/icon-512.png',
   './icons/icon-maskable-512.png'
 ]
+const PRECACHE_ENTRY_ASSETS = __CHATONE_PRECACHE_ASSETS__
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => cache.addAll(PRECACHE_URLS))
+    caches.open(CACHE_NAME).then(async (cache) => {
+      const urls = Array.from(new Set([...PRECACHE_URLS, ...PRECACHE_ENTRY_ASSETS]))
+      await cache.addAll(PRECACHE_URLS)
+      await Promise.allSettled(urls.map((u) => cache.add(u)))
+    })
   )
 })
 
@@ -85,6 +91,25 @@ self.addEventListener('fetch', (event) => {
   const relPath = url.pathname.slice(scopePath.length)
   if (relPath === 'sw.js' || relPath.startsWith('api/')) return
 
+  // Sandboxed preview document: never mix into cached index.html
+  if (relPath === 'sandbox.html') {
+    event.respondWith(
+      caches.match('./sandbox.html').then((cached) => {
+        const net = fetch(request)
+          .then(async (response) => {
+            if (response && response.ok && response.type === 'basic') {
+              const cache = await caches.open(CACHE_NAME)
+              await cache.put('./sandbox.html', response.clone())
+            }
+            return response
+          })
+          .catch(() => cached || new Response('', { status: 504, statusText: 'Offline' }))
+        return cached || net
+      })
+    )
+    return
+  }
+
   // Navigation requests: Network-First with offline fallback to cached index.html
   if (request.mode === 'navigate') {
     event.respondWith(
@@ -112,7 +137,9 @@ self.addEventListener('fetch', (event) => {
     event.respondWith(
       caches.match(request).then((cached) => {
         if (cached) return cached
-        return fetch(request).then((response) => storeIfOk(request, response))
+        return fetch(request)
+          .then((response) => storeIfOk(request, response))
+          .catch(() => new Response('', { status: 504, statusText: 'Offline' }))
       })
     )
     return

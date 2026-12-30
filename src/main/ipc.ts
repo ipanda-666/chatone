@@ -31,7 +31,7 @@ import type {
 } from '@shared/types'
 import { listWorkspaceTree, readWorkspaceFileSnippet } from './agent/workTools'
 import { fetchProviderModels, StreamEngine, testProviderConnection } from './llm/streamEngine'
-import type { MCPManager } from './mcp/mcpManager'
+import { sanitizeMCPServerConfig, type MCPManager } from './mcp/mcpManager'
 import { parseBufferAttachment, parseFileAttachment } from './parsers/documentParser'
 import { addFileToKB, addTextToKB, addUrlToKB, removeDocFromKB, searchKB } from './rag/kbEngine'
 import { executeWebSearch } from './search/webSearch'
@@ -274,9 +274,14 @@ export function registerIpcHandlers(deps: {
     if (realKey) authorizedWorkDirs.add(realKey)
   }
 
-  for (const conv of store.getConversations()) {
-    authorizeWorkDir(conv.settings?.workDir)
+  const syncAuthorizedWorkDirsFromStore = (): void => {
+    authorizedWorkDirs.clear()
+    for (const conv of store.getConversations()) {
+      authorizeWorkDir(conv.settings?.workDir)
+    }
   }
+
+  syncAuthorizedWorkDirsFromStore()
 
   const isAuthorizedWorkDir = async (dirPath: string): Promise<string | null> => {
     if (!dirPath || typeof dirPath !== 'string') return null
@@ -340,7 +345,7 @@ export function registerIpcHandlers(deps: {
     store.saveSnippets(snippets)
   )
   handleTrusted(IPC_CHANNELS.SAVE_CONVERSATIONS, (_, conversations: Conversation[]) =>
-    store.saveConversations(conversations)
+    store.saveConversations(conversations, { preserveAutoApprove: true })
   )
   handleTrusted(IPC_CHANNELS.SAVE_MEMORIES, (_, memories: MemoryEntry[]) =>
     store.saveMemories(memories)
@@ -514,9 +519,13 @@ export function registerIpcHandlers(deps: {
   )
 
   handleTrusted(IPC_CHANNELS.MCP_STATUSES, () => mcpManager.getStatuses())
-  handleTrusted(IPC_CHANNELS.MCP_CONNECT, (_, server: MCPServerConfig) =>
-    mcpManager.connectServer(server)
-  )
+  handleTrusted(IPC_CHANNELS.MCP_CONNECT, (_, server: MCPServerConfig) => {
+    const sanitized = sanitizeMCPServerConfig(server)
+    if (!sanitized) {
+      throw new Error('无效的 MCP 服务器配置')
+    }
+    return mcpManager.connectServer(sanitized)
+  })
   handleTrusted(IPC_CHANNELS.MCP_DISCONNECT, (_, serverId: string) =>
     mcpManager.disconnectServer(serverId)
   )
@@ -529,6 +538,28 @@ export function registerIpcHandlers(deps: {
   handleTrusted(IPC_CHANNELS.AGENT_APPROVAL_RESOLVE, (_, approvalId: string, approved: boolean) => {
     resolvePending(approvalId, Boolean(approved))
   })
+  handleTrusted(
+    IPC_CHANNELS.SET_AGENT_AUTO_APPROVE,
+    async (_, conversationId: string, approved: boolean) => {
+      if (typeof conversationId !== 'string' || !conversationId.trim()) {
+        throw new Error('无效的对话 ID')
+      }
+      if (typeof approved !== 'boolean') {
+        throw new Error('无效的自动批准状态')
+      }
+      const conv = store.getConversations().find((c) => c.id === conversationId)
+      if (!conv) {
+        throw new Error('对话不存在')
+      }
+      if (approved) {
+        const workDir = conv.settings?.workDir
+        if (!workDir || !(await isAuthorizedWorkDir(workDir))) {
+          throw new Error('安全拒绝：请先通过目录选择器授权工作区目录后再开启自动批准')
+        }
+      }
+      return store.setConversationAutoApprove(conversationId, approved)
+    }
+  )
 
   handleTrusted(
     IPC_CHANNELS.EXPORT_CONVERSATION,
@@ -589,6 +620,7 @@ export function registerIpcHandlers(deps: {
     if (res.canceled || res.filePaths.length === 0) return null
     const buf = await readFile(res.filePaths[0])
     const snap = await store.importFromBuffer(buf)
+    syncAuthorizedWorkDirsFromStore()
     onSettingsApplied(snap.settings)
     await mcpManager.syncServerConfigs(snap.mcpServers)
     return snap
@@ -620,6 +652,7 @@ export function registerIpcHandlers(deps: {
   )
   handleTrusted(IPC_CHANNELS.WEBDAV_RESTORE, async (_, config: WebDAVConfig) => {
     const snap = await store.restoreFromWebDAV(config)
+    syncAuthorizedWorkDirsFromStore()
     onSettingsApplied(snap.settings)
     await mcpManager.syncServerConfigs(snap.mcpServers)
     return snap
@@ -638,6 +671,7 @@ export function registerIpcHandlers(deps: {
       platform: process.platform,
       arch: process.arch,
       version: app.getVersion(),
+      secretsEncrypted: store.isSecretsEncrypted(),
       ...(shortcutError ? { shortcutError } : {})
     }
   })

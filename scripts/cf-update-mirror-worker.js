@@ -30,7 +30,20 @@ const CORS_HEADERS = {
   'Access-Control-Expose-Headers': 'Content-Length, Content-Range, Content-Type, ETag'
 }
 
-function isAllowedTargetUrl(rawUrl) {
+function hasDisallowedPath(pathname) {
+  if (/%2f|%5c/i.test(pathname)) return true
+  if (pathname.split('/').includes('..')) return true
+  try {
+    const decoded = decodeURIComponent(pathname)
+    if (/%2f|%5c/i.test(decoded)) return true
+    if (decoded.split(/[\\/]/).includes('..')) return true
+  } catch {
+    return true
+  }
+  return false
+}
+
+function isAllowedTargetUrl(rawUrl, allowAssetHosts = false) {
   let parsed
   try {
     parsed = new URL(rawUrl)
@@ -39,9 +52,11 @@ function isAllowedTargetUrl(rawUrl) {
   }
   if (parsed.protocol !== 'https:') return false
   if (parsed.username || parsed.password) return false
+  if (parsed.port !== '') return false
 
   const host = parsed.hostname.toLowerCase()
   const path = parsed.pathname
+  if (hasDisallowedPath(path)) return false
 
   if (host === 'api.github.com') {
     const allowedApiPrefix = `/repos/${GITHUB_OWNER}/${GITHUB_REPO}/releases`
@@ -53,10 +68,34 @@ function isAllowedTargetUrl(rawUrl) {
   }
 
   if (ALLOWED_ASSET_HOSTS.has(host)) {
-    return true
+    return allowAssetHosts === true
   }
 
   return false
+}
+
+const MUTABLE_ALIAS_FILES = new Set([
+  'sha256sums.txt',
+  'chatone-setup.exe',
+  'chatone-portable.exe',
+  'chatone.apk',
+  'chatone-x86_64.appimage',
+  'chatone-amd64.deb',
+  'chatone-web.zip'
+])
+
+function resolveCacheControl(status, isApiRequest, initialTarget) {
+  if (status !== 304 && (status < 200 || status >= 300)) return 'no-store'
+  if (isApiRequest) return 'public, max-age=60'
+  try {
+    const fileName = (new URL(initialTarget).pathname.split('/').pop() || '').toLowerCase()
+    if (MUTABLE_ALIAS_FILES.has(fileName) || /^latest.*\.yml$/.test(fileName)) {
+      return 'public, max-age=30'
+    }
+  } catch {
+    return 'no-store'
+  }
+  return 'public, max-age=3600'
 }
 
 function extractTargetUrl(requestUrl) {
@@ -71,10 +110,14 @@ function extractTargetUrl(requestUrl) {
   return { isRoot: false, target }
 }
 
-function buildResponseHeaders(upstreamHeaders, isApiRequest) {
+function buildResponseHeaders(upstreamHeaders, status, isApiRequest, initialTarget) {
   const headers = new Headers()
+  const hasContentEncoding = upstreamHeaders.has('content-encoding')
   for (const [key, value] of upstreamHeaders.entries()) {
     const lower = key.toLowerCase()
+    if (lower === 'content-length' && hasContentEncoding) {
+      continue
+    }
     if (
       lower === 'content-type' ||
       lower === 'content-length' ||
@@ -87,7 +130,7 @@ function buildResponseHeaders(upstreamHeaders, isApiRequest) {
       headers.set(key, value)
     }
   }
-  headers.set('Cache-Control', isApiRequest ? 'public, max-age=60' : 'public, max-age=3600')
+  headers.set('Cache-Control', resolveCacheControl(status, isApiRequest, initialTarget))
   headers.set('X-Content-Type-Options', 'nosniff')
   for (const [key, value] of Object.entries(CORS_HEADERS)) {
     headers.set(key, value)
@@ -113,31 +156,49 @@ export default {
       )
     }
 
-    if (!initialTarget || !isAllowedTargetUrl(initialTarget)) {
+    if (!initialTarget || !isAllowedTargetUrl(initialTarget, false)) {
       return new Response('Forbidden: target URL is not in ChatOne release allowlist', {
         status: 403,
         headers: CORS_HEADERS
       })
     }
 
-    const isApiRequest = initialTarget.startsWith('https://api.github.com/')
+    const isApiRequest = new URL(initialTarget).hostname.toLowerCase() === 'api.github.com'
     const forwardHeaders = new Headers()
     forwardHeaders.set('User-Agent', 'ChatOne-Update-Mirror/1.0')
     const accept = request.headers.get('Accept')
     if (accept) forwardHeaders.set('Accept', accept)
+    const ifNoneMatch = request.headers.get('If-None-Match')
+    if (ifNoneMatch) forwardHeaders.set('If-None-Match', ifNoneMatch)
     const range = request.headers.get('Range')
     if (range && !isApiRequest) forwardHeaders.set('Range', range)
 
     let currentUrl = initialTarget
+    let allowAssetHosts = false
     for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-      const upstream = await fetch(currentUrl, {
-        method: request.method,
-        headers: forwardHeaders,
-        redirect: 'manual'
-      })
+      let upstream
+      try {
+        upstream = await fetch(currentUrl, {
+          method: request.method,
+          headers: forwardHeaders,
+          redirect: 'manual'
+        })
+      } catch {
+        return new Response('Bad Gateway: upstream fetch failed', {
+          status: 502,
+          headers: CORS_HEADERS
+        })
+      }
 
-      if (upstream.status >= 300 && upstream.status < 400) {
+      if (
+        upstream.status === 301 ||
+        upstream.status === 302 ||
+        upstream.status === 303 ||
+        upstream.status === 307 ||
+        upstream.status === 308
+      ) {
         const location = upstream.headers.get('Location')
+        upstream.body?.cancel().catch(() => {})
         if (!location) {
           return new Response('Upstream redirect missing Location header', {
             status: 502,
@@ -159,7 +220,22 @@ export default {
             headers: CORS_HEADERS
           })
         }
-        if (!isAllowedTargetUrl(nextUrl)) {
+        let currentParsed
+        try {
+          currentParsed = new URL(currentUrl)
+        } catch {
+          return new Response('Invalid upstream URL', {
+            status: 502,
+            headers: CORS_HEADERS
+          })
+        }
+        if (
+          currentParsed.hostname.toLowerCase() === 'github.com' &&
+          currentParsed.pathname.startsWith(`/${GITHUB_OWNER}/${GITHUB_REPO}/releases/download/`)
+        ) {
+          allowAssetHosts = true
+        }
+        if (!isAllowedTargetUrl(nextUrl, allowAssetHosts)) {
           return new Response('Forbidden: redirect target is not in ChatOne release allowlist', {
             status: 403,
             headers: CORS_HEADERS
@@ -169,10 +245,19 @@ export default {
         continue
       }
 
-      return new Response(request.method === 'HEAD' ? null : upstream.body, {
+      const isNullBodyStatus =
+        request.method === 'HEAD' ||
+        upstream.status === 204 ||
+        upstream.status === 205 ||
+        upstream.status === 304
+      if (isNullBodyStatus) {
+        upstream.body?.cancel().catch(() => {})
+      }
+
+      return new Response(isNullBodyStatus ? null : upstream.body, {
         status: upstream.status,
         statusText: upstream.statusText,
-        headers: buildResponseHeaders(upstream.headers, isApiRequest)
+        headers: buildResponseHeaders(upstream.headers, upstream.status, isApiRequest, initialTarget)
       })
     }
 

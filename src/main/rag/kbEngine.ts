@@ -162,7 +162,7 @@ export function computeBM25Scores(query: string, docs: string[]): number[] {
 }
 
 export function cosineSimilarity(a: number[], b: number[]): number {
-  if (a.length === 0 || a.length !== b.length) return 0
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length === 0 || a.length !== b.length) return 0
   let dot = 0
   let normA = 0
   let normB = 0
@@ -174,6 +174,7 @@ export function cosineSimilarity(a: number[], b: number[]): number {
     normA += av * av
     normB += bv * bv
   }
+  if (!Number.isFinite(dot) || !Number.isFinite(normA) || !Number.isFinite(normB)) return 0
   const denom = Math.sqrt(normA) * Math.sqrt(normB)
   const sim = denom > 0 ? dot / denom : 0
   return Number.isFinite(sim) ? sim : 0
@@ -387,8 +388,25 @@ async function ingestTextIntoKB(
     const provider = store
       .getProviders()
       .find((p) => p.id === initialKb.embeddingProviderId && p.enabled)
-    if (provider) {
-      embeddings = await embedTexts(chunkStrings, provider, initialKb.embeddingModelId)
+    if (!provider) {
+      console.warn(
+        `[KB] Embedding provider "${initialKb.embeddingProviderId}" not found or disabled for KB "${initialKb.name}"; ingesting "${meta.name}" with BM25 fallback.`
+      )
+    } else {
+      const vecs = await embedTexts(chunkStrings, provider, initialKb.embeddingModelId)
+      const valid =
+        Array.isArray(vecs) &&
+        vecs.length === chunkStrings.length &&
+        vecs.every(
+          (v) => Array.isArray(v) && v.length > 0 && v.every((n) => typeof n === 'number' && Number.isFinite(n))
+        )
+      if (valid) {
+        embeddings = vecs
+      } else {
+        console.warn(
+          `[KB] Embedding generation failed or returned invalid vectors for "${meta.name}" in KB "${initialKb.name}"; continuing with BM25 fallback.`
+        )
+      }
     }
   }
 
@@ -557,27 +575,30 @@ export async function searchKB(
 
   for (const kb of kbs) {
     if (signal?.aborted) return []
-    if (kb.chunks.length === 0) continue
+    const validChunks = (Array.isArray(kb.chunks) ? kb.chunks : []).filter(
+      (c) => Boolean(c) && typeof c.content === 'string'
+    )
+    if (validChunks.length === 0) continue
 
     const bm25Raw = computeBM25Scores(
       query,
-      kb.chunks.map((c) => c.content)
+      validChunks.map((c) => c.content)
     )
     for (const s of bm25Raw) {
       if (Number.isFinite(s) && s > globalMaxBm25) globalMaxBm25 = s
     }
 
-    const hasChunkEmbeddings = kb.chunks.some(
+    const hasChunkEmbeddings = validChunks.some(
       (c) => Array.isArray(c.embedding) && c.embedding.length > 0
     )
     const queryVec = hasChunkEmbeddings
       ? await getQueryEmbedding(kb.embeddingProviderId, kb.embeddingModelId)
       : null
 
-    for (let i = 0; i < kb.chunks.length; i++) {
+    for (let i = 0; i < validChunks.length; i++) {
       candidates.push({
         kb,
-        chunk: kb.chunks[i],
+        chunk: validChunks[i],
         bm25Score: Number.isFinite(bm25Raw[i]) ? bm25Raw[i] : 0,
         queryVec
       })

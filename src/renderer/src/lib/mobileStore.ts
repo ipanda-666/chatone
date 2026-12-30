@@ -5,7 +5,7 @@ import {
   BUILTIN_SNIPPETS,
   DEFAULT_APP_SETTINGS
 } from '@shared/presets'
-import { normalizeMirrorList } from '@shared/updater'
+import { normalizeMirrorList, stripUrlCredentials } from '@shared/updater'
 import type {
   AppSettings,
   AppStateSnapshot,
@@ -23,7 +23,9 @@ const STORE_NAME = 'kv'
 const LS_PREFIX = 'chatone_mobile_'
 const CORRUPT_BACKUP_PREFIX = 'chatone_corrupt_backup_'
 const MAX_IMPORT_BYTES = 100 * 1024 * 1024 // 100 MB safety cap
+const MAX_ZIP_ENTRIES = 1000
 const DEBOUNCE_WRITE_MS = 250
+const BROADCAST_CHANNEL_NAME = 'chatone-mobile-store'
 
 type StoreKey =
   | 'settings'
@@ -67,20 +69,9 @@ function isEnvelope<T>(v: unknown): v is StoredEnvelope<T> {
   )
 }
 
-function stripUrlCredentials(rawUrl: string | undefined): string | undefined {
+function sanitizeOptionalUrl(rawUrl: string | undefined): string | undefined {
   if (!rawUrl || !rawUrl.trim()) return rawUrl
-  const trimmed = rawUrl.trim()
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.username || parsed.password) {
-      parsed.username = ''
-      parsed.password = ''
-      return parsed.toString()
-    }
-    return trimmed
-  } catch {
-    return trimmed.replace(/\/\/[^/@\s]+@/, '//')
-  }
+  return stripUrlCredentials(rawUrl)
 }
 
 function backupCorruptLocalStorage(key: StoreKey, raw: string): void {
@@ -189,6 +180,28 @@ function isValidMemory(m: unknown): m is MemoryEntry {
   )
 }
 
+function isValidKBDocument(d: unknown): boolean {
+  return (
+    isPlainObject(d) &&
+    typeof d.id === 'string' &&
+    d.id.length > 0 &&
+    typeof d.name === 'string'
+  )
+}
+
+function isValidKBChunk(c: unknown): boolean {
+  if (!isPlainObject(c)) return false
+  if (typeof c.id !== 'string' || c.id.length === 0) return false
+  if (typeof c.docId !== 'string' || c.docId.length === 0) return false
+  if (typeof c.content !== 'string') return false
+  if (c.embedding !== undefined) {
+    if (!Array.isArray(c.embedding) || !c.embedding.every((n) => typeof n === 'number' && Number.isFinite(n))) {
+      return false
+    }
+  }
+  return true
+}
+
 function isValidKnowledgeBase(k: unknown): k is KnowledgeBase {
   return (
     isPlainObject(k) &&
@@ -196,8 +209,35 @@ function isValidKnowledgeBase(k: unknown): k is KnowledgeBase {
     k.id.length > 0 &&
     typeof k.name === 'string' &&
     Array.isArray(k.documents) &&
-    Array.isArray(k.chunks)
+    k.documents.every(isValidKBDocument) &&
+    Array.isArray(k.chunks) &&
+    k.chunks.every(isValidKBChunk)
   )
+}
+
+function validateImportedCollection<T>(
+  raw: unknown,
+  validator: (item: unknown) => item is T,
+  label: string
+): T[] | null {
+  if (!Array.isArray(raw)) return null
+  const valid = raw.filter(validator)
+  if (raw.length > 0 && valid.length === 0) {
+    throw new Error(`备份中的「${label}」数据全部无效，已中止导入以避免清空现有数据`)
+  }
+  return valid
+}
+
+function sanitizeImportedConversation(c: Conversation): Conversation {
+  if (!('workDir' in c.settings) && !('autoApproveAgent' in c.settings)) return c
+  const nextSettings = { ...c.settings }
+  delete nextSettings.workDir
+  delete nextSettings.autoApproveAgent
+  return { ...c, settings: nextSettings }
+}
+
+function sanitizeImportedMCPServer(s: MCPServerConfig): MCPServerConfig {
+  return s.transport === 'stdio' ? { ...s, enabled: false } : s
 }
 
 function isValidMCPServer(m: unknown): m is MCPServerConfig {
@@ -220,11 +260,16 @@ interface JSZipStreamHelper {
 }
 
 async function readZipEntryBounded(zip: JSZip, entryName: string, maxBytes: number): Promise<Uint8Array> {
+  const allEntries = Object.values(zip.files)
+  if (allEntries.length > MAX_ZIP_ENTRIES) {
+    throw new Error(`ZIP 备份条目数量过多（超过 ${MAX_ZIP_ENTRIES} 个限制）`)
+  }
+
   const entry = zip.file(entryName)
   if (!entry) throw new Error(`无效的 ChatOne ZIP 备份：未找到 ${entryName}`)
 
   // Also guard against zip bombs across all entries
-  const declaredTotal = Object.values(zip.files).reduce((sum, f) => {
+  const declaredTotal = allEntries.reduce((sum, f) => {
     const size = (f as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize
     return sum + (typeof size === 'number' && size > 0 ? size : 0)
   }, 0)
@@ -404,15 +449,26 @@ async function idbSetEnvelope<T>(
   db: IDBDatabase | null,
   key: StoreKey,
   envelope: StoredEnvelope<T>
-): Promise<void> {
+): Promise<StoredEnvelope<T>> {
   let idbError: unknown = null
   if (db) {
     try {
-      await new Promise<void>((resolve, reject) => {
+      const committed = await new Promise<StoredEnvelope<T>>((resolve, reject) => {
         const tx = db.transaction(STORE_NAME, 'readwrite')
-        const req = tx.objectStore(STORE_NAME).put(envelope, key)
-        tx.oncomplete = () => resolve()
-        tx.onerror = () => reject(tx.error || req.error)
+        const store = tx.objectStore(STORE_NAME)
+        const getReq = store.get(key)
+        let finalEnv = envelope
+        getReq.onsuccess = () => {
+          const existing = getReq.result
+          if (isEnvelope(existing) && existing._rev >= finalEnv._rev) {
+            finalEnv = { ...finalEnv, _rev: existing._rev + 1 }
+          }
+          const putReq = store.put(finalEnv, key)
+          putReq.onerror = () => reject(putReq.error || tx.error)
+        }
+        getReq.onerror = () => reject(getReq.error || tx.error)
+        tx.oncomplete = () => resolve(finalEnv)
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB transaction failed'))
         tx.onabort = () => reject(tx.error || new Error('IndexedDB transaction aborted'))
       })
       // Clean up stale fallback copy so future reads never see outdated data
@@ -421,15 +477,29 @@ async function idbSetEnvelope<T>(
       } catch {
         // ignore cleanup error
       }
-      return
+      return committed
     } catch (err) {
       idbError = err
       console.warn(`[MobileStore] IndexedDB write failed for "${key}", falling back to localStorage:`, err)
     }
   }
 
+  let finalEnv = envelope
   try {
-    localStorage.setItem(`${LS_PREFIX}${key}`, JSON.stringify(envelope))
+    const existingRaw = localStorage.getItem(`${LS_PREFIX}${key}`)
+    if (existingRaw) {
+      const parsed: unknown = JSON.parse(existingRaw)
+      if (isEnvelope(parsed) && parsed._rev >= finalEnv._rev) {
+        finalEnv = { ...finalEnv, _rev: parsed._rev + 1 }
+      }
+    }
+  } catch {
+    // ignore read/parse error when advancing rev
+  }
+
+  try {
+    localStorage.setItem(`${LS_PREFIX}${key}`, JSON.stringify(finalEnv))
+    return finalEnv
   } catch (lsErr) {
     console.warn(`[MobileStore] localStorage write failed for "${key}":`, lsErr)
     const msg =
@@ -442,6 +512,98 @@ async function idbSetEnvelope<T>(
   }
 }
 
+async function idbSetEnvelopesBatch(
+  db: IDBDatabase | null,
+  entries: Array<{ key: StoreKey; envelope: StoredEnvelope<unknown> }>
+): Promise<Array<{ key: StoreKey; rev: number }>> {
+  if (entries.length === 0) return []
+  let idbError: unknown = null
+  if (db) {
+    try {
+      const committed = await new Promise<Array<{ key: StoreKey; rev: number }>>((resolve, reject) => {
+        const tx = db.transaction(STORE_NAME, 'readwrite')
+        const store = tx.objectStore(STORE_NAME)
+        const results: Array<{ key: StoreKey; rev: number }> = []
+        for (const item of entries) {
+          const getReq = store.get(item.key)
+          getReq.onsuccess = () => {
+            const existing = getReq.result
+            const finalEnv =
+              isEnvelope(existing) && existing._rev >= item.envelope._rev
+                ? { ...item.envelope, _rev: existing._rev + 1 }
+                : item.envelope
+            results.push({ key: item.key, rev: finalEnv._rev })
+            const putReq = store.put(finalEnv, item.key)
+            putReq.onerror = () => reject(putReq.error || tx.error)
+          }
+          getReq.onerror = () => reject(getReq.error || tx.error)
+        }
+        tx.oncomplete = () => resolve(results)
+        tx.onerror = () => reject(tx.error || new Error('IndexedDB batch transaction failed'))
+        tx.onabort = () => reject(tx.error || new Error('IndexedDB batch transaction aborted'))
+      })
+      for (const item of entries) {
+        try {
+          localStorage.removeItem(`${LS_PREFIX}${item.key}`)
+        } catch {
+          // ignore cleanup error
+        }
+      }
+      return committed
+    } catch (err) {
+      idbError = err
+      console.warn('[MobileStore] IndexedDB batch write failed, falling back to localStorage:', err)
+    }
+  }
+
+  // Fallback: snapshot previous localStorage values so we can roll back on partial failure
+  const previous = new Map<StoreKey, string | null>()
+  const committed: Array<{ key: StoreKey; rev: number }> = []
+  for (const item of entries) {
+    const lsKey = `${LS_PREFIX}${item.key}`
+    try {
+      previous.set(item.key, localStorage.getItem(lsKey))
+    } catch {
+      previous.set(item.key, null)
+    }
+  }
+  try {
+    for (const item of entries) {
+      const prevRaw = previous.get(item.key)
+      let finalEnv = item.envelope
+      if (prevRaw) {
+        try {
+          const parsed: unknown = JSON.parse(prevRaw)
+          if (isEnvelope(parsed) && parsed._rev >= finalEnv._rev) {
+            finalEnv = { ...finalEnv, _rev: parsed._rev + 1 }
+          }
+        } catch {
+          // ignore
+        }
+      }
+      localStorage.setItem(`${LS_PREFIX}${item.key}`, JSON.stringify(finalEnv))
+      committed.push({ key: item.key, rev: finalEnv._rev })
+    }
+    return committed
+  } catch (lsErr) {
+    for (const [key, prevRaw] of previous.entries()) {
+      try {
+        if (prevRaw === null) localStorage.removeItem(`${LS_PREFIX}${key}`)
+        else localStorage.setItem(`${LS_PREFIX}${key}`, prevRaw)
+      } catch {
+        // ignore rollback error
+      }
+    }
+    const msg =
+      lsErr instanceof Error
+        ? lsErr.message
+        : idbError instanceof Error
+          ? idbError.message
+          : String(lsErr)
+    throw new Error(`批量写入本地存储失败: ${msg}`)
+  }
+}
+
 export class MobileStore {
   private dbPromise: Promise<IDBDatabase | null>
   private state: AppStateSnapshot | null = null
@@ -450,9 +612,80 @@ export class MobileStore {
   private debounceTimers = new Map<StoreKey, { timer: ReturnType<typeof setTimeout>; flushFn: () => Promise<void> }>()
   private keyRevs = new Map<StoreKey, number>()
   private lastWriteError: Error | null = null
+  private writeErrorListeners = new Set<(error: Error) => void>()
+  private broadcastChannel: BroadcastChannel | null = null
+  private tabId =
+    typeof crypto !== 'undefined' && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
 
   constructor() {
     this.dbPromise = openDB()
+    if (typeof BroadcastChannel !== 'undefined') {
+      try {
+        const ch = new BroadcastChannel(BROADCAST_CHANNEL_NAME)
+        ch.addEventListener('message', (ev: MessageEvent) => {
+          const msg = ev.data as { tabId?: string; keys?: StoreKey[]; revMap?: Record<string, number> } | undefined
+          if (!msg || msg.tabId === this.tabId || !Array.isArray(msg.keys)) return
+          void this.syncKeysFromStorage(msg.keys)
+        })
+        this.broadcastChannel = ch
+      } catch {
+        // ignore BroadcastChannel failures in restricted environments
+      }
+    }
+  }
+
+  onWriteError(listener: (error: Error) => void): () => void {
+    this.writeErrorListeners.add(listener)
+    return () => {
+      this.writeErrorListeners.delete(listener)
+    }
+  }
+
+  private notifyWriteError(error: Error): void {
+    this.lastWriteError = error
+    for (const fn of this.writeErrorListeners) {
+      try {
+        fn(error)
+      } catch {
+        // ignore listener error
+      }
+    }
+  }
+
+  private broadcastKeysUpdated(keys: StoreKey[]): void {
+    if (!this.broadcastChannel || keys.length === 0) return
+    try {
+      this.broadcastChannel.postMessage({ tabId: this.tabId, keys })
+    } catch {
+      // ignore broadcast errors
+    }
+  }
+
+  private async syncKeysFromStorage(keys: StoreKey[]): Promise<void> {
+    if (!this.state) return
+    const db = await this.dbPromise
+    for (const key of keys) {
+      if (this.debounceTimers.has(key) || this.writeQueues.has(key)) continue
+      try {
+        const meta = await idbGetWithMeta<unknown>(db, key)
+        const currentRev = this.keyRevs.get(key) ?? 0
+        if (meta.rev > currentRev && meta.value !== null) {
+          this.keyRevs.set(key, meta.rev)
+          if (key === 'settings') this.state.settings = mergeMobileSettings(meta.value as Partial<AppSettings>)
+          else if (key === 'providers' && Array.isArray(meta.value)) this.state.providers = meta.value as ProviderConfig[]
+          else if (key === 'presets' && Array.isArray(meta.value)) this.state.presets = meta.value as AssistantPreset[]
+          else if (key === 'snippets' && Array.isArray(meta.value)) this.state.snippets = meta.value as SlashSnippet[]
+          else if (key === 'conversations' && Array.isArray(meta.value)) this.state.conversations = meta.value as Conversation[]
+          else if (key === 'memories' && Array.isArray(meta.value)) this.state.memories = meta.value as MemoryEntry[]
+          else if (key === 'knowledgeBases' && Array.isArray(meta.value)) this.state.knowledgeBases = meta.value as KnowledgeBase[]
+          else if (key === 'mcpServers' && Array.isArray(meta.value)) this.state.mcpServers = meta.value as MCPServerConfig[]
+        }
+      } catch {
+        // ignore cross-tab sync failure
+      }
+    }
   }
 
   getLastWriteError(): Error | null {
@@ -470,24 +703,28 @@ export class MobileStore {
     }
   }
 
-  private enqueueWrite<T>(key: StoreKey, value: T): Promise<void> {
+  private enqueueWrite<T>(key: StoreKey, value: T, cloneValue = true): Promise<void> {
     const existing = this.debounceTimers.get(key)
     if (existing) {
       clearTimeout(existing.timer)
       this.debounceTimers.delete(key)
     }
-    const envelope = this.nextEnvelope(key, structuredClone(value))
+    const envelope = this.nextEnvelope(key, cloneValue ? structuredClone(value) : value)
     const prev = this.writeQueues.get(key) ?? Promise.resolve()
     const next = prev
       .catch(() => {})
       .then(async () => {
         const db = await this.dbPromise
-        await idbSetEnvelope(db, key, envelope)
+        const committed = await idbSetEnvelope(db, key, envelope)
+        if (committed._rev > (this.keyRevs.get(key) ?? 0)) {
+          this.keyRevs.set(key, committed._rev)
+        }
         this.lastWriteError = null
+        this.broadcastKeysUpdated([key])
       })
       .catch((err) => {
         const error = err instanceof Error ? err : new Error(String(err))
-        this.lastWriteError = error
+        this.notifyWriteError(error)
         console.warn(`[MobileStore] Persist failed for "${key}":`, error)
         throw error
       })
@@ -503,7 +740,8 @@ export class MobileStore {
   private scheduleDebouncedWrite<T>(
     key: StoreKey,
     getData: () => T,
-    delayMs = DEBOUNCE_WRITE_MS
+    delayMs = DEBOUNCE_WRITE_MS,
+    cloneValue = true
   ): void {
     const existing = this.debounceTimers.get(key)
     if (existing) {
@@ -511,11 +749,11 @@ export class MobileStore {
     }
     const flushFn = () => {
       this.debounceTimers.delete(key)
-      return this.enqueueWrite(key, getData())
+      return this.enqueueWrite(key, getData(), cloneValue)
     }
     const timer = setTimeout(() => {
       void flushFn().catch(() => {
-        // Error is already logged via console.warn and recorded in lastWriteError
+        // Error is logged and dispatched to onWriteError listeners
       })
     }, delayMs)
     this.debounceTimers.set(key, { timer, flushFn })
@@ -618,16 +856,35 @@ export class MobileStore {
     if (!includeSecrets) {
       snap.providers = snap.providers.map((p) => ({
         ...p,
+        baseUrl: stripUrlCredentials(p.baseUrl),
         apiKey: '',
         customHeaders: undefined
       }))
       snap.settings = {
         ...snap.settings,
-        proxyUrl: stripUrlCredentials(snap.settings.proxyUrl),
-        webSearch: { ...snap.settings.webSearch, tavilyApiKey: '' },
-        ...(snap.settings.webdav ? { webdav: { ...snap.settings.webdav, password: '' } } : {})
+        proxyUrl: sanitizeOptionalUrl(snap.settings.proxyUrl),
+        webSearch: {
+          ...snap.settings.webSearch,
+          tavilyApiKey: '',
+          searxngUrl: sanitizeOptionalUrl(snap.settings.webSearch.searxngUrl)
+        },
+        ...(snap.settings.webdav
+          ? {
+              webdav: {
+                ...snap.settings.webdav,
+                url: stripUrlCredentials(snap.settings.webdav.url),
+                username: '',
+                password: ''
+              }
+            }
+          : {})
       }
-      snap.mcpServers = snap.mcpServers.map((s) => ({ ...s, env: undefined, headers: undefined }))
+      snap.mcpServers = snap.mcpServers.map((s) => ({
+        ...s,
+        url: sanitizeOptionalUrl(s.url),
+        env: undefined,
+        headers: undefined
+      }))
     }
     return snap
   }
@@ -663,9 +920,11 @@ export class MobileStore {
 
   async saveConversations(conversations: Conversation[]): Promise<Conversation[]> {
     const state = await this.ensureLoaded()
-    state.conversations = structuredClone(conversations)
-    this.scheduleDebouncedWrite('conversations', () => state.conversations, DEBOUNCE_WRITE_MS)
-    return structuredClone(state.conversations)
+    // Store the cloned snapshot directly and return it without extra redundant deep clones
+    const stored = structuredClone(conversations)
+    state.conversations = stored
+    this.scheduleDebouncedWrite('conversations', () => state.conversations, DEBOUNCE_WRITE_MS, false)
+    return stored
   }
 
   async saveMemories(memories: MemoryEntry[]): Promise<MemoryEntry[]> {
@@ -743,44 +1002,67 @@ export class MobileStore {
         ? extractPairingSettings(current, snap.settings)
         : mergeMobileSettings(snap.settings as Partial<AppSettings>)
       : null
-    const nextProviders = Array.isArray(snap.providers)
-      ? snap.providers.filter(isValidProvider)
-      : null
-    const nextPresets = Array.isArray(snap.presets)
-      ? snap.presets.filter(isValidPreset)
-      : null
-    const nextSnippets = Array.isArray(snap.snippets)
-      ? snap.snippets.filter(isValidSnippet)
-      : null
-    const nextConvs = Array.isArray(snap.conversations)
-      ? snap.conversations.filter(isValidConversation)
-      : null
-    const nextMemories = Array.isArray(snap.memories)
-      ? snap.memories.filter(isValidMemory)
-      : null
-    const nextKBs = Array.isArray(snap.knowledgeBases)
-      ? snap.knowledgeBases.filter(isValidKnowledgeBase)
-      : null
-    const nextMCPs = Array.isArray(snap.mcpServers)
-      ? snap.mcpServers.filter(isValidMCPServer)
-      : null
+    const nextProviders = validateImportedCollection(snap.providers, isValidProvider, '服务商')
+    const nextPresets = validateImportedCollection(snap.presets, isValidPreset, '预设')
+    const nextSnippets = validateImportedCollection(snap.snippets, isValidSnippet, '快捷指令')
+    const rawConvs = validateImportedCollection(snap.conversations, isValidConversation, '对话')
+    const nextConvs = rawConvs ? rawConvs.map(sanitizeImportedConversation) : null
+    const nextMemories = validateImportedCollection(snap.memories, isValidMemory, '记忆')
+    const nextKBs = validateImportedCollection(snap.knowledgeBases, isValidKnowledgeBase, '知识库')
+    const rawMCPs = validateImportedCollection(snap.mcpServers, isValidMCPServer, 'MCP 服务')
+    const nextMCPs = rawMCPs ? rawMCPs.map(sanitizeImportedMCPServer) : null
 
-    if (nextSettings) {
-      const state = await this.ensureLoaded()
-      state.settings = nextSettings
-      await this.enqueueWrite('settings', nextSettings)
+    const state = await this.ensureLoaded()
+    const batch: Array<{ key: StoreKey; envelope: StoredEnvelope<unknown> }> = []
+    const staged: Partial<Record<StoreKey, unknown>> = {}
+
+    const stage = (key: StoreKey, val: unknown) => {
+      staged[key] = structuredClone(val)
+      batch.push({ key, envelope: this.nextEnvelope(key, staged[key]) })
     }
-    if (nextProviders) await this.saveProviders(nextProviders)
-    if (nextPresets) await this.savePresets(nextPresets)
-    if (nextSnippets) await this.saveSnippets(nextSnippets)
-    if (nextConvs) {
-      const state = await this.ensureLoaded()
-      state.conversations = structuredClone(nextConvs)
-      await this.enqueueWrite('conversations', state.conversations)
+
+    if (nextSettings) stage('settings', nextSettings)
+    if (nextProviders) stage('providers', nextProviders)
+    if (nextPresets) stage('presets', nextPresets)
+    if (nextSnippets) stage('snippets', nextSnippets)
+    if (nextConvs) stage('conversations', nextConvs)
+    if (nextMemories) stage('memories', nextMemories)
+    if (nextKBs) stage('knowledgeBases', nextKBs)
+    if (nextMCPs) stage('mcpServers', nextMCPs)
+
+    if (batch.length > 0) {
+      const db = await this.dbPromise
+      // Wait for any in-flight single-key queues touching the staged keys
+      const pending = batch
+        .map((b) => this.writeQueues.get(b.key))
+        .filter((p): p is Promise<void> => Boolean(p))
+      if (pending.length > 0) {
+        await Promise.allSettled(pending)
+      }
+      try {
+        const committed = await idbSetEnvelopesBatch(db, batch)
+        for (const c of committed) {
+          if (c.rev > (this.keyRevs.get(c.key) ?? 0)) {
+            this.keyRevs.set(c.key, c.rev)
+          }
+        }
+        this.lastWriteError = null
+      } catch (err) {
+        const error = err instanceof Error ? err : new Error(String(err))
+        this.notifyWriteError(error)
+        throw error
+      }
+
+      if (nextSettings) state.settings = staged.settings as AppSettings
+      if (nextProviders) state.providers = staged.providers as ProviderConfig[]
+      if (nextPresets) state.presets = staged.presets as AssistantPreset[]
+      if (nextSnippets) state.snippets = staged.snippets as SlashSnippet[]
+      if (nextConvs) state.conversations = staged.conversations as Conversation[]
+      if (nextMemories) state.memories = staged.memories as MemoryEntry[]
+      if (nextKBs) state.knowledgeBases = staged.knowledgeBases as KnowledgeBase[]
+      if (nextMCPs) state.mcpServers = staged.mcpServers as MCPServerConfig[]
+      this.broadcastKeysUpdated(batch.map((b) => b.key))
     }
-    if (nextMemories) await this.saveMemories(nextMemories)
-    if (nextKBs) await this.saveKnowledgeBases(nextKBs)
-    if (nextMCPs) await this.saveMCPServers(nextMCPs)
 
     return this.getSnapshotSync(true)
   }

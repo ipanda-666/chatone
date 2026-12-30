@@ -108,13 +108,34 @@ for (const file of files) {
   }
 }
 const swVersion = `${appVersion}-${hash.digest('hex').slice(0, 8)}`
+const indexHtml = readFileSync(join(webOutDir, 'index.html'), 'utf8')
+const entryAssets = Array.from(
+  new Set(
+    Array.from(indexHtml.matchAll(/(?:src|href)=["'](\.\/assets\/[^"']+)["']/g)).map((m) => m[1])
+  )
+)
+// Also precache essential woff2 fonts / entry CSS if present in assets/
+for (const file of files) {
+  const rel = relative(webOutDir, file).replace(/\\/g, '/')
+  if (/^assets\/index-[^/]+\.(?:js|css)$/i.test(rel)) {
+    const assetUrl = `./${rel}`
+    if (!entryAssets.includes(assetUrl)) entryAssets.push(assetUrl)
+  }
+}
 const swPath = join(webOutDir, 'sw.js')
 const swSource = readFileSync(swPath, 'utf8')
 if (!swSource.includes('__CHATONE_BUILD_VERSION__')) {
   throw new Error('Placeholder __CHATONE_BUILD_VERSION__ not found in dist-web/sw.js')
 }
-writeFileSync(swPath, swSource.replaceAll('__CHATONE_BUILD_VERSION__', swVersion), 'utf8')
-console.log(`  sw.js cache version: chatone-web-${swVersion}`)
+let nextSwSource = swSource.replaceAll('__CHATONE_BUILD_VERSION__', swVersion)
+if (nextSwSource.includes('__CHATONE_PRECACHE_ASSETS__')) {
+  nextSwSource = nextSwSource.replace(
+    '__CHATONE_PRECACHE_ASSETS__',
+    JSON.stringify(entryAssets)
+  )
+}
+writeFileSync(swPath, nextSwSource, 'utf8')
+console.log(`  sw.js cache version: chatone-web-${swVersion} (precached ${entryAssets.length} entry assets)`)
 
 if (shouldZip) {
   console.log('[3/3] Packaging Web distribution archive...')

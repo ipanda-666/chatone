@@ -89,6 +89,85 @@ async function ensureNativeStreamListener(): Promise<void> {
   await streamListenerInitPromise
 }
 
+const DEFAULT_MAX_BINARY_GET_BYTES = 100 * 1024 * 1024
+
+function raceWithAbortSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise
+  if (signal.aborted) {
+    return Promise.reject(new DOMException('Aborted', 'AbortError'))
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => {
+      reject(new DOMException('Aborted', 'AbortError'))
+    }
+    signal.addEventListener('abort', onAbort, { once: true })
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort)
+        resolve(value)
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort)
+        reject(err)
+      }
+    )
+  })
+}
+
+async function readResponseBytesWithCap(res: Response, maxBytes?: number): Promise<Uint8Array> {
+  const contentLen = Number(res.headers.get('content-length'))
+  if (maxBytes && Number.isFinite(contentLen) && contentLen > maxBytes) {
+    await res.body?.cancel().catch(() => {})
+    throw new Error(`响应体超过 ${Math.round(maxBytes / (1024 * 1024))}MB 限制`)
+  }
+  if (!maxBytes || !res.body) {
+    const ab = await res.arrayBuffer()
+    const full = new Uint8Array(ab)
+    if (maxBytes && full.byteLength > maxBytes) {
+      throw new Error(`响应体超过 ${Math.round(maxBytes / (1024 * 1024))}MB 限制`)
+    }
+    return full
+  }
+  const reader = res.body.getReader()
+  const chunks: Uint8Array[] = []
+  let total = 0
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      if (done) break
+      if (!value) continue
+      total += value.byteLength
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => {})
+        throw new Error(`响应体超过 ${Math.round(maxBytes / (1024 * 1024))}MB 限制`)
+      }
+      chunks.push(value)
+    }
+  } finally {
+    reader.releaseLock()
+  }
+  const out = new Uint8Array(total)
+  let offset = 0
+  for (const c of chunks) {
+    out.set(c, offset)
+    offset += c.byteLength
+  }
+  return out
+}
+
+function decodeCapacitorBinaryData(data: unknown): Uint8Array {
+  if (typeof data === 'string') {
+    return base64ToUint8(data)
+  }
+  if (data instanceof ArrayBuffer) {
+    return new Uint8Array(data)
+  }
+  if (ArrayBuffer.isView(data)) {
+    return new Uint8Array(data.buffer, data.byteOffset, data.byteLength)
+  }
+  return new TextEncoder().encode(extractBodyString(data))
+}
+
 /**
  * Performs an HTTP request that bypasses WebView CORS via ChatOneNative (OkHttp) on native Android.
  */
@@ -101,6 +180,9 @@ export async function corsSafeHttp(
     responseType?: 'text' | 'base64'
     timeoutMs?: number
     maxResponseBytes?: number
+    blockPrivateNetwork?: boolean
+    strictHttps?: boolean
+    disableRedirects?: boolean
     signal?: AbortSignal
   } = {}
 ): Promise<SimpleHttpResult> {
@@ -112,15 +194,34 @@ export async function corsSafeHttp(
     throw new DOMException('Aborted', 'AbortError')
   }
 
+  if (options.strictHttps) {
+    let parsed: URL
+    try {
+      parsed = new URL(url)
+    } catch {
+      throw new Error('无效的请求地址')
+    }
+    if (parsed.protocol !== 'https:') {
+      throw new Error('仅允许 HTTPS 请求')
+    }
+  }
+
   if (hasChatOneNative()) {
-    const res = await ChatOneNative.request({
-      url,
-      method,
-      headers: options.headers,
-      body: options.body,
-      responseType: options.responseType ?? 'text',
-      timeoutMs
-    })
+    const res = await raceWithAbortSignal(
+      ChatOneNative.request({
+        url,
+        method,
+        headers: options.headers,
+        body: options.body,
+        responseType: options.responseType ?? 'text',
+        timeoutMs,
+        ...(maxResponseBytes !== undefined ? { maxResponseBytes } : {}),
+        ...(options.blockPrivateNetwork ? { blockPrivateNetwork: true } : {}),
+        ...(options.strictHttps ? { strictHttps: true } : {}),
+        ...(options.disableRedirects ? { disableRedirects: true } : {})
+      }),
+      options.signal
+    )
     const lowerHeaders: Record<string, string> = {}
     for (const [k, v] of Object.entries(res.headers ?? {})) {
       lowerHeaders[k.toLowerCase()] = String(v)
@@ -159,18 +260,35 @@ export async function corsSafeHttp(
       }
     }
 
-    const res = await CapacitorHttp.request({
-      url,
-      method,
-      headers,
-      data: parsedData,
-      connectTimeout: timeoutMs,
-      readTimeout: timeoutMs,
-      responseType: options.responseType === 'base64' ? 'arraybuffer' : 'text'
-    })
+    const res = await raceWithAbortSignal(
+      CapacitorHttp.request({
+        url,
+        method,
+        headers,
+        data: parsedData,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        responseType: options.responseType === 'base64' ? 'arraybuffer' : 'text'
+      }),
+      options.signal
+    )
     const lowerHeaders: Record<string, string> = {}
     for (const [k, v] of Object.entries(res.headers ?? {})) {
       lowerHeaders[k.toLowerCase()] = String(v)
+    }
+    if (options.responseType === 'base64') {
+      const bytes = decodeCapacitorBinaryData(res.data)
+      if (maxResponseBytes && bytes.byteLength > maxResponseBytes) {
+        throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
+      }
+      return {
+        status: res.status,
+        ok: res.status >= 200 && res.status < 300,
+        headers: lowerHeaders,
+        text: '',
+        data: bytes,
+        bytes
+      }
     }
     const text = extractBodyString(res.data)
     if (maxResponseBytes && new TextEncoder().encode(text).byteLength > maxResponseBytes) {
@@ -192,56 +310,16 @@ export async function corsSafeHttp(
     method,
     headers: options.headers,
     body: options.body,
+    ...(options.disableRedirects ? { redirect: 'manual' as const } : {}),
     signal: fetchSignal
   })
   const lowerHeaders: Record<string, string> = {}
   res.headers.forEach((v, k) => {
     lowerHeaders[k.toLowerCase()] = v
   })
-  const contentLen = Number(lowerHeaders['content-length'])
-  if (maxResponseBytes && Number.isFinite(contentLen) && contentLen > maxResponseBytes) {
-    await res.body?.cancel().catch(() => {})
-    throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
-  }
-
-  const readBoundedBytes = async (): Promise<Uint8Array> => {
-    if (!maxResponseBytes || !res.body) {
-      const ab = await res.arrayBuffer()
-      const full = new Uint8Array(ab)
-      if (maxResponseBytes && full.byteLength > maxResponseBytes) {
-        throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
-      }
-      return full
-    }
-    const reader = res.body.getReader()
-    const chunks: Uint8Array[] = []
-    let total = 0
-    try {
-      while (true) {
-        const { done, value } = await reader.read()
-        if (done) break
-        if (!value) continue
-        total += value.byteLength
-        if (total > maxResponseBytes) {
-          await reader.cancel().catch(() => {})
-          throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
-        }
-        chunks.push(value)
-      }
-    } finally {
-      reader.releaseLock()
-    }
-    const out = new Uint8Array(total)
-    let offset = 0
-    for (const c of chunks) {
-      out.set(c, offset)
-      offset += c.byteLength
-    }
-    return out
-  }
 
   if (options.responseType === 'base64') {
-    const bytes = await readBoundedBytes()
+    const bytes = await readResponseBytesWithCap(res, maxResponseBytes)
     return {
       status: res.status,
       ok: res.ok,
@@ -252,7 +330,7 @@ export async function corsSafeHttp(
     }
   }
   const text = maxResponseBytes
-    ? new TextDecoder('utf-8').decode(await readBoundedBytes())
+    ? new TextDecoder('utf-8').decode(await readResponseBytesWithCap(res, maxResponseBytes))
     : await res.text()
   return {
     status: res.status,
@@ -272,6 +350,9 @@ async function streamViaNativeOkHttp(
   }
 
   await ensureNativeStreamListener()
+  if (init.signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
+  }
 
   const requestId =
     typeof crypto !== 'undefined' && crypto.randomUUID
@@ -443,7 +524,8 @@ export async function streamFetchWithCorsFallback(
       method: init.method || 'GET',
       headers,
       body: bodyStr,
-      timeoutMs: init.timeoutMs ?? 180000
+      timeoutMs: init.timeoutMs ?? 180000,
+      signal: init.signal ?? undefined
     })
     if (init.signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError')
@@ -458,41 +540,51 @@ export async function streamFetchWithCorsFallback(
 export async function corsSafeBinaryGet(
   url: string,
   headers: Record<string, string>,
-  timeoutMs = 30000
+  timeoutMs = 30000,
+  maxResponseBytes = DEFAULT_MAX_BINARY_GET_BYTES,
+  signal?: AbortSignal
 ): Promise<{ status: number; ok: boolean; bytes: Uint8Array }> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
+  }
   if (hasChatOneNative()) {
-    const res = await ChatOneNative.request({
-      url,
-      method: 'GET',
-      headers,
-      responseType: 'base64',
-      timeoutMs
-    })
+    const res = await raceWithAbortSignal(
+      ChatOneNative.request({
+        url,
+        method: 'GET',
+        headers,
+        responseType: 'base64',
+        timeoutMs,
+        maxResponseBytes
+      }),
+      signal
+    )
+    const bytes = res.base64 ? base64ToUint8(res.base64) : new Uint8Array(0)
+    if (maxResponseBytes && bytes.byteLength > maxResponseBytes) {
+      throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
+    }
     return {
       status: res.status,
       ok: Boolean(res.ok),
-      bytes: res.base64 ? base64ToUint8(res.base64) : new Uint8Array(0)
+      bytes
     }
   }
 
   if (isNativeMobile()) {
-    const res = await CapacitorHttp.request({
-      url,
-      method: 'GET',
-      headers,
-      connectTimeout: timeoutMs,
-      readTimeout: timeoutMs,
-      responseType: 'arraybuffer'
-    })
-    let bytes: Uint8Array
-    if (typeof res.data === 'string') {
-      bytes = base64ToUint8(res.data)
-    } else if (res.data instanceof ArrayBuffer) {
-      bytes = new Uint8Array(res.data)
-    } else if (ArrayBuffer.isView(res.data)) {
-      bytes = new Uint8Array(res.data.buffer)
-    } else {
-      bytes = new TextEncoder().encode(extractBodyString(res.data))
+    const res = await raceWithAbortSignal(
+      CapacitorHttp.request({
+        url,
+        method: 'GET',
+        headers,
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        responseType: 'arraybuffer'
+      }),
+      signal
+    )
+    const bytes = decodeCapacitorBinaryData(res.data)
+    if (maxResponseBytes && bytes.byteLength > maxResponseBytes) {
+      throw new Error(`响应体超过 ${Math.round(maxResponseBytes / (1024 * 1024))}MB 限制`)
     }
     return {
       status: res.status,
@@ -501,16 +593,19 @@ export async function corsSafeBinaryGet(
     }
   }
 
+  const fetchSignal = signal
+    ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs)
   const res = await fetch(url, {
     method: 'GET',
     headers,
-    signal: AbortSignal.timeout(timeoutMs)
+    signal: fetchSignal
   })
-  const ab = await res.arrayBuffer()
+  const bytes = await readResponseBytesWithCap(res, maxResponseBytes)
   return {
     status: res.status,
     ok: res.ok,
-    bytes: new Uint8Array(ab)
+    bytes
   }
 }
 
@@ -518,21 +613,28 @@ export async function corsSafeBinaryPut(
   url: string,
   bytes: Uint8Array,
   headers: Record<string, string>,
-  timeoutMs = 30000
+  timeoutMs = 30000,
+  signal?: AbortSignal
 ): Promise<{ status: number; ok: boolean }> {
+  if (signal?.aborted) {
+    throw new DOMException('Aborted', 'AbortError')
+  }
   if (hasChatOneNative()) {
     const mergedHeaders = {
       'Content-Type': 'application/octet-stream',
       ...headers
     }
-    const res = await ChatOneNative.request({
-      url,
-      method: 'PUT',
-      headers: mergedHeaders,
-      bodyBase64: uint8ToBase64(bytes),
-      responseType: 'text',
-      timeoutMs
-    })
+    const res = await raceWithAbortSignal(
+      ChatOneNative.request({
+        url,
+        method: 'PUT',
+        headers: mergedHeaders,
+        bodyBase64: uint8ToBase64(bytes),
+        responseType: 'text',
+        timeoutMs
+      }),
+      signal
+    )
     return { status: res.status, ok: Boolean(res.ok) }
   }
 
@@ -541,25 +643,31 @@ export async function corsSafeBinaryPut(
       'Content-Type': 'application/octet-stream',
       ...headers
     }
-    const res = await CapacitorHttp.request({
-      url,
-      method: 'PUT',
-      headers: mergedHeaders,
-      data: uint8ToBase64(bytes),
-      dataType: 'file',
-      connectTimeout: timeoutMs,
-      readTimeout: timeoutMs,
-      responseType: 'text'
-    })
+    const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+    const res = await raceWithAbortSignal(
+      CapacitorHttp.request({
+        url,
+        method: 'PUT',
+        headers: mergedHeaders,
+        data: new Blob([ab], { type: mergedHeaders['Content-Type'] }),
+        connectTimeout: timeoutMs,
+        readTimeout: timeoutMs,
+        responseType: 'text'
+      }),
+      signal
+    )
     return { status: res.status, ok: res.status >= 200 && res.status < 300 }
   }
 
   const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
+  const fetchSignal = signal
+    ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)])
+    : AbortSignal.timeout(timeoutMs)
   const res = await fetch(url, {
     method: 'PUT',
     headers,
     body: new Blob([ab]),
-    signal: AbortSignal.timeout(timeoutMs)
+    signal: fetchSignal
   })
   return { status: res.status, ok: res.ok }
 }

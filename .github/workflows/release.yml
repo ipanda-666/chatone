@@ -511,12 +511,21 @@ jobs:
         run: |
           set -euo pipefail
           cd artifacts
-          [ -f "ChatOne-${VER}-Setup.exe" ] && cp "ChatOne-${VER}-Setup.exe" "ChatOne-Setup.exe"
-          [ -f "ChatOne-${VER}-Portable.exe" ] && cp "ChatOne-${VER}-Portable.exe" "ChatOne-Portable.exe"
-          [ -f "ChatOne-${VER}.apk" ] && cp "ChatOne-${VER}.apk" "ChatOne.apk"
-          [ -f "ChatOne-${VER}-x86_64.AppImage" ] && cp "ChatOne-${VER}-x86_64.AppImage" "ChatOne-x86_64.AppImage"
-          [ -f "ChatOne-${VER}-amd64.deb" ] && cp "ChatOne-${VER}-amd64.deb" "ChatOne-amd64.deb"
-          [ -f "ChatOne-${VER}-Web.zip" ] && cp "ChatOne-${VER}-Web.zip" "ChatOne-Web.zip"
+          copy_alias() {
+            local src="$1"
+            local dst="$2"
+            if [ ! -f "$src" ]; then
+              echo "::error::Missing expected release artifact: $src"
+              exit 1
+            fi
+            cp "$src" "$dst"
+          }
+          copy_alias "ChatOne-${VER}-Setup.exe" "ChatOne-Setup.exe"
+          copy_alias "ChatOne-${VER}-Portable.exe" "ChatOne-Portable.exe"
+          copy_alias "ChatOne-${VER}.apk" "ChatOne.apk"
+          copy_alias "ChatOne-${VER}-x86_64.AppImage" "ChatOne-x86_64.AppImage"
+          copy_alias "ChatOne-${VER}-amd64.deb" "ChatOne-amd64.deb"
+          copy_alias "ChatOne-${VER}-Web.zip" "ChatOne-Web.zip"
           ls -lh
 
       - name: Generate SHA256SUMS
@@ -585,20 +594,30 @@ jobs:
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
           VER: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           (
             cd all-artifacts
-            [ -f "ChatOne-${VER}-Setup.exe" ] && cp "ChatOne-${VER}-Setup.exe" "ChatOne-Setup.exe"
-            [ -f "ChatOne-${VER}-Portable.exe" ] && cp "ChatOne-${VER}-Portable.exe" "ChatOne-Portable.exe"
-            [ -f "ChatOne-${VER}.apk" ] && cp "ChatOne-${VER}.apk" "ChatOne.apk"
-            [ -f "ChatOne-${VER}-x86_64.AppImage" ] && cp "ChatOne-${VER}-x86_64.AppImage" "ChatOne-x86_64.AppImage"
-            [ -f "ChatOne-${VER}-amd64.deb" ] && cp "ChatOne-${VER}-amd64.deb" "ChatOne-amd64.deb"
-            [ -f "ChatOne-${VER}-Web.zip" ] && cp "ChatOne-${VER}-Web.zip" "ChatOne-Web.zip"
+            copy_alias() {
+              local src="$1"
+              local dst="$2"
+              if [ ! -f "$src" ]; then
+                echo "::error::Missing expected release artifact: $src"
+                exit 1
+              fi
+              cp "$src" "$dst"
+            }
+            copy_alias "ChatOne-${VER}-Setup.exe" "ChatOne-Setup.exe"
+            copy_alias "ChatOne-${VER}-Portable.exe" "ChatOne-Portable.exe"
+            copy_alias "ChatOne-${VER}.apk" "ChatOne.apk"
+            copy_alias "ChatOne-${VER}-x86_64.AppImage" "ChatOne-x86_64.AppImage"
+            copy_alias "ChatOne-${VER}-amd64.deb" "ChatOne-amd64.deb"
+            copy_alias "ChatOne-${VER}-Web.zip" "ChatOne-Web.zip"
             find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum -b > SHA256SUMS.txt
           )
           cp all-artifacts/SHA256SUMS.txt macos-upload/SHA256SUMS.txt
           ls -lh macos-upload
-          gh release upload "$RELEASE_TAG" macos-upload/* --clobber
+          gh release upload "$RELEASE_TAG" macos-upload/* --repo "$GH_REPO" --clobber

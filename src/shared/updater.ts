@@ -11,21 +11,49 @@ export const TRUSTED_GITHUB_RELEASE_HOSTS: ReadonlySet<string> = new Set([
 ])
 export const MAX_UPDATE_MIRROR_URLS = 10
 
-function isDisallowedMirrorHost(rawHost: string): boolean {
-  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
+export function isDisallowedMirrorHost(rawHost: string): boolean {
+  if (!rawHost || typeof rawHost !== 'string') return true
+  const trimmed = rawHost.trim().toLowerCase()
+  const unbracketed = trimmed.startsWith('[') && trimmed.endsWith(']') ? trimmed.slice(1, -1) : trimmed
+  const host = unbracketed.replace(/\.+$/, '')
   if (!host) return true
+  if (host === 'localhost' || host.endsWith('.localhost')) {
+    return true
+  }
+  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (ipv4Match) {
+    const o1 = Number(ipv4Match[1])
+    const o2 = Number(ipv4Match[2])
+    const o3 = Number(ipv4Match[3])
+    const o4 = Number(ipv4Match[4])
+    if (o1 <= 255 && o2 <= 255 && o3 <= 255 && o4 <= 255) {
+      if (
+        o1 === 0 ||
+        o1 === 127 ||
+        o1 === 10 ||
+        o1 >= 224 ||
+        (o1 === 172 && o2 >= 16 && o2 <= 31) ||
+        (o1 === 192 && o2 === 168) ||
+        (o1 === 169 && o2 === 254) ||
+        (o1 === 100 && o2 >= 64 && o2 <= 127) ||
+        (o1 === 192 && o2 === 0 && o3 === 0) ||
+        (o1 === 198 && (o2 === 18 || o2 === 19))
+      ) {
+        return true
+      }
+      return false
+    }
+  }
   if (
-    host === 'localhost' ||
     host === '::1' ||
     host === '::' ||
-    host === '0.0.0.0' ||
-    host.startsWith('127.') ||
-    host.startsWith('10.') ||
-    host.startsWith('192.168.') ||
-    host.startsWith('169.254.') ||
-    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
     ((host.startsWith('fc') || host.startsWith('fd')) && host.includes(':')) ||
-    host.startsWith('fe80:')
+    /^fe[89ab][0-9a-f]?:/.test(host) ||
+    /^fe[c-f][0-9a-f]?:/.test(host) ||
+    /^ff[0-9a-f]{0,2}:/.test(host) ||
+    host.startsWith('64:ff9b:') ||
+    host.startsWith('2002:') ||
+    /^2001:(?:0{1,4}:|:)/.test(host)
   ) {
     return true
   }
@@ -40,7 +68,65 @@ function isDisallowedMirrorHost(rawHost: string): boolean {
   if (mappedDotted) {
     return isDisallowedMirrorHost(mappedDotted[1])
   }
+  const compatDotted = host.match(/^::(\d{1,3}(?:\.\d{1,3}){3})$/)
+  if (compatDotted) {
+    return isDisallowedMirrorHost(compatDotted[1])
+  }
+  const compatHex = host.match(/^::([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+  if (compatHex) {
+    const hi = parseInt(compatHex[1], 16)
+    const lo = parseInt(compatHex[2], 16)
+    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+    return isDisallowedMirrorHost(ipv4)
+  }
   return false
+}
+
+export function stripUrlCredentials(rawUrl: string): string {
+  if (!rawUrl || typeof rawUrl !== 'string') return ''
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)(.*)$/)
+  const hasScheme = Boolean(schemeMatch)
+  const prefix = schemeMatch ? schemeMatch[1] : ''
+  const rest = schemeMatch ? schemeMatch[2] : trimmed
+  const delimIdx = rest.search(/[/?#]/)
+  const authority = delimIdx === -1 ? rest : rest.slice(0, delimIdx)
+  const suffix = delimIdx === -1 ? '' : rest.slice(delimIdx)
+  if (!authority.includes('@')) return trimmed
+  try {
+    const parsed = new URL(hasScheme ? trimmed : `http://${trimmed}`)
+    parsed.username = ''
+    parsed.password = ''
+    const out = hasScheme ? parsed.toString() : parsed.toString().replace(/^http:\/\//i, '')
+    if (!suffix && out.endsWith('/') && !trimmed.endsWith('/')) {
+      return out.slice(0, -1)
+    }
+    return out
+  } catch {
+    const atIdx = authority.lastIndexOf('@')
+    if (atIdx !== -1) {
+      return `${prefix}${authority.slice(atIdx + 1)}${suffix}`
+    }
+    return trimmed
+  }
+}
+
+function hasPathTraversal(pathname: string): boolean {
+  if (/%2f|%5c/i.test(pathname)) return true
+  if (pathname.split('/').includes('..')) return true
+  try {
+    const decoded = decodeURIComponent(pathname)
+    if (/%2f|%5c/i.test(decoded)) return true
+    if (decoded.split(/[\\/]/).includes('..')) return true
+  } catch {
+    return true
+  }
+  return false
+}
+
+function isTrustedGitHubReleaseHost(rawHost: string): boolean {
+  return TRUSTED_GITHUB_RELEASE_HOSTS.has(rawHost.toLowerCase().replace(/\.+$/, ''))
 }
 
 export function normalizeMirrorPrefix(raw: string): string | null {
@@ -93,7 +179,7 @@ export function getMirrorHostnames(mirrorPrefixes: string[]): string[] {
     if (!norm) continue
     try {
       const host = new URL(norm).hostname.toLowerCase()
-      if (host && !TRUSTED_GITHUB_RELEASE_HOSTS.has(host)) {
+      if (host && !isTrustedGitHubReleaseHost(host)) {
         seen.add(host)
       }
     } catch {
@@ -109,13 +195,21 @@ export function isTrustedReleaseOrMirrorUrl(
 ): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false
   if (isTrustedReleaseDownloadUrl(rawUrl)) return true
-  const extraHosts = new Set(getMirrorHostnames(mirrorPrefixes))
-  if (extraHosts.size === 0) return false
+  const normalizedPrefixes = normalizeMirrorList(mirrorPrefixes)
+  if (normalizedPrefixes.length === 0) return false
   try {
     const parsed = new URL(rawUrl.trim())
     if (parsed.protocol !== 'https:') return false
     if (parsed.username || parsed.password) return false
-    return extraHosts.has(parsed.hostname.toLowerCase())
+    if (hasPathTraversal(parsed.pathname)) return false
+    for (const prefix of normalizedPrefixes) {
+      const prefixUrl = new URL(prefix)
+      if (isTrustedGitHubReleaseHost(prefixUrl.hostname)) continue
+      if (parsed.origin === prefixUrl.origin && parsed.pathname.startsWith(prefixUrl.pathname)) {
+        return true
+      }
+    }
+    return false
   } catch {
     return false
   }
@@ -124,8 +218,14 @@ export function isTrustedReleaseOrMirrorUrl(
 export function buildMirroredUrl(targetUrl: string, mirrorPrefix: string): string | null {
   const norm = normalizeMirrorPrefix(mirrorPrefix)
   if (!norm) return null
+  try {
+    const prefixHost = new URL(norm).hostname
+    if (isTrustedGitHubReleaseHost(prefixHost)) return null
+  } catch {
+    return null
+  }
   const cleanTarget = targetUrl.trim()
-  if (!cleanTarget.startsWith('https://')) return null
+  if (!/^https:\/\//i.test(cleanTarget)) return null
   return `${norm}${cleanTarget}`
 }
 
@@ -136,9 +236,10 @@ export function buildLatestApiCandidates(
   const out: Array<{ url: string; source: string; isMirror: boolean }> = []
   if (enabled) {
     for (const prefix of normalizeMirrorList(mirrorPrefixes)) {
+      const host = new URL(prefix).hostname.toLowerCase()
+      if (isTrustedGitHubReleaseHost(host)) continue
       const mirrored = buildMirroredUrl(GITHUB_LATEST_API, prefix)
       if (mirrored) {
-        const host = new URL(prefix).hostname.toLowerCase()
         out.push({ url: mirrored, source: `镜像 (${host})`, isMirror: true })
       }
     }
@@ -158,9 +259,10 @@ export function buildAssetDownloadCandidates(
   if (!enabled) return [official]
   const mirrors: Array<{ url: string; source: string; isMirror: boolean }> = []
   for (const prefix of normalizeMirrorList(mirrorPrefixes)) {
+    const host = new URL(prefix).hostname.toLowerCase()
+    if (isTrustedGitHubReleaseHost(host)) continue
     const mirrored = buildMirroredUrl(clean, prefix)
     if (mirrored) {
-      const host = new URL(prefix).hostname.toLowerCase()
       mirrors.push({ url: mirrored, source: `镜像 (${host})`, isMirror: true })
     }
   }
@@ -173,7 +275,9 @@ export function isTrustedReleaseDownloadUrl(rawUrl: string): boolean {
     const parsed = new URL(rawUrl.trim())
     if (parsed.protocol !== 'https:') return false
     if (parsed.username || parsed.password) return false
-    return TRUSTED_GITHUB_RELEASE_HOSTS.has(parsed.hostname.toLowerCase())
+    if (parsed.port !== '' && parsed.port !== '443') return false
+    if (hasPathTraversal(parsed.pathname)) return false
+    return isTrustedGitHubReleaseHost(parsed.hostname)
   } catch {
     return false
   }
@@ -252,12 +356,53 @@ function parseSemver(raw: string): ParsedSemver | null {
   }
 }
 
-export function compareSemver(aRaw: string, bRaw: string): number {
-  const a = parseSemver(aRaw)
-  const b = parseSemver(bRaw)
-  if (!a || !b) {
-    return aRaw.localeCompare(bRaw, undefined, { numeric: true })
+export function isValidSemver(raw: string): boolean {
+  if (typeof raw !== 'string') return false
+  return parseSemver(raw) !== null
+}
+
+export function isValidReleaseAsset(raw: unknown): raw is GitHubAsset {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.name !== 'string' || !rec.name.trim()) return false
+  if (
+    typeof rec.browser_download_url !== 'string' ||
+    !/^https:\/\//i.test(rec.browser_download_url.trim())
+  ) {
+    return false
   }
+  return true
+}
+
+export function isValidReleaseResponse(raw: unknown): raw is GitHubReleaseResponse {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false
+  const rec = raw as Record<string, unknown>
+  if (typeof rec.tag_name !== 'string' || !isValidSemver(rec.tag_name)) return false
+  if (!Array.isArray(rec.assets)) return false
+  return true
+}
+
+export function preferVersionedAsset<T extends { name: string }>(
+  assets: T[],
+  version?: string
+): T | undefined {
+  if (!Array.isArray(assets) || assets.length === 0) return undefined
+  const cleanVer = version ? version.trim().replace(/^v/i, '').toLowerCase() : ''
+  if (cleanVer) {
+    const exactMatch = assets.find((a) => a.name.toLowerCase().includes(cleanVer))
+    if (exactMatch) return exactMatch
+  }
+  const semverAssetRe = /(?:^|[-_.v])(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:[-_.]|$)/
+  const versioned = assets.find((a) => semverAssetRe.test(a.name))
+  return versioned ?? assets[0]
+}
+
+export function compareSemver(aRaw: string, bRaw: string): number {
+  const a = typeof aRaw === 'string' ? parseSemver(aRaw) : null
+  const b = typeof bRaw === 'string' ? parseSemver(bRaw) : null
+  if (!a && !b) return 0
+  if (!a) return -1
+  if (!b) return 1
   if (a.major !== b.major) return a.major - b.major
   if (a.minor !== b.minor) return a.minor - b.minor
   if (a.patch !== b.patch) return a.patch - b.patch

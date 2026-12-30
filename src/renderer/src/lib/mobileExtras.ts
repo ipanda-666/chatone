@@ -1,8 +1,10 @@
 import * as cheerio from 'cheerio'
+import JSZip from 'jszip'
 import mammoth from 'mammoth'
 import * as XLSX from 'xlsx'
 import { Directory, Encoding, Filesystem } from '@capacitor/filesystem'
 import { Share } from '@capacitor/share'
+import { isDisallowedMirrorHost } from '@shared/updater'
 import type {
   AppStateSnapshot,
   Attachment,
@@ -33,6 +35,103 @@ const BINARY_REJECT_EXTS = new Set([
   '.exe', '.dll', '.so', '.dylib', '.zip', '.7z', '.rar', '.tar', '.gz',
   '.iso', '.dmg', '.pkg', '.msi', '.deb', '.appimage', '.bin', '.apk'
 ])
+const MAX_FILE_BYTES = 25 * 1024 * 1024 // 25 MB
+const MAX_OFFICE_ZIP_ENTRIES = 2000
+const MAX_OFFICE_ENTRY_BYTES = 30 * 1024 * 1024 // 30 MB
+const MAX_OFFICE_TOTAL_BYTES = 80 * 1024 * 1024 // 80 MB
+const MAX_XLSX_ROWS = 2000
+const MAX_XLSX_COLS = 100
+const MAX_PDF_PAGES = 200
+const EMBED_BATCH_SIZE = 32
+
+interface JSZipStreamHelper {
+  on(event: 'data', listener: (chunk: Uint8Array) => void): JSZipStreamHelper
+  on(event: 'error', listener: (err: Error) => void): JSZipStreamHelper
+  on(event: 'end', listener: () => void): JSZipStreamHelper
+  pause(): void
+  resume(): void
+}
+
+async function precheckOfficeZip(bytes: Uint8Array, label: string): Promise<void> {
+  if (bytes.byteLength < 4 || bytes[0] !== 0x50 || bytes[1] !== 0x4b) {
+    return
+  }
+  const zip = await JSZip.loadAsync(bytes)
+  const entries = Object.values(zip.files)
+  if (entries.length > MAX_OFFICE_ZIP_ENTRIES) {
+    throw new Error(`${label} 文件包含过多条目（超过 ${MAX_OFFICE_ZIP_ENTRIES} 个），已拒绝解析`)
+  }
+  let declaredTotal = 0
+  for (const entry of entries) {
+    const size = (entry as { _data?: { uncompressedSize?: number } })._data?.uncompressedSize
+    if (typeof size === 'number' && size > 0) {
+      if (size > MAX_OFFICE_ENTRY_BYTES) {
+        throw new Error(`${label} 文件单个解压条目超过 30MB 限制，已拒绝解析`)
+      }
+      declaredTotal += size
+      if (declaredTotal > MAX_OFFICE_TOTAL_BYTES) {
+        throw new Error(`${label} 文件解压总大小超过 80MB 限制，已拒绝解析`)
+      }
+    }
+  }
+  // Stream-verify actual uncompressed sizes in case ZIP headers spoof uncompressedSize
+  let actualTotal = 0
+  for (const entry of entries) {
+    if (entry.dir) continue
+    const streamFactory = (entry as unknown as { internalStream?: (type: 'uint8array') => JSZipStreamHelper })
+      .internalStream
+    if (typeof streamFactory !== 'function') continue
+    const entryBytes = await new Promise<number>((resolve, reject) => {
+      let count = 0
+      let settled = false
+      const stream = streamFactory.call(entry, 'uint8array')
+      stream
+        .on('data', (chunk: Uint8Array) => {
+          if (settled) return
+          count += chunk.byteLength
+          if (count > MAX_OFFICE_ENTRY_BYTES || actualTotal + count > MAX_OFFICE_TOTAL_BYTES) {
+            settled = true
+            stream.pause()
+            reject(new Error(`${label} 文件解压体积异常，已拒绝解析`))
+          }
+        })
+        .on('error', (err: Error) => {
+          if (settled) return
+          settled = true
+          reject(err)
+        })
+        .on('end', () => {
+          if (settled) return
+          settled = true
+          resolve(count)
+        })
+      stream.resume()
+    })
+    actualTotal += entryBytes
+  }
+}
+
+function clampSheetRange(sheet: XLSX.WorkSheet): void {
+  const ref = sheet['!ref']
+  if (typeof ref !== 'string' || !ref) return
+  try {
+    const range = XLSX.utils.decode_range(ref)
+    let changed = false
+    if (range.e.r - range.s.r + 1 > MAX_XLSX_ROWS) {
+      range.e.r = range.s.r + MAX_XLSX_ROWS - 1
+      changed = true
+    }
+    if (range.e.c - range.s.c + 1 > MAX_XLSX_COLS) {
+      range.e.c = range.s.c + MAX_XLSX_COLS - 1
+      changed = true
+    }
+    if (changed) {
+      sheet['!ref'] = XLSX.utils.encode_range(range)
+    }
+  } catch {
+    // ignore invalid sheet ref
+  }
+}
 
 function randomId(): string {
   return typeof crypto !== 'undefined' && crypto.randomUUID
@@ -139,15 +238,18 @@ async function extractTextFromBytes(name: string, bytes: Uint8Array): Promise<st
   }
   const ab = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer
   if (lower.endsWith('.docx')) {
+    await precheckOfficeZip(bytes, 'DOCX')
     const res = await mammoth.extractRawText({ arrayBuffer: ab })
     return res.value.trim()
   }
   if (lower.endsWith('.xlsx') || lower.endsWith('.xls')) {
-    const wb = XLSX.read(bytes, { type: 'array' })
+    await precheckOfficeZip(bytes, 'XLSX')
+    const wb = XLSX.read(bytes, { type: 'array', sheetRows: MAX_XLSX_ROWS })
     const out: string[] = []
     for (const sheetName of wb.SheetNames) {
       const sheet = wb.Sheets[sheetName]
       if (!sheet) continue
+      clampSheetRange(sheet)
       const csv = XLSX.utils.sheet_to_csv(sheet).trim()
       if (csv) out.push(`### 工作表: ${sheetName}\n${csv}`)
     }
@@ -159,11 +261,12 @@ async function extractTextFromBytes(name: string, bytes: Uint8Array): Promise<st
       // @ts-expect-error pdfjs worker bundle does not ship TypeScript declarations
       const workerMod = await import('pdfjs-dist/legacy/build/pdf.worker.mjs')
       ;(globalThis as { pdfjsWorker?: unknown }).pdfjsWorker = workerMod
-      const task = pdfjs.getDocument({ data: bytes, disableFontFace: true })
+      const task = pdfjs.getDocument({ data: bytes, disableFontFace: true, isEvalSupported: false })
       const doc = await task.promise
       const pages: string[] = []
       try {
-        for (let i = 1; i <= doc.numPages; i++) {
+        const maxPages = Math.min(doc.numPages, MAX_PDF_PAGES)
+        for (let i = 1; i <= maxPages; i++) {
           const page = await doc.getPage(i)
           try {
             const content = await page.getTextContent()
@@ -175,6 +278,9 @@ async function extractTextFromBytes(name: string, bytes: Uint8Array): Promise<st
           } finally {
             page.cleanup()
           }
+        }
+        if (doc.numPages > MAX_PDF_PAGES) {
+          pages.push(`...(共 ${doc.numPages} 页，仅解析前 ${MAX_PDF_PAGES} 页)`)
         }
       } finally {
         await doc.destroy().catch(() => {})
@@ -188,7 +294,15 @@ async function extractTextFromBytes(name: string, bytes: Uint8Array): Promise<st
 }
 
 export async function parseBrowserFile(file: File): Promise<Attachment> {
-  if (file.type.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)) {
+  if (file.size > MAX_FILE_BYTES) {
+    throw new Error(`文件 "${file.name}" 超过 25MB 限制`)
+  }
+  const lowerMime = (file.type || '').toLowerCase()
+  const isSvg = lowerMime === 'image/svg+xml' || /\.svgz?$/i.test(file.name)
+  const isRasterImage =
+    !isSvg &&
+    (lowerMime.startsWith('image/') || /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name))
+  if (isRasterImage) {
     const dataUrl = await readBlobAsDataUrl(file)
     return {
       id: randomId(),
@@ -200,6 +314,9 @@ export async function parseBrowserFile(file: File): Promise<Attachment> {
     }
   }
   const bytes = new Uint8Array(await file.arrayBuffer())
+  if (bytes.byteLength > MAX_FILE_BYTES) {
+    throw new Error(`文件 "${file.name}" 超过 25MB 限制`)
+  }
   const text = await extractTextFromBytes(file.name, bytes)
   const MAX_CHARS = 160000
   const extractedText =
@@ -319,18 +436,32 @@ function cosineSim(a: number[], b: number[]): number {
   let na = 0
   let nb = 0
   for (let i = 0; i < a.length; i++) {
-    dot += a[i] * b[i]
-    na += a[i] * a[i]
-    nb += b[i] * b[i]
+    const av = a[i]
+    const bv = b[i]
+    if (!Number.isFinite(av) || !Number.isFinite(bv)) return 0
+    dot += av * bv
+    na += av * av
+    nb += bv * bv
   }
   const d = Math.sqrt(na) * Math.sqrt(nb)
-  return d > 0 ? dot / d : 0
+  if (!Number.isFinite(d) || d <= 0) return 0
+  const sim = dot / d
+  return Number.isFinite(sim) ? sim : 0
 }
 
-async function embedTextsMobile(
+function resolveOpenAIEmbeddingsUrl(base: string): string {
+  const clean = base.trim().replace(/\/+$/, '')
+  if (clean.endsWith('/embeddings')) return clean
+  if (clean.endsWith('/v1')) return `${clean}/embeddings`
+  if (/\/v\d+(?:alpha|beta)?$/i.test(clean)) return `${clean}/embeddings`
+  return `${clean}/v1/embeddings`
+}
+
+async function embedBatchMobile(
   texts: string[],
   provider: ProviderConfig,
-  modelId: string
+  modelId: string,
+  signal?: AbortSignal
 ): Promise<number[][]> {
   const base = provider.baseUrl.trim().replace(/\/+$/, '')
   const headers: Record<string, string> = {
@@ -348,7 +479,8 @@ async function embedTextsMobile(
       method: 'POST',
       headers,
       body: JSON.stringify({ requests }),
-      timeoutMs: 30000
+      timeoutMs: 30000,
+      signal
     })
     if (!res.ok) throw new Error(`Gemini Embedding 失败 HTTP ${res.status}`)
     const json = JSON.parse(res.text) as { embeddings?: Array<{ values: number[] }> }
@@ -361,142 +493,166 @@ async function embedTextsMobile(
       method: 'POST',
       headers,
       body: JSON.stringify({ model: modelId, input: texts }),
-      timeoutMs: 30000
+      timeoutMs: 30000,
+      signal
     })
-    if (!res.ok) throw new Error(`Ollama Embedding 失败 HTTP ${res.status}`)
-    const json = JSON.parse(res.text) as { embeddings?: number[][] }
-    return json.embeddings ?? []
+    if (res.ok) {
+      const json = JSON.parse(res.text) as { embeddings?: number[][] }
+      if (Array.isArray(json.embeddings)) return json.embeddings
+    }
+    // Fallback for older Ollama versions exposing only /api/embeddings
+    if (res.status === 404 || res.status === 405 || !res.ok) {
+      const legacyResults: number[][] = []
+      for (const prompt of texts) {
+        const legacyRes = await corsSafeHttp(`${base}/api/embeddings`, {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ model: modelId, prompt }),
+          timeoutMs: 30000,
+          signal
+        })
+        if (!legacyRes.ok) {
+          throw new Error(`Ollama Embedding 失败 HTTP ${res.status} / fallback HTTP ${legacyRes.status}`)
+        }
+        const legacyJson = JSON.parse(legacyRes.text) as { embedding?: number[] }
+        if (!Array.isArray(legacyJson.embedding)) {
+          throw new Error('Ollama /api/embeddings 返回格式无效')
+        }
+        legacyResults.push(legacyJson.embedding)
+      }
+      return legacyResults
+    }
+    throw new Error(`Ollama Embedding 失败 HTTP ${res.status}`)
   }
 
-  const url = base.endsWith('/embeddings') ? base : `${base}/embeddings`
+  const url = resolveOpenAIEmbeddingsUrl(base)
   const res = await corsSafeHttp(url, {
     method: 'POST',
     headers,
     body: JSON.stringify({ model: modelId, input: texts }),
-    timeoutMs: 30000
+    timeoutMs: 30000,
+    signal
   })
   if (!res.ok) throw new Error(`Embedding 请求失败 HTTP ${res.status}`)
   const json = JSON.parse(res.text) as { data?: Array<{ index: number; embedding: number[] }> }
   return [...(json.data ?? [])].sort((a, b) => a.index - b.index).map((i) => i.embedding)
 }
 
+async function embedTextsMobile(
+  texts: string[],
+  provider: ProviderConfig,
+  modelId: string,
+  signal?: AbortSignal
+): Promise<number[][]> {
+  const out: number[][] = []
+  for (let i = 0; i < texts.length; i += EMBED_BATCH_SIZE) {
+    const batch = texts.slice(i, i + EMBED_BATCH_SIZE)
+    const vecs = await embedBatchMobile(batch, provider, modelId, signal)
+    out.push(...vecs)
+  }
+  return out
+}
+
+const kbIngestQueues = new Map<string, Promise<unknown>>()
+
 export async function ingestTextIntoKBMobile(
   store: MobileStore,
   kbId: string,
   params: { name: string; sourceType: 'file' | 'url' | 'note'; mimeType?: string; text: string }
 ): Promise<KnowledgeBase> {
-  const snap = await store.ensureLoaded()
-  const idx = snap.knowledgeBases.findIndex((k) => k.id === kbId)
-  if (idx < 0) throw new Error(`知识库不存在: ${kbId}`)
-  const kb = snap.knowledgeBases[idx]
-  const cleanText = params.text.trim()
-  if (!cleanText) throw new Error('文档内容为空，无法建立索引')
-  const pieces = chunkTextMobile(cleanText, kb.chunkSize, kb.chunkOverlap)
-  if (pieces.length === 0) throw new Error('文档切片为空')
+  const prev = kbIngestQueues.get(kbId) ?? Promise.resolve()
+  const task = prev
+    .catch(() => {})
+    .then(async (): Promise<KnowledgeBase> => {
+      const snap = await store.ensureLoaded()
+      const kb = snap.knowledgeBases.find((k) => k.id === kbId)
+      if (!kb) throw new Error(`知识库不存在: ${kbId}`)
+      const cleanText = params.text.trim()
+      if (!cleanText) throw new Error('文档内容为空，无法建立索引')
+      const pieces = chunkTextMobile(cleanText, kb.chunkSize, kb.chunkOverlap)
+      if (pieces.length === 0) throw new Error('文档切片为空')
 
-  let embeddings: number[][] | undefined
-  if (kb.embeddingProviderId && kb.embeddingModelId) {
-    const prov = snap.providers.find((p) => p.id === kb.embeddingProviderId)
-    if (prov) {
-      try {
-        embeddings = await embedTextsMobile(pieces, prov, kb.embeddingModelId)
-      } catch {
-        embeddings = undefined
+      let embeddings: number[][] | undefined
+      if (kb.embeddingProviderId && kb.embeddingModelId) {
+        const prov = snap.providers.find((p) => p.id === kb.embeddingProviderId && p.enabled)
+        if (prov) {
+          try {
+            embeddings = await embedTextsMobile(pieces, prov, kb.embeddingModelId)
+          } catch (err) {
+            console.warn(
+              `[MobileKB] Embedding generation failed for KB "${kb.name}", falling back to BM25:`,
+              err
+            )
+            embeddings = undefined
+          }
+        }
       }
+
+      // Re-read knowledge bases after async embedding so concurrent mutations/deletions are respected
+      const latestSnap = await store.ensureLoaded()
+      const latestIdx = latestSnap.knowledgeBases.findIndex((k) => k.id === kbId)
+      if (latestIdx < 0) {
+        throw new Error(`知识库已被删除: ${kbId}`)
+      }
+      const latestKb = latestSnap.knowledgeBases[latestIdx]
+
+      const docId = randomId()
+      const doc: KBDocument = {
+        id: docId,
+        name: params.name,
+        sourceType: params.sourceType,
+        mimeType: params.mimeType,
+        charCount: cleanText.length,
+        chunkCount: pieces.length,
+        createdAt: Date.now()
+      }
+      const newChunks: KBChunk[] = pieces.map((content, i) => ({
+        id: randomId(),
+        docId,
+        docName: params.name,
+        index: i,
+        content,
+        ...(Array.isArray(embeddings?.[i]) && embeddings[i].length > 0
+          ? { embedding: embeddings[i] }
+          : {})
+      }))
+
+      const updated: KnowledgeBase = {
+        ...latestKb,
+        documents: [...latestKb.documents, doc],
+        chunks: [...latestKb.chunks, ...newChunks],
+        updatedAt: Date.now()
+      }
+      const nextList = [...latestSnap.knowledgeBases]
+      nextList[latestIdx] = updated
+      await store.saveKnowledgeBases(nextList)
+      return updated
+    })
+
+  kbIngestQueues.set(kbId, task)
+  return task.finally(() => {
+    if (kbIngestQueues.get(kbId) === task) {
+      kbIngestQueues.delete(kbId)
     }
-  }
-
-  const docId = randomId()
-  const doc: KBDocument = {
-    id: docId,
-    name: params.name,
-    sourceType: params.sourceType,
-    mimeType: params.mimeType,
-    charCount: cleanText.length,
-    chunkCount: pieces.length,
-    createdAt: Date.now()
-  }
-  const newChunks: KBChunk[] = pieces.map((content, i) => ({
-    id: randomId(),
-    docId,
-    docName: params.name,
-    index: i,
-    content,
-    ...(embeddings?.[i] ? { embedding: embeddings[i] } : {})
-  }))
-
-  const updated: KnowledgeBase = {
-    ...kb,
-    documents: [...kb.documents, doc],
-    chunks: [...kb.chunks, ...newChunks],
-    updatedAt: Date.now()
-  }
-  const nextList = [...snap.knowledgeBases]
-  nextList[idx] = updated
-  await store.saveKnowledgeBases(nextList)
-  return updated
+  })
 }
 
 const MAX_FETCH_PAGE_BYTES = 2 * 1024 * 1024 // 2 MB
 const EXPORT_CLEANUP_DELAY_MS = 60 * 1000
 
 function isPrivateOrMetadataHost(hostname: string): boolean {
-  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '')
+  const host = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.+$/, '')
   if (!host) return true
   if (
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
     host.endsWith('.local') ||
     host === 'metadata.google.internal' ||
     host === 'metadata.goog' ||
-    host === '::1' ||
     host === '0:0:0:0:0:0:0:1' ||
-    host === '::' ||
-    host === '0.0.0.0'
+    host === '0:0:0:0:0:0:0:0'
   ) {
     return true
   }
-
-  // IPv4 check
-  const ipv4Match = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
-  if (ipv4Match) {
-    const o1 = Number(ipv4Match[1])
-    const o2 = Number(ipv4Match[2])
-    const o3 = Number(ipv4Match[3])
-    const o4 = Number(ipv4Match[4])
-    if (o1 > 255 || o2 > 255 || o3 > 255 || o4 > 255) return true
-    if (o1 === 0) return true
-    if (o1 === 10) return true
-    if (o1 === 127) return true
-    if (o1 === 169 && o2 === 254) return true
-    if (o1 === 172 && o2 >= 16 && o2 <= 31) return true
-    if (o1 === 192 && o2 === 168) return true
-    if (o1 === 100 && o2 >= 64 && o2 <= 127) return true // CGNAT
-    return false
-  }
-
-  // IPv6 check (link-local, unique local, IPv4-mapped)
-  if (host.includes(':')) {
-    if (host.startsWith('fe8') || host.startsWith('fe9') || host.startsWith('fea') || host.startsWith('feb')) {
-      return true
-    }
-    if (host.startsWith('fc') || host.startsWith('fd')) {
-      return true
-    }
-    const mappedDotted = host.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/)
-    if (mappedDotted) {
-      return isPrivateOrMetadataHost(mappedDotted[1])
-    }
-    const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
-    if (mappedHex) {
-      const hi = parseInt(mappedHex[1], 16)
-      const lo = parseInt(mappedHex[2], 16)
-      const dotted = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
-      return isPrivateOrMetadataHost(dotted)
-    }
-  }
-
-  return false
+  return isDisallowedMirrorHost(host)
 }
 
 function isAllowedReadableContentType(contentType: string): boolean {
@@ -505,6 +661,8 @@ function isAllowedReadableContentType(contentType: string): boolean {
   if (
     mime === 'text/html' ||
     mime === 'text/plain' ||
+    mime === 'text/markdown' ||
+    mime === 'text/csv' ||
     mime === 'text/xml' ||
     mime === 'application/xhtml+xml' ||
     mime === 'application/json' ||
@@ -515,7 +673,10 @@ function isAllowedReadableContentType(contentType: string): boolean {
   return mime.endsWith('+json') || mime.endsWith('+xml')
 }
 
-export async function fetchReadablePageMobile(url: string): Promise<{ title: string; text: string }> {
+export async function fetchReadablePageMobile(
+  url: string,
+  signal?: AbortSignal
+): Promise<{ title: string; text: string }> {
   const parsed = new URL(url.trim())
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('仅支持 http / https 网页链接')
@@ -534,7 +695,9 @@ export async function fetchReadablePageMobile(url: string): Promise<{ title: str
     headers: { 'User-Agent': pageUa },
     responseType: 'base64',
     timeoutMs: 15000,
-    maxResponseBytes: MAX_FETCH_PAGE_BYTES
+    maxResponseBytes: MAX_FETCH_PAGE_BYTES,
+    blockPrivateNetwork: true,
+    signal
   })
   if (!res.ok) throw new Error(`网页请求失败 HTTP ${res.status}`)
   const ctype = res.headers['content-type'] || ''
@@ -560,7 +723,8 @@ export async function searchKBMobile(
   store: MobileStore,
   kbIds: string[],
   query: string,
-  topK = 6
+  topK = 6,
+  signal?: AbortSignal
 ): Promise<KBSearchHit[]> {
   if (!kbIds.length || !query.trim()) return []
   const snap = await store.ensureLoaded()
@@ -568,25 +732,28 @@ export async function searchKBMobile(
   const allHits: KBSearchHit[] = []
 
   for (const kb of targetKBs) {
+    if (signal?.aborted) throw new DOMException('Aborted', 'AbortError')
     if (!kb.chunks.length) continue
     const bm25 = computeBM25Scores(query, kb.chunks.map((c) => c.content))
     const maxBm25 = Math.max(0.0001, ...bm25)
     let qVec: number[] | null = null
     if (kb.embeddingProviderId && kb.embeddingModelId && kb.chunks.some((c) => c.embedding?.length)) {
-      const prov = snap.providers.find((p) => p.id === kb.embeddingProviderId)
+      const prov = snap.providers.find((p) => p.id === kb.embeddingProviderId && p.enabled)
       if (prov) {
         try {
-          const vecs = await embedTextsMobile([query], prov, kb.embeddingModelId)
-          if (vecs[0]) qVec = vecs[0]
-        } catch {
+          const vecs = await embedTextsMobile([query], prov, kb.embeddingModelId, signal)
+          if (vecs[0]?.length) qVec = vecs[0]
+        } catch (err) {
+          if (signal?.aborted) throw err
           qVec = null
         }
       }
     }
     kb.chunks.forEach((chunk, idx) => {
       const bNorm = bm25[idx] / maxBm25
-      const vScore = qVec && chunk.embedding ? Math.max(0, cosineSim(qVec, chunk.embedding)) : 0
-      const score = qVec && chunk.embedding ? 0.35 * bNorm + 0.65 * vScore : bNorm
+      const hasMatchingVec = Boolean(qVec && chunk.embedding && chunk.embedding.length === qVec.length)
+      const vScore = hasMatchingVec ? Math.max(0, cosineSim(qVec!, chunk.embedding!)) : 0
+      const score = hasMatchingVec ? 0.35 * bNorm + 0.65 * vScore : bNorm
       if (score > 0.01) {
         allHits.push({
           kbId: kb.id,
@@ -605,9 +772,57 @@ export async function searchKBMobile(
   return allHits.sort((a, b) => b.score - a.score).slice(0, topK)
 }
 
+function decodeBingRedirectUrl(rawHref: string): string {
+  try {
+    const parsed = new URL(rawHref)
+    if (parsed.hostname.endsWith('bing.com') && parsed.pathname.startsWith('/ck/a')) {
+      const u = parsed.searchParams.get('u')
+      if (u && u.startsWith('a1')) {
+        const b64url = u.slice(2)
+        const b64 = b64url.replace(/-/g, '+').replace(/_/g, '/')
+        const padded = b64 + '='.repeat((4 - (b64.length % 4)) % 4)
+        const decodedBytes = base64ToUint8(padded)
+        const target = new TextDecoder('utf-8').decode(decodedBytes)
+        if (target.startsWith('http://') || target.startsWith('https://')) {
+          return target
+        }
+      }
+    }
+  } catch {
+    // keep raw href
+  }
+  return rawHref
+}
+
+async function runBingSearchMobile(
+  query: string,
+  maxResults: number,
+  signal?: AbortSignal
+): Promise<SearchCitation[]> {
+  const res = await corsSafeHttp(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, {
+    headers: { 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' },
+    timeoutMs: 12000,
+    signal
+  })
+  if (!res.ok) throw new Error(`Bing 请求失败: HTTP ${res.status}`)
+  const $ = cheerio.load(res.text)
+  const citations: SearchCitation[] = []
+  $('li.b_algo').each((_, el) => {
+    if (citations.length >= maxResults) return
+    const a = $(el).find('h2 a').first()
+    const rawHref = a.attr('href') || ''
+    const href = decodeBingRedirectUrl(rawHref)
+    const title = a.text().trim()
+    const snippet = $(el).find('.b_caption p').first().text().trim()
+    if (title && href.startsWith('http')) citations.push({ title, url: href, snippet })
+  })
+  return citations
+}
+
 export async function executeWebSearchMobile(
   query: string,
-  config: WebSearchConfig
+  config: WebSearchConfig,
+  signal?: AbortSignal
 ): Promise<{ citations: SearchCitation[]; contextText: string }> {
   const maxResults = Math.max(1, Math.min(10, Number(config.maxResults) || 5))
   let citations: SearchCitation[] = []
@@ -618,7 +833,8 @@ export async function executeWebSearchMobile(
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ api_key: config.tavilyApiKey, query, max_results: maxResults }),
-      timeoutMs: 15000
+      timeoutMs: 15000,
+      signal
     })
     if (!res.ok) throw new Error(`Tavily 请求失败: HTTP ${res.status}`)
     const json = JSON.parse(res.text) as { results?: Array<{ title?: string; url?: string; content?: string }> }
@@ -637,7 +853,10 @@ export async function executeWebSearchMobile(
       throw new Error('SearXNG 地址仅支持 http:// 或 https://')
     }
     const clean = parsedSearx.toString().replace(/\/+$/, '')
-    const res = await corsSafeHttp(`${clean}/search?q=${encodeURIComponent(query)}&format=json`, { timeoutMs: 15000 })
+    const res = await corsSafeHttp(`${clean}/search?q=${encodeURIComponent(query)}&format=json`, {
+      timeoutMs: 15000,
+      signal
+    })
     if (!res.ok) throw new Error(`SearXNG 请求失败: HTTP ${res.status}`)
     const json = JSON.parse(res.text) as { results?: Array<{ title?: string; url?: string; content?: string }> }
     citations = (json.results ?? [])
@@ -645,25 +864,17 @@ export async function executeWebSearchMobile(
       .slice(0, maxResults)
       .map((r) => ({ title: r.title || r.url!, url: r.url!, snippet: r.content ?? '' }))
   } else if (config.provider === 'bing') {
-    const res = await corsSafeHttp(`https://www.bing.com/search?q=${encodeURIComponent(query)}`, {
-      headers: { 'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8' },
-      timeoutMs: 12000
-    })
-    if (!res.ok) throw new Error(`Bing 请求失败: HTTP ${res.status}`)
-    const $ = cheerio.load(res.text)
-    $('li.b_algo').each((_, el) => {
-      if (citations.length >= maxResults) return
-      const a = $(el).find('h2 a').first()
-      const href = a.attr('href') || ''
-      const title = a.text().trim()
-      const snippet = $(el).find('.b_caption p').first().text().trim()
-      if (title && href.startsWith('http')) citations.push({ title, url: href, snippet })
-    })
+    citations = await runBingSearchMobile(query, maxResults, signal)
   } else {
-    const res = await corsSafeHttp(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
-      timeoutMs: 12000
-    })
-    if (res.ok) {
+    let ddgErr: unknown = null
+    try {
+      const res = await corsSafeHttp(`https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`, {
+        timeoutMs: 12000,
+        signal
+      })
+      if (!res.ok) {
+        throw new Error(`DuckDuckGo 请求失败: HTTP ${res.status}`)
+      }
       const $ = cheerio.load(res.text)
       $('.result').each((_, el) => {
         if (citations.length >= maxResults) return
@@ -675,6 +886,18 @@ export async function executeWebSearchMobile(
         const snippet = $(el).find('.result__snippet').first().text().trim()
         if (title && href.startsWith('http')) citations.push({ title, url: href, snippet })
       })
+    } catch (err) {
+      if (signal?.aborted) throw err
+      ddgErr = err
+    }
+    if (citations.length === 0) {
+      try {
+        citations = await runBingSearchMobile(query, maxResults, signal)
+      } catch (bingErr) {
+        if (signal?.aborted) throw bingErr
+        if (ddgErr) throw ddgErr
+        throw bingErr
+      }
     }
   }
 
@@ -683,9 +906,10 @@ export async function executeWebSearchMobile(
       let detail = item.snippet || ''
       if (config.fetchPageContent && idx < 2) {
         try {
-          const page = await fetchReadablePageMobile(item.url)
+          const page = await fetchReadablePageMobile(item.url, signal)
           if (page.text.length > detail.length) detail = page.text.slice(0, 2000)
-        } catch {
+        } catch (err) {
+          if (signal?.aborted) throw err
           // keep snippet
         }
       }
@@ -700,12 +924,20 @@ function buildWebDAVAuthHeader(config: WebDAVConfig): string {
   return `Basic ${uint8ToBase64(bytes)}`
 }
 
-function normalizeWebDAVTarget(config: WebDAVConfig): { base: string; url: string; remotePath: string } {
+function normalizeWebDAVTarget(config: WebDAVConfig): {
+  base: string
+  url: string
+  remotePath: string
+  encodedSegments: string[]
+} {
   const rawUrl = config.url?.trim()
   if (!rawUrl) throw new Error('请先填写 WebDAV 服务器地址')
   const parsed = new URL(rawUrl)
   if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
     throw new Error('WebDAV 服务器地址仅支持 http:// 或 https://')
+  }
+  if (parsed.search || parsed.hash) {
+    throw new Error('WebDAV 服务器地址不允许包含查询参数或锚点')
   }
   const raw = (config.remotePath || '/chatone-backup.zip').trim().replace(/\\/g, '/')
   const remotePath = raw.startsWith('/') ? raw : `/${raw}`
@@ -713,40 +945,53 @@ function normalizeWebDAVTarget(config: WebDAVConfig): { base: string; url: strin
     throw new Error('远端路径需包含备份文件名，例如 /ChatOne/chatone-backup.zip')
   }
   const segments = remotePath.split('/')
+  const encodedSegments: string[] = []
   for (const seg of segments) {
+    if (!seg) continue
     let decoded = seg
     try {
       decoded = decodeURIComponent(seg)
     } catch {
-      // keep raw segment
+      throw new Error('WebDAV 远端路径包含无效的百分号编码')
     }
-    if (seg === '..' || seg === '.' || decoded === '..' || decoded === '.') {
-      throw new Error('WebDAV 远端路径不允许包含 ".." 或 "." 路径段')
+    if (
+      seg === '..' ||
+      seg === '.' ||
+      decoded === '..' ||
+      decoded === '.' ||
+      decoded.includes('/') ||
+      decoded.includes('\\')
+    ) {
+      throw new Error('WebDAV 远端路径不允许包含非法跳转字符')
     }
+    encodedSegments.push(encodeURIComponent(decoded))
   }
-  const encodedPath = segments
-    .map((seg) => (seg ? encodeURIComponent(seg) : ''))
-    .join('/')
-  const base = parsed.toString().replace(/\/+$/, '')
-  return { base, url: `${base}${encodedPath}`, remotePath }
+  if (encodedSegments.length === 0) {
+    throw new Error('远端路径需包含备份文件名，例如 /ChatOne/chatone-backup.zip')
+  }
+  const basePath = parsed.pathname.replace(/\/+$/, '')
+  const base = `${parsed.origin}${basePath}`
+  const encodedPath = `/${encodedSegments.join('/')}`
+  return { base, url: `${base}${encodedPath}`, remotePath, encodedSegments }
 }
 
 async function ensureWebDAVParentDirs(
   base: string,
-  remotePath: string,
-  authHeader: string
+  encodedSegments: string[],
+  authHeader: string,
+  signal?: AbortSignal
 ): Promise<void> {
-  const parts = remotePath.split('/').filter(Boolean)
-  if (parts.length <= 1) return
+  if (encodedSegments.length <= 1) return
   let acc = ''
-  for (let i = 0; i < parts.length - 1; i++) {
-    acc += `/${encodeURIComponent(parts[i])}`
+  for (let i = 0; i < encodedSegments.length - 1; i++) {
+    acc += `/${encodedSegments[i]}`
     const res = await corsSafeHttp(`${base}${acc}/`, {
       method: 'MKCOL',
       headers: { Authorization: authHeader },
-      timeoutMs: 12000
+      timeoutMs: 12000,
+      signal
     })
-    if (res.status === 401 || res.status === 403) {
+    if (res.status === 401) {
       throw new Error(`WebDAV 鉴权失败 (HTTP ${res.status})，请检查账号或应用专用密码`)
     }
     // 200, 201 created, 405 already exists, 301/302/409/403-by-proxy etc. proceed to PUT
@@ -756,16 +1001,23 @@ async function ensureWebDAVParentDirs(
 export async function backupWebDAVMobile(
   store: MobileStore,
   config: WebDAVConfig,
-  includeSecrets = false
+  includeSecrets = false,
+  signal?: AbortSignal
 ): Promise<{ ok: boolean; path: string }> {
-  const { base, url, remotePath } = normalizeWebDAVTarget(config)
+  const { base, url, remotePath, encodedSegments } = normalizeWebDAVTarget(config)
   const authHeader = buildWebDAVAuthHeader(config)
-  await ensureWebDAVParentDirs(base, remotePath, authHeader)
+  await ensureWebDAVParentDirs(base, encodedSegments, authHeader, signal)
   const zipBytes = await store.exportZipBytes(includeSecrets)
-  const putRes = await corsSafeBinaryPut(url, zipBytes, {
-    Authorization: authHeader,
-    'Content-Type': 'application/zip'
-  })
+  const putRes = await corsSafeBinaryPut(
+    url,
+    zipBytes,
+    {
+      Authorization: authHeader,
+      'Content-Type': 'application/zip'
+    },
+    30000,
+    signal
+  )
   if (!putRes.ok) throw new Error(`WebDAV 上传失败: HTTP ${putRes.status}`)
   const settings = store.getSnapshotSync(true).settings
   await store.saveSettings({ ...settings, webdav: { ...config, remotePath, lastBackupAt: Date.now() } })
@@ -774,10 +1026,17 @@ export async function backupWebDAVMobile(
 
 export async function restoreWebDAVMobile(
   store: MobileStore,
-  config: WebDAVConfig
+  config: WebDAVConfig,
+  signal?: AbortSignal
 ): Promise<AppStateSnapshot> {
   const { url } = normalizeWebDAVTarget(config)
-  const res = await corsSafeBinaryGet(url, { Authorization: buildWebDAVAuthHeader(config) })
+  const res = await corsSafeBinaryGet(
+    url,
+    { Authorization: buildWebDAVAuthHeader(config) },
+    30000,
+    undefined,
+    signal
+  )
   if (!res.ok) throw new Error(`WebDAV 下载失败: HTTP ${res.status}`)
   return store.importFromBytes(res.bytes)
 }
@@ -860,6 +1119,9 @@ export class MobileMCPManager {
   private servers = new Map<string, { config: MCPServerConfig; postUrl: string; sessionId?: string; tools: MCPToolInfo[] }>()
   private statuses = new Map<string, MCPServerStatus>()
   private listeners = new Set<(statuses: MCPServerStatus[]) => void>()
+  private serverLocks = new Map<string, Promise<unknown>>()
+  private serverGenerations = new Map<string, number>()
+  private nextRpcId = 1
 
   onStatusChange(listener: (statuses: MCPServerStatus[]) => void): () => void {
     this.listeners.add(listener)
@@ -871,6 +1133,23 @@ export class MobileMCPManager {
     for (const fn of this.listeners) fn(list)
   }
 
+  private withServerLock<T>(serverId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.serverLocks.get(serverId) ?? Promise.resolve()
+    const next = prev.catch(() => {}).then(fn)
+    this.serverLocks.set(serverId, next)
+    return next.finally(() => {
+      if (this.serverLocks.get(serverId) === next) {
+        this.serverLocks.delete(serverId)
+      }
+    })
+  }
+
+  private bumpGeneration(serverId: string): number {
+    const gen = (this.serverGenerations.get(serverId) ?? 0) + 1
+    this.serverGenerations.set(serverId, gen)
+    return gen
+  }
+
   getStatuses(): MCPServerStatus[] {
     return Array.from(this.statuses.values())
   }
@@ -879,12 +1158,56 @@ export class MobileMCPManager {
     const out: Array<{ serverId: string; serverName: string; tool: MCPToolInfo }> = []
     for (const id of serverIds) {
       const entry = this.servers.get(id)
-      if (!entry) continue
+      if (!entry || !entry.config.enabled) continue
       for (const tool of entry.tools) {
         out.push({ serverId: id, serverName: entry.config.name, tool })
       }
     }
     return out
+  }
+
+  async syncServerConfigs(configs: MCPServerConfig[]): Promise<void> {
+    const byId = new Map(configs.map((c) => [c.id, c]))
+    const activeIds = new Set<string>([
+      ...Array.from(this.servers.keys()),
+      ...Array.from(this.statuses.keys())
+    ])
+    for (const id of activeIds) {
+      const cfg = byId.get(id)
+      if (!cfg || !cfg.enabled) {
+        await this.disconnectServer(id)
+        continue
+      }
+      const existing = this.servers.get(id)
+      if (existing) {
+        const changed =
+          existing.config.transport !== cfg.transport ||
+          existing.config.url !== cfg.url ||
+          JSON.stringify(existing.config.headers ?? {}) !== JSON.stringify(cfg.headers ?? {})
+        if (changed) {
+          await this.disconnectServer(id)
+        } else {
+          existing.config = { ...cfg }
+        }
+      }
+    }
+  }
+
+  private parseSseRpcPayload(raw: string): string {
+    const events = raw.split(/\r?\n\r?\n/)
+    let lastPayload = ''
+    for (const block of events) {
+      const dataLines: string[] = []
+      for (const line of block.split(/\r?\n/)) {
+        if (line.startsWith('data:')) {
+          dataLines.push(line.slice(5).trimStart())
+        }
+      }
+      if (dataLines.length > 0) {
+        lastPayload = dataLines.join('\n')
+      }
+    }
+    return lastPayload || '{}'
   }
 
   private async rpcCall(
@@ -895,6 +1218,7 @@ export class MobileMCPManager {
     sessionId?: string,
     signal?: AbortSignal
   ): Promise<{ result: unknown; sessionId?: string }> {
+    const id = this.nextRpcId++
     const res = await corsSafeHttp(url, {
       method: 'POST',
       headers: {
@@ -903,7 +1227,7 @@ export class MobileMCPManager {
         ...(sessionId ? { 'mcp-session-id': sessionId } : {}),
         ...headers
       },
-      body: JSON.stringify({ jsonrpc: '2.0', id: Date.now(), method, params }),
+      body: JSON.stringify({ jsonrpc: '2.0', id, method, params }),
       timeoutMs: 20000,
       signal
     })
@@ -912,11 +1236,7 @@ export class MobileMCPManager {
     const ct = res.headers['content-type'] || ''
     let payloadText = res.text.trim()
     if (ct.includes('text/event-stream') || payloadText.startsWith('data:') || payloadText.startsWith('event:')) {
-      const dataLines = payloadText
-        .split(/\r?\n/)
-        .filter((l) => l.startsWith('data:'))
-        .map((l) => l.slice(5).trimStart())
-      payloadText = dataLines[dataLines.length - 1] || '{}'
+      payloadText = this.parseSseRpcPayload(payloadText)
     }
     const json = JSON.parse(payloadText) as { result?: unknown; error?: { message?: string } }
     if (json.error) throw new Error(json.error.message || 'MCP RPC 错误')
@@ -924,73 +1244,106 @@ export class MobileMCPManager {
   }
 
   async connectServer(config: MCPServerConfig): Promise<MCPServerStatus> {
-    if (config.transport === 'stdio') {
-      const status: MCPServerStatus = {
-        id: config.id,
-        connected: false,
-        error: '本地 stdio MCP 仅支持桌面端，移动端请使用 SSE 或 Streamable HTTP 远程服务',
-        tools: []
+    const gen = this.bumpGeneration(config.id)
+    return this.withServerLock(config.id, async () => {
+      if (this.serverGenerations.get(config.id) !== gen) {
+        return this.statuses.get(config.id) ?? { id: config.id, connected: false, tools: [] }
       }
-      this.statuses.set(config.id, status)
-      this.emit()
-      return status
-    }
-    if (!config.url?.trim()) {
-      const status: MCPServerStatus = { id: config.id, connected: false, error: '缺少服务器 URL', tools: [] }
-      this.statuses.set(config.id, status)
-      this.emit()
-      return status
-    }
-
-    try {
-      const postUrl = config.url.trim()
-      const headers = config.headers ?? {}
-      const init = await this.rpcCall(postUrl, headers, 'initialize', {
-        protocolVersion: '2024-11-05',
-        capabilities: {},
-        clientInfo: { name: 'ChatOne-Mobile', version: '1.0.0' }
-      })
-      // Best-effort MCP notifications/initialized handshake
-      await corsSafeHttp(postUrl, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Accept: 'application/json, text/event-stream',
-          ...(init.sessionId ? { 'mcp-session-id': init.sessionId } : {}),
-          ...headers
-        },
-        body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
-        timeoutMs: 8000
-      }).catch(() => {})
-
-      const listed = await this.rpcCall(postUrl, headers, 'tools/list', {}, init.sessionId)
-      const tools = ((listed.result as { tools?: MCPToolInfo[] } | undefined)?.tools ?? []).map((t) => ({
-        name: t.name,
-        description: t.description,
-        inputSchema: t.inputSchema
-      }))
-      this.servers.set(config.id, { config, postUrl, sessionId: init.sessionId, tools })
-      const status: MCPServerStatus = { id: config.id, connected: true, tools }
-      this.statuses.set(config.id, status)
-      this.emit()
-      return status
-    } catch (err) {
-      const status: MCPServerStatus = {
-        id: config.id,
-        connected: false,
-        error: err instanceof Error ? err.message : String(err),
-        tools: []
+      if (config.transport === 'stdio') {
+        this.servers.delete(config.id)
+        const status: MCPServerStatus = {
+          id: config.id,
+          connected: false,
+          error: '本地 stdio MCP 仅支持桌面端，移动端请使用 Streamable HTTP 远程服务',
+          tools: []
+        }
+        this.statuses.set(config.id, status)
+        this.emit()
+        return status
       }
-      this.statuses.set(config.id, status)
-      this.emit()
-      return status
-    }
+      if (config.transport === 'sse') {
+        this.servers.delete(config.id)
+        const status: MCPServerStatus = {
+          id: config.id,
+          connected: false,
+          error: '移动端/Web 端仅支持 Streamable HTTP（POST JSON-RPC / SSE 响应）MCP 服务，暂不支持传统 GET SSE 握手协议',
+          tools: []
+        }
+        this.statuses.set(config.id, status)
+        this.emit()
+        return status
+      }
+      if (!config.url?.trim()) {
+        this.servers.delete(config.id)
+        const status: MCPServerStatus = { id: config.id, connected: false, error: '缺少服务器 URL', tools: [] }
+        this.statuses.set(config.id, status)
+        this.emit()
+        return status
+      }
+
+      try {
+        const postUrl = config.url.trim()
+        const headers = config.headers ?? {}
+        const init = await this.rpcCall(postUrl, headers, 'initialize', {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'ChatOne-Mobile', version: '1.0.0' }
+        })
+        if (this.serverGenerations.get(config.id) !== gen) {
+          return this.statuses.get(config.id) ?? { id: config.id, connected: false, tools: [] }
+        }
+        // Best-effort MCP notifications/initialized handshake
+        await corsSafeHttp(postUrl, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+            ...(init.sessionId ? { 'mcp-session-id': init.sessionId } : {}),
+            ...headers
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }),
+          timeoutMs: 8000
+        }).catch(() => {})
+
+        const listed = await this.rpcCall(postUrl, headers, 'tools/list', {}, init.sessionId)
+        if (this.serverGenerations.get(config.id) !== gen) {
+          return this.statuses.get(config.id) ?? { id: config.id, connected: false, tools: [] }
+        }
+        const tools = ((listed.result as { tools?: MCPToolInfo[] } | undefined)?.tools ?? []).map((t) => ({
+          name: t.name,
+          description: t.description,
+          inputSchema: t.inputSchema
+        }))
+        this.servers.set(config.id, { config: { ...config }, postUrl, sessionId: init.sessionId, tools })
+        const status: MCPServerStatus = { id: config.id, connected: true, tools }
+        this.statuses.set(config.id, status)
+        this.emit()
+        return status
+      } catch (err) {
+        if (this.serverGenerations.get(config.id) !== gen) {
+          return this.statuses.get(config.id) ?? { id: config.id, connected: false, tools: [] }
+        }
+        this.servers.delete(config.id)
+        const status: MCPServerStatus = {
+          id: config.id,
+          connected: false,
+          error: err instanceof Error ? err.message : String(err),
+          tools: []
+        }
+        this.statuses.set(config.id, status)
+        this.emit()
+        return status
+      }
+    })
   }
 
   async disconnectServer(serverId: string): Promise<void> {
-    this.servers.delete(serverId)
-    this.statuses.set(serverId, { id: serverId, connected: false, tools: [] })
-    this.emit()
+    this.bumpGeneration(serverId)
+    return this.withServerLock(serverId, async () => {
+      this.servers.delete(serverId)
+      this.statuses.set(serverId, { id: serverId, connected: false, tools: [] })
+      this.emit()
+    })
   }
 
   async callTool(
@@ -1000,7 +1353,7 @@ export class MobileMCPManager {
     signal?: AbortSignal
   ): Promise<string> {
     const entry = this.servers.get(serverId)
-    if (!entry) throw new Error('MCP 服务器未连接')
+    if (!entry || !entry.config.enabled) throw new Error('MCP 服务器未连接')
     const res = await this.rpcCall(
       entry.postUrl,
       entry.config.headers ?? {},
@@ -1009,12 +1362,17 @@ export class MobileMCPManager {
       entry.sessionId,
       signal
     )
-    const obj = res.result as { content?: Array<{ type?: string; text?: string }> } | undefined
-    if (Array.isArray(obj?.content)) {
-      return obj.content
-        .map((c) => (c.type === 'text' && c.text ? c.text : JSON.stringify(c)))
-        .join('\n')
+    const obj = res.result as
+      | { isError?: boolean; content?: Array<{ type?: string; text?: string }> }
+      | undefined
+    const text = Array.isArray(obj?.content)
+      ? obj.content
+          .map((c) => (c.type === 'text' && c.text ? c.text : JSON.stringify(c)))
+          .join('\n')
+      : JSON.stringify(res.result ?? {})
+    if (obj?.isError) {
+      throw new Error(text || `MCP 工具 ${toolName} 执行失败`)
     }
-    return JSON.stringify(res.result ?? {})
+    return text
   }
 }

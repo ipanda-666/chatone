@@ -406,7 +406,9 @@ export function KnowledgeView() {
                     value={recallQuery}
                     onChange={(e) => setRecallQuery(e.target.value)}
                     onKeyDown={(e) => {
-                      if (!e.nativeEvent.isComposing && e.key === 'Enter') void handleRecallTest()
+                      if (!e.nativeEvent.isComposing && e.keyCode !== 229 && e.key === 'Enter') {
+                        void handleRecallTest()
+                      }
                     }}
                     placeholder="输入测试查询语句，检验 BM25 + 向量混合召回效果..."
                     className="h-9 w-full rounded-xl border border-[var(--border-subtle)] bg-[var(--bg-muted)]/60 pr-3 pl-9 text-xs outline-none focus:border-teal-600 focus:bg-[var(--bg-surface)]"

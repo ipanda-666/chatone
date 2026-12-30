@@ -22,7 +22,7 @@ import {
 } from 'lucide-react'
 import type { AssistantPreset, Attachment, Conversation, FileTreeEntry, SlashSnippet } from '@shared/types'
 import { useAppStore } from '@/store/useAppStore'
-import { getBridge } from '@/lib/bridge'
+import { getBridge, isDesktopRuntime } from '@/lib/bridge'
 import { cn, formatBytes, uid } from '@/lib/utils'
 
 interface ComposerProps {
@@ -159,6 +159,28 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   }, [conversation.id, attachments])
 
   useEffect(() => {
+    const prune = (convs: Conversation[]) => {
+      const aliveIds = new Set(convs.map((c) => c.id))
+      for (const key of draftsRef.current.keys()) {
+        if (!aliveIds.has(key)) draftsRef.current.delete(key)
+      }
+      for (const key of attachmentsByConvRef.current.keys()) {
+        if (!aliveIds.has(key)) attachmentsByConvRef.current.delete(key)
+      }
+    }
+    prune(useAppStore.getState().conversations)
+    let prevConvs = useAppStore.getState().conversations
+    return useAppStore.subscribe((state) => {
+      if (state.conversations.length !== prevConvs.length) {
+        prevConvs = state.conversations
+        prune(state.conversations)
+      } else {
+        prevConvs = state.conversations
+      }
+    })
+  }, [])
+
+  useEffect(() => {
     if (!composerInsertRequest) return
     const insertVal = composerInsertRequest.text
     setText((prev) => (prev.trim() ? `${prev.trimEnd()}\n${insertVal}` : insertVal))
@@ -168,16 +190,35 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
   useEffect(() => {
     if (!composerClearRequest) return
-    const targetConvId = composerClearRequest.conversationId
-    draftsRef.current.set(targetConvId, '')
-    attachmentsByConvRef.current.set(targetConvId, [])
-    if (prevConvIdRef.current === targetConvId) {
-      setText('')
-      setCaretPos(0)
-      setAttachments([])
-      setLongPasteUndo(null)
-      setTurnNoteOpen(false)
-      setComposerError(null)
+    const {
+      conversationId: targetConvId,
+      expectedText,
+      expectedAttachmentIds
+    } = composerClearRequest
+    const currentDraft = draftsRef.current.get(targetConvId) ?? ''
+    const currentAtts = attachmentsByConvRef.current.get(targetConvId) ?? []
+    const textMatches =
+      expectedText === undefined ||
+      currentDraft === expectedText ||
+      currentDraft.trim() === expectedText.trim() ||
+      (expectedText.startsWith('> ') &&
+        currentDraft.trim().length > 0 &&
+        expectedText.endsWith(`\n\n${currentDraft.trim()}`))
+    const attsMatch =
+      expectedAttachmentIds === undefined ||
+      (currentAtts.length === expectedAttachmentIds.length &&
+        currentAtts.every((a, i) => a.id === expectedAttachmentIds[i]))
+    if (textMatches && attsMatch) {
+      draftsRef.current.set(targetConvId, '')
+      attachmentsByConvRef.current.set(targetConvId, [])
+      if (prevConvIdRef.current === targetConvId) {
+        setText('')
+        setCaretPos(0)
+        setAttachments([])
+        setLongPasteUndo(null)
+        setTurnNoteOpen(false)
+        setComposerError(null)
+      }
     }
     clearComposerClearRequest()
   }, [composerClearRequest, clearComposerClearRequest])
@@ -410,8 +451,8 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
       const errors: string[] = []
       for (const file of arr) {
         try {
-          const nativePath = bridge.getPathForFile(file)
-          if (nativePath) {
+          const nativePath = isDesktopRuntime() ? bridge.getPathForFile(file) : ''
+          if (nativePath && isDesktopRuntime()) {
             const att = await bridge.parseDroppedFile(nativePath)
             parsed.push(att)
           } else {
@@ -534,6 +575,10 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
 
     setComposerError(null)
     const sentConvId = conversation.id
+    const submittedText = text
+    const submittedAttachments = [...attachments]
+    const submittedLongPasteUndo = longPasteUndo
+    const submittedTurnNote = turnNote.trim()
     const finalContent = quotedText
       ? `${quotedText
           .split('\n')
@@ -541,35 +586,52 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
           .join('\n')}\n\n${trimmed}`
       : trimmed
 
-    const currentAttachments = [...attachments]
-    const currentTurnNote = turnNote.trim()
+    // Optimistically clear draft & attachments right away so typing a new message mid-send is never wiped
+    draftsRef.current.set(sentConvId, '')
+    attachmentsByConvRef.current.set(sentConvId, [])
+    setText('')
+    setCaretPos(0)
+    setAttachments([])
+    setLongPasteUndo(null)
+    if (submittedTurnNote) {
+      setTurnNoteOpen(false)
+    }
+
+    const restoreIfUntouched = () => {
+      const curDraft = draftsRef.current.get(sentConvId) ?? ''
+      const curAtts = attachmentsByConvRef.current.get(sentConvId) ?? []
+      if (curDraft.length > 0 || curAtts.length > 0) return
+      draftsRef.current.set(sentConvId, submittedText)
+      attachmentsByConvRef.current.set(sentConvId, submittedAttachments)
+      if (prevConvIdRef.current === sentConvId) {
+        setText(submittedText)
+        setCaretPos(submittedText.length)
+        setAttachments(submittedAttachments)
+        if (submittedLongPasteUndo) setLongPasteUndo(submittedLongPasteUndo)
+      }
+    }
+
     try {
-      const res = await sendMessage(sentConvId, finalContent, currentAttachments, {
-        turnNote: currentTurnNote || undefined,
+      const res = await sendMessage(sentConvId, finalContent, submittedAttachments, {
+        turnNote: submittedTurnNote || undefined,
         clearComposerOnSuccess: true
       })
       if (!res.ok) {
+        restoreIfUntouched()
         if (!res.needsApiKey && prevConvIdRef.current === sentConvId) {
           setComposerError(res.error || '发送失败，请检查模型服务商配置与网络后重试')
         }
         return
       }
-      draftsRef.current.set(sentConvId, '')
-      attachmentsByConvRef.current.set(sentConvId, [])
-      if (currentTurnNote) {
+      if (
+        submittedTurnNote &&
+        (useAppStore.getState().turnNoteByConv[sentConvId]?.trim() ?? '') === submittedTurnNote
+      ) {
         setTurnNote(sentConvId, '')
       }
       setQuotedText(null, sentConvId)
-      if (prevConvIdRef.current === sentConvId) {
-        setText('')
-        setCaretPos(0)
-        setAttachments([])
-        setLongPasteUndo(null)
-        if (currentTurnNote) {
-          setTurnNoteOpen(false)
-        }
-      }
     } catch (err) {
+      restoreIfUntouched()
       if (prevConvIdRef.current === sentConvId) {
         setComposerError(err instanceof Error ? err.message : String(err))
       }
@@ -577,7 +639,7 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
   }
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.nativeEvent.isComposing) return
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
 
     if (showSlashMenu) {
       if (e.key === 'ArrowDown') {
@@ -996,8 +1058,10 @@ export const Composer: React.FC<ComposerProps> = ({ conversation }) => {
           rows={2}
           value={text}
           onChange={(e) => {
-            setText(e.target.value)
-            setCaretPos(e.target.selectionStart ?? e.target.value.length)
+            const val = e.target.value
+            draftsRef.current.set(conversation.id, val)
+            setText(val)
+            setCaretPos(e.target.selectionStart ?? val.length)
           }}
           onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}
           onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? e.currentTarget.value.length)}

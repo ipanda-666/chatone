@@ -63,6 +63,8 @@ export default function App() {
   const [pwaUpdateAction, setPwaUpdateAction] = useState<(() => void) | null>(null)
   const [pwaOfflineReady, setPwaOfflineReady] = useState(false)
   const lastMobileUpdateCheckRef = useRef(0)
+  const lastMobileCheckAttemptRef = useRef(0)
+  const mobileCheckInFlightRef = useRef(false)
 
   const runBootstrap = () => {
     setBootError(null)
@@ -157,6 +159,15 @@ export default function App() {
     const combined = [globalCustomCss, activeConvCustomCss]
       .filter((s): s is string => typeof s === 'string' && Boolean(s.trim()))
       .join('\n\n')
+    const guardId = 'chatone-approval-guard-css'
+    let guardEl = document.getElementById(guardId) as HTMLStyleElement | null
+    if (!guardEl) {
+      guardEl = document.createElement('style')
+      guardEl.id = guardId
+      document.head.appendChild(guardEl)
+    }
+    guardEl.textContent =
+      '[data-chatone-approval]{display:flex!important;visibility:visible!important;opacity:1!important;pointer-events:auto!important;z-index:2147483647!important;}'
     if (!combined) {
       if (styleEl) styleEl.textContent = ''
       return
@@ -164,7 +175,9 @@ export default function App() {
     if (!styleEl) {
       styleEl = document.createElement('style')
       styleEl.id = id
-      document.head.appendChild(styleEl)
+      document.head.insertBefore(styleEl, guardEl)
+    } else if (styleEl.nextSibling !== guardEl) {
+      document.head.insertBefore(styleEl, guardEl)
     }
     styleEl.textContent = combined
   }, [globalCustomCss, activeConvCustomCss])
@@ -199,7 +212,9 @@ export default function App() {
   useEffect(() => {
     if (!initialized || isDesktopRuntime() || isWebRuntime() || autoCheckUpdates === false) return
 
+    const MOBILE_RESUME_THROTTLE_MS = 60 * 1000
     const maybeCheck = () => {
+      if (mobileCheckInFlightRef.current) return
       const st = useAppStore.getState()
       if (st.settings.autoCheckUpdates === false) return
       if (
@@ -211,10 +226,30 @@ export default function App() {
         return
       }
       const now = Date.now()
-      const lastAt = Math.max(lastMobileUpdateCheckRef.current, st.appUpdate.checkedAt ?? 0)
-      if (lastAt > 0 && now - lastAt < UPDATE_CHECK_INTERVAL_MS) return
-      lastMobileUpdateCheckRef.current = now
-      void st.checkForUpdates(false).catch(() => {})
+      // Short resume throttle avoids hammering while letting mobileBridge's persisted nextAllowedAutoCheckAt govern failure backoff
+      if (lastMobileCheckAttemptRef.current > 0 && now - lastMobileCheckAttemptRef.current < MOBILE_RESUME_THROTTLE_MS) {
+        return
+      }
+      const lastSuccessAt = Math.max(
+        lastMobileUpdateCheckRef.current,
+        st.appUpdate.stage === 'up-to-date' || st.appUpdate.stage === 'available'
+          ? (st.appUpdate.checkedAt ?? 0)
+          : 0
+      )
+      if (lastSuccessAt > 0 && now - lastSuccessAt < UPDATE_CHECK_INTERVAL_MS) return
+      lastMobileCheckAttemptRef.current = now
+      mobileCheckInFlightRef.current = true
+      void st
+        .checkForUpdates(false)
+        .then((res) => {
+          if (res.stage === 'up-to-date' || res.stage === 'available' || res.stage === 'downloaded') {
+            lastMobileUpdateCheckRef.current = Date.now()
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          mobileCheckInFlightRef.current = false
+        })
     }
 
     const startupTimer = window.setTimeout(maybeCheck, 4500)

@@ -168,7 +168,7 @@ function QuickSwitcherContent({ setOpen }: { setOpen: (open: boolean) => void })
   const clampedIndex = Math.min(activeIndex, Math.max(0, items.length - 1))
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.nativeEvent.isComposing) return
+    if (e.nativeEvent.isComposing || e.keyCode === 229) return
     if (e.key === 'Escape') {
       e.preventDefault()
       setOpen(false)

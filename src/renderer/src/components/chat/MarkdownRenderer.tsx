@@ -57,15 +57,200 @@ const FORBIDDEN_SVG_TAGS = new Set([
   'applet',
   'meta',
   'link',
-  'base'
+  'base',
+  'animate',
+  'set',
+  'animatetransform',
+  'animatemotion',
+  'mpath'
 ])
+
+const DROPPED_AT_RULES = new Set([
+  'import',
+  'charset',
+  'namespace',
+  'font-face',
+  'keyframes',
+  '-webkit-keyframes',
+  '-moz-keyframes',
+  'page',
+  'layer'
+])
+
+function hashString(input: string): string {
+  let h = 0x811c9dc5
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i)
+    h = Math.imul(h, 0x01000193)
+  }
+  return `${(h >>> 0).toString(36)}-${input.length}`
+}
+
+function decodeCssEscapes(css: string): string {
+  const noComments = css.replace(/\/\*[\s\S]*?\*\//g, '')
+  return noComments
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_m, hex: string) => {
+      const code = parseInt(hex, 16)
+      if (!Number.isFinite(code) || code <= 0 || code > 0x10ffff) return ''
+      try {
+        return String.fromCodePoint(code)
+      } catch {
+        return ''
+      }
+    })
+    .replace(/\\([^\r\n])/g, '$1')
+}
+
+function sanitizeCssDeclarations(raw: string): string {
+  return raw
+    .replace(/<\/style/gi, '\\3c /style')
+    .replace(/@import[^;}]*;?/gi, '')
+    .replace(/expression\s*\(/gi, 'invalid(')
+    .replace(/behavior\s*:/gi, 'invalid:')
+    .replace(/url\s*\(([^)]*)\)/gi, (match, inner: string) => {
+      const cleaned = inner.trim().replace(/^["']|["']$/g, '').trim()
+      return cleaned.startsWith('#') ? match : 'none'
+    })
+    .replace(/(?:javascript|vbscript)\s*:/gi, 'invalid:')
+}
+
+function splitTopLevelSelectors(selectorList: string): string[] {
+  const out: string[] = []
+  let start = 0
+  let parenDepth = 0
+  let bracketDepth = 0
+  let inQuote: string | null = null
+  for (let i = 0; i < selectorList.length; i++) {
+    const ch = selectorList[i]
+    if (inQuote) {
+      if (ch === '\\') {
+        i++
+      } else if (ch === inQuote) {
+        inQuote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      inQuote = ch
+    } else if (ch === '(') {
+      parenDepth++
+    } else if (ch === ')' && parenDepth > 0) {
+      parenDepth--
+    } else if (ch === '[') {
+      bracketDepth++
+    } else if (ch === ']' && bracketDepth > 0) {
+      bracketDepth--
+    } else if (ch === ',' && parenDepth === 0 && bracketDepth === 0) {
+      const part = selectorList.slice(start, i).trim()
+      if (part) out.push(part)
+      start = i + 1
+    }
+  }
+  const tail = selectorList.slice(start).trim()
+  if (tail) out.push(tail)
+  return out
+}
+
+function scopeSelectorList(selectorList: string, scopePrefix: string): string {
+  const scoped = splitTopLevelSelectors(selectorList).map((sel) => {
+    if (sel.startsWith(scopePrefix)) return sel
+    if (/^(?::root|html|body)(?=$|[\s>+~.:[#])/i.test(sel)) {
+      return sel.replace(/^(?::root|html|body)/i, scopePrefix)
+    }
+    return `${scopePrefix} ${sel}`
+  })
+  return scoped.join(', ')
+}
+
+function findMatchingBrace(css: string, openIdx: number): number {
+  let depth = 1
+  let inQuote: string | null = null
+  for (let i = openIdx + 1; i < css.length; i++) {
+    const ch = css[i]
+    if (inQuote) {
+      if (ch === '\\') {
+        i++
+      } else if (ch === inQuote) {
+        inQuote = null
+      }
+      continue
+    }
+    if (ch === '"' || ch === '\'') {
+      inQuote = ch
+    } else if (ch === '{') {
+      depth++
+    } else if (ch === '}') {
+      depth--
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function scopeMermaidCss(rawCss: string, scopeId: string): string {
+  const cleaned = sanitizeCssDeclarations(decodeCssEscapes(rawCss))
+  const safeScopeId = scopeId.replace(/[^a-zA-Z0-9_-]/g, '')
+  if (!safeScopeId) return ''
+  const scopePrefix = `#${safeScopeId}`
+
+  const processBlock = (input: string): string => {
+    let out = ''
+    let i = 0
+    const len = input.length
+    while (i < len) {
+      while (i < len && /\s/.test(input[i])) i++
+      if (i >= len) break
+      if (input[i] === '@') {
+        const atMatch = /^@([a-zA-Z-]+)/.exec(input.slice(i))
+        const atName = atMatch?.[1]?.toLowerCase() ?? ''
+        const nextBrace = input.indexOf('{', i)
+        const nextSemi = input.indexOf(';', i)
+        if (nextSemi !== -1 && (nextBrace === -1 || nextSemi < nextBrace)) {
+          i = nextSemi + 1
+          continue
+        }
+        if (nextBrace === -1) break
+        const closeBrace = findMatchingBrace(input, nextBrace)
+        if (closeBrace === -1) break
+        if (
+          !DROPPED_AT_RULES.has(atName) &&
+          (atName === 'media' || atName === 'supports' || atName === 'container')
+        ) {
+          const prelude = input.slice(i, nextBrace).trim()
+          const inner = processBlock(input.slice(nextBrace + 1, closeBrace))
+          if (inner.trim()) {
+            out += `${prelude}{${inner}}\n`
+          }
+        }
+        i = closeBrace + 1
+        continue
+      }
+      const openBrace = input.indexOf('{', i)
+      if (openBrace === -1) break
+      const closeBrace = findMatchingBrace(input, openBrace)
+      if (closeBrace === -1) break
+      const selectorText = input.slice(i, openBrace).trim()
+      const decls = sanitizeCssDeclarations(input.slice(openBrace + 1, closeBrace)).trim()
+      if (selectorText && decls) {
+        const scopedSel = scopeSelectorList(selectorText, scopePrefix)
+        if (scopedSel) {
+          out += `${scopedSel}{${decls}}\n`
+        }
+      }
+      i = closeBrace + 1
+    }
+    return out
+  }
+
+  return processBlock(cleaned)
+}
 
 function isSafeSvgHref(rawValue: string): boolean {
   const trimmed = rawValue.replace(/[\u0000-\u0020\u007f-\u009f]+/g, '')
   return trimmed.startsWith('#')
 }
 
-function sanitizeSvgNode(node: Node): void {
+function sanitizeSvgNode(node: Node, scopeId: string): void {
   const children = Array.from(node.childNodes)
   for (const child of children) {
     if (child.nodeType === Node.COMMENT_NODE) {
@@ -87,34 +272,39 @@ function sanitizeSvgNode(node: Node): void {
         el.removeAttribute(attr.name)
         continue
       }
-      if (localName === 'href' && !isSafeSvgHref(attr.value)) {
+      if ((localName === 'href' || name === 'xlink:href') && !isSafeSvgHref(attr.value)) {
         el.removeAttribute(attr.name)
         continue
       }
-      if (name === 'style' && /url\s*\(|@import|expression\s*\(|javascript:|vbscript:/i.test(attr.value)) {
-        el.removeAttribute(attr.name)
-        continue
+      if (name === 'style') {
+        const decodedStyle = decodeCssEscapes(attr.value)
+        if (/url\s*\(|@import|expression\s*\(|behavior\s*:|javascript:|vbscript:/i.test(decodedStyle)) {
+          el.removeAttribute(attr.name)
+          continue
+        }
       }
     }
     if (localTag === 'style' && el.textContent) {
-      el.textContent = el.textContent
-        .replace(/@import[^;]*;?/gi, '')
-        .replace(/url\s*\(\s*["']?(?!#)[^)]*\)/gi, 'none')
-        .replace(/(?:javascript|vbscript)\s*:/gi, 'invalid:')
+      const scoped = scopeMermaidCss(el.textContent, scopeId)
+      if (scoped) {
+        el.textContent = scoped
+      } else {
+        el.parentNode?.removeChild(el)
+      }
       continue
     }
-    sanitizeSvgNode(el)
+    sanitizeSvgNode(el, scopeId)
   }
 }
 
-function sanitizeMermaidSvg(svg: string): string {
+function sanitizeMermaidSvg(svg: string, scopeId: string): string {
   if (!svg || typeof DOMParser === 'undefined') return ''
   const parser = new DOMParser()
   const doc = parser.parseFromString(svg, 'image/svg+xml')
   if (doc.querySelector('parsererror')) return ''
   const root = doc.documentElement
   if (!root || (root.localName || root.tagName).toLowerCase() !== 'svg') return ''
-  sanitizeSvgNode(root)
+  sanitizeSvgNode(root, scopeId)
   return new XMLSerializer().serializeToString(root)
 }
 
@@ -129,6 +319,7 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
   const openArtifact = useAppStore((s) => s.openArtifact)
   const theme = useAppStore((s) => s.settings.theme)
   const rawId = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const scopeId = `mmd-scope-${rawId}`
   const [svg, setSvg] = useState<string>('')
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
@@ -168,7 +359,7 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
           })
           const { svg: rendered } = await mermaid.render(renderId, code)
           if (!cancelled) {
-            const cleaned = sanitizeMermaidSvg(rendered)
+            const cleaned = sanitizeMermaidSvg(rendered, scopeId)
             if (cleaned) {
               setSvg(cleaned)
               setError(null)
@@ -192,7 +383,7 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
       clearTimeout(timer)
       document.getElementById(`d${renderId}`)?.remove()
     }
-  }, [code, isDark, rawId, streaming])
+  }, [code, isDark, rawId, scopeId, streaming])
 
   const handleCopy = async () => {
     try {
@@ -252,6 +443,7 @@ const MermaidBlock: React.FC<MermaidBlockProps> = ({ code, streaming }) => {
         </pre>
       ) : svg ? (
         <div
+          id={scopeId}
           className="flex justify-center overflow-x-auto bg-white dark:bg-[#0d1117] p-4 [&_svg]:max-w-full [&_svg]:h-auto"
           dangerouslySetInnerHTML={{ __html: svg }}
         />
@@ -399,19 +591,27 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
       [streaming]
     )
 
+    const cardOccurrence = new Map<string, number>()
+
     return (
       <div className={cn('chatone-prose text-[14px]', className)}>
-        {segments.map((seg, idx) =>
-          seg.type === 'html-card' ? (
-            <InlineHtmlCard
-              key={`card-${idx}`}
-              html={seg.html}
-              label={seg.label}
-              conversationId={conversationId}
-              defaultCollapsed={collapseInlineCards}
-              readOnlyPreview={readOnlyPreview}
-            />
-          ) : (
+        {segments.map((seg, idx) => {
+          if (seg.type === 'html-card') {
+            const sig = hashString(seg.html)
+            const count = cardOccurrence.get(sig) ?? 0
+            cardOccurrence.set(sig, count + 1)
+            return (
+              <InlineHtmlCard
+                key={`card-${sig}-${count}`}
+                html={seg.html}
+                label={seg.label}
+                conversationId={conversationId}
+                defaultCollapsed={collapseInlineCards}
+                readOnlyPreview={readOnlyPreview}
+              />
+            )
+          }
+          return (
             <ReactMarkdown
               key={`md-${idx}`}
               remarkPlugins={[remarkGfm, remarkMath]}
@@ -421,7 +621,7 @@ export const MarkdownRenderer: React.FC<MarkdownRendererProps> = React.memo(
               {seg.content}
             </ReactMarkdown>
           )
-        )}
+        })}
       </div>
     )
   }

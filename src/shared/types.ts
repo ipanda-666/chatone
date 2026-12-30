@@ -438,6 +438,8 @@ export interface ChatStreamRequest {
   settings: ConversationSettings
   globalSystemPrompt?: string
   turnNote?: string
+  assistantName?: string
+  disableLocalMemory?: boolean
   memoryTables?: MemoryTable[]
   webSearchConfig: WebSearchConfig
 }

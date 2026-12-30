@@ -45,6 +45,9 @@ let autoUpdateStartupTimer: NodeJS.Timeout | null = null
 let autoUpdatePollTimer: NodeJS.Timeout | null = null
 let lastAutoUpdateAttemptAt = 0
 let lastShortcutError: string | undefined
+let lastProxySignature: string | null = null
+let lastRegisteredShortcut: string | null = null
+let lastProxyError: string | undefined
 let proxyAuthCredentials: ProxyAuthConfig | null = null
 let activeProxyAgent: ProxyAgent | null = null
 let webdavFetchPatched = false
@@ -556,48 +559,65 @@ function applyRuntimeSettings(settings: AppSettings): void {
   // 0. Sync window background & Windows titleBarOverlay symbol colors with effective theme
   syncWindowThemeAppearance(settings)
 
-  // 1. Apply proxy settings to Electron sessions & Node undici fetch
+  // 1. Apply proxy settings only when changed (avoid tearing down in-flight ProxyAgent on unrelated saves)
   const rawProxy = settings.proxyUrl?.trim() || ''
-  if (rawProxy) {
-    try {
-      const { undiciUri, chromiumRule, auth } = normalizeProxyInput(rawProxy)
-      proxyAuthCredentials = auth
-      updaterManager?.setProxyAuth(auth)
-      replaceGlobalDispatcher(new ProxyAgent(undiciUri))
-      const proxyCfg = { proxyRules: chromiumRule }
-      void session.defaultSession.setProxy(proxyCfg).catch(() => {})
-      void updaterManager?.syncProxySettings(proxyCfg)
-    } catch {
-      // Ignore malformed or unsupported proxy while user edits
+  if (rawProxy !== lastProxySignature) {
+    lastProxySignature = rawProxy
+    if (rawProxy) {
+      try {
+        const { undiciUri, chromiumRule, auth } = normalizeProxyInput(rawProxy)
+        lastProxyError = undefined
+        proxyAuthCredentials = auth
+        updaterManager?.setProxyAuth(auth)
+        replaceGlobalDispatcher(new ProxyAgent(undiciUri))
+        const proxyCfg = { proxyRules: chromiumRule }
+        void session.defaultSession.setProxy(proxyCfg).catch(() => {})
+        void updaterManager?.syncProxySettings(proxyCfg)
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err)
+        lastProxyError = `代理配置无效，已回退系统直连: ${msg}`
+        console.warn('[ChatOne] Invalid proxyUrl, falling back to system proxy:', msg)
+        proxyAuthCredentials = null
+        updaterManager?.setProxyAuth(null)
+        replaceGlobalDispatcher(new EnvHttpProxyAgent())
+        const sysCfg = { mode: 'system' as const }
+        void session.defaultSession.setProxy(sysCfg).catch(() => {})
+        void updaterManager?.syncProxySettings(sysCfg)
+      }
+    } else {
+      lastProxyError = undefined
+      proxyAuthCredentials = null
+      updaterManager?.setProxyAuth(null)
+      replaceGlobalDispatcher(new EnvHttpProxyAgent())
+      const sysCfg = { mode: 'system' as const }
+      void session.defaultSession.setProxy(sysCfg).catch(() => {})
+      void updaterManager?.syncProxySettings(sysCfg)
     }
-  } else {
-    proxyAuthCredentials = null
-    updaterManager?.setProxyAuth(null)
-    replaceGlobalDispatcher(new EnvHttpProxyAgent())
-    const sysCfg = { mode: 'system' as const }
-    void session.defaultSession.setProxy(sysCfg).catch(() => {})
-    void updaterManager?.syncProxySettings(sysCfg)
   }
 
-  // 2. Re-register global shortcut and track conflicts cleanly
-  globalShortcut.unregisterAll()
+  // 2. Re-register global shortcut only when changed and track conflicts cleanly
   const shortcut = settings.globalShortcut?.trim() || 'CommandOrControl+Shift+Space'
-  try {
-    const ok = globalShortcut.register(shortcut, () => {
-      if (!mainWindow || mainWindow.isDestroyed()) {
-        createWindow()
-        return
-      }
-      if (mainWindow.isVisible() && mainWindow.isFocused()) {
-        mainWindow.hide()
-      } else {
-        showOrCreateMainWindow()
-      }
-    })
-    lastShortcutError = ok ? undefined : `快捷键 "${shortcut}" 注册失败（可能已被其他程序占用）`
-  } catch (err) {
-    lastShortcutError = err instanceof Error ? `快捷键无效: ${err.message}` : '快捷键格式无效'
+  if (shortcut !== lastRegisteredShortcut) {
+    globalShortcut.unregisterAll()
+    lastRegisteredShortcut = shortcut
+    try {
+      const ok = globalShortcut.register(shortcut, () => {
+        if (!mainWindow || mainWindow.isDestroyed()) {
+          createWindow()
+          return
+        }
+        if (mainWindow.isVisible() && mainWindow.isFocused()) {
+          mainWindow.hide()
+        } else {
+          showOrCreateMainWindow()
+        }
+      })
+      lastShortcutError = ok ? undefined : `快捷键 "${shortcut}" 注册失败（可能已被其他程序占用）`
+    } catch (err) {
+      lastShortcutError = err instanceof Error ? `快捷键无效: ${err.message}` : '快捷键格式无效'
+    }
   }
+  void lastProxyError
 
   // 3. Keep daily auto-update scheduler & mirror preferences synced
   updaterManager?.setMirrorConfig({
@@ -642,6 +662,16 @@ if (!gotSingleInstanceLock) {
     ])
   }
 
+  function resetQuitCleanupForFailedUpdate(): void {
+    quitCleanupStarted = false
+    isQuitting = false
+    lastRegisteredShortcut = null
+    const currentSettings = store?.getSettings()
+    if (currentSettings) {
+      applyRuntimeSettings(currentSettings)
+    }
+  }
+
   app.whenReady().then(() => {
     electronApp.setAppUserModelId('com.chatone.desktop')
     patchWebdavFetch()
@@ -660,6 +690,7 @@ if (!gotSingleInstanceLock) {
         isQuitting = true
       },
       onPrepareQuitForInstall: () => runQuitCleanup(1800),
+      onResetQuitForFailedInstall: resetQuitCleanupForFailedUpdate,
       onStateChange: (updateState) => {
         if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
           mainWindow.webContents.send(IPC_CHANNELS.UPDATE_EVENT, updateState)
@@ -698,7 +729,19 @@ if (!gotSingleInstanceLock) {
     setTimeout(() => {
       for (const server of servers) {
         if (server.enabled) {
-          void mcpManager?.connectServer(server)
+          try {
+            void mcpManager?.connectServer(server).catch((err) => {
+              console.warn(
+                `[MCP] Auto-connect failed for "${server.name}":`,
+                err instanceof Error ? err.message : err
+              )
+            })
+          } catch (err) {
+            console.warn(
+              `[MCP] Auto-connect threw for "${server.name}":`,
+              err instanceof Error ? err.message : err
+            )
+          }
         }
       }
     }, 300)

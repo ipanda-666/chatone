@@ -367,6 +367,7 @@ export const MemoryTableModal: React.FC<MemoryTableModalProps> = ({ conversation
                         value={renameDraft}
                         onChange={(e) => setRenameDraft(e.target.value)}
                         onKeyDown={(e) => {
+                          if (e.nativeEvent.isComposing || e.keyCode === 229) return
                           if (e.key === 'Enter') {
                             e.preventDefault()
                             handleCommitRename()
@@ -410,6 +411,7 @@ export const MemoryTableModal: React.FC<MemoryTableModalProps> = ({ conversation
                     value={newColName}
                     onChange={(e) => setNewColName(e.target.value)}
                     onKeyDown={(e) => {
+                      if (e.nativeEvent.isComposing || e.keyCode === 229) return
                       if (e.key === 'Enter') {
                         e.preventDefault()
                         handleAddColumn()

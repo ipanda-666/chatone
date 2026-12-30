@@ -412,6 +412,8 @@ function decodeUtf8(bytes: Uint8Array): string {
   return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
 }
 
+const MAX_INFLATED_PRESET_BYTES = 16 * 1024 * 1024
+
 async function inflateZlibBytes(compressed: Uint8Array): Promise<Uint8Array> {
   if (typeof DecompressionStream === 'undefined') {
     throw new Error('当前环境不支持压缩预设卡片解压')
@@ -421,14 +423,56 @@ async function inflateZlibBytes(compressed: Uint8Array): Promise<Uint8Array> {
     copy.set(compressed)
     const ds = new DecompressionStream(format)
     const stream = new Blob([copy]).stream().pipeThrough(ds)
-    const ab = await new Response(stream).arrayBuffer()
-    return new Uint8Array(ab)
+    const reader = stream.getReader()
+    const chunks: Uint8Array[] = []
+    let total = 0
+    try {
+      while (true) {
+        const { done, value } = await reader.read()
+        if (done) break
+        if (!value || value.byteLength === 0) continue
+        total += value.byteLength
+        if (total > MAX_INFLATED_PRESET_BYTES) {
+          await reader.cancel('decompressed size exceeded limit').catch(() => {})
+          throw new Error('压缩预设数据解压后超过 16 MB 安全上限，已中止读取')
+        }
+        chunks.push(value)
+      }
+    } finally {
+      reader.releaseLock()
+    }
+    const out = new Uint8Array(total)
+    let pos = 0
+    for (const chunk of chunks) {
+      out.set(chunk, pos)
+      pos += chunk.byteLength
+    }
+    return out
   }
   try {
     return await tryFormat('deflate')
-  } catch {
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('16 MB')) {
+      throw err
+    }
     return await tryFormat('deflate-raw')
   }
+}
+
+function isRawJsonBytes(bytes: Uint8Array): boolean {
+  let i = 0
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    i = 3
+  }
+  while (i < bytes.length) {
+    const b = bytes[i]
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) {
+      i++
+      continue
+    }
+    return b === 0x7b || b === 0x5b
+  }
+  return false
 }
 
 function decodePresetPayloadText(rawValue: string): string {
@@ -447,12 +491,20 @@ function decodePresetPayloadText(rawValue: string): string {
   return decodeUtf8(outBytes)
 }
 
+function decodePresetPayloadEntry(entry: { bytes: Uint8Array; isUtf8: boolean }): string {
+  if (isRawJsonBytes(entry.bytes)) {
+    return decodeUtf8(entry.bytes).trim()
+  }
+  const text = entry.isUtf8 ? decodeUtf8(entry.bytes) : decodeLatin1(entry.bytes)
+  return decodePresetPayloadText(text)
+}
+
 export async function extractPresetJsonFromPngBytes(bytes: Uint8Array): Promise<string> {
   if (!isPngBytes(bytes)) {
     throw new Error('不是有效的 PNG 图像文件')
   }
 
-  const candidates = new Map<string, string>()
+  const candidates = new Map<string, { bytes: Uint8Array; isUtf8: boolean }>()
   let offset = 8
   while (offset + 12 <= bytes.length) {
     const length = readUint32BE(bytes, offset)
@@ -471,7 +523,7 @@ export async function extractPresetJsonFromPngBytes(bytes: Uint8Array): Promise<
       if (sep > dataStart) {
         const kw = decodeLatin1(bytes.subarray(dataStart, sep)).toLowerCase()
         if (kw === 'ccv3' || kw === 'chara' || kw === 'chatone') {
-          candidates.set(kw, decodeLatin1(bytes.subarray(sep + 1, dataEnd)))
+          candidates.set(kw, { bytes: bytes.slice(sep + 1, dataEnd), isUtf8: false })
         }
       }
     } else if (type === 'zTXt') {
@@ -481,7 +533,7 @@ export async function extractPresetJsonFromPngBytes(bytes: Uint8Array): Promise<
         const method = bytes[sep + 1]
         if (method === 0 && (kw === 'ccv3' || kw === 'chara' || kw === 'chatone')) {
           const inflated = await inflateZlibBytes(bytes.subarray(sep + 2, dataEnd))
-          candidates.set(kw, decodeLatin1(inflated))
+          candidates.set(kw, { bytes: inflated, isUtf8: false })
         }
       }
     } else if (type === 'iTXt') {
@@ -497,10 +549,10 @@ export async function extractPresetJsonFromPngBytes(bytes: Uint8Array): Promise<
           if (compFlag === 1) {
             if (compMethod === 0) {
               const inflated = await inflateZlibBytes(rawSlice)
-              candidates.set(kw, decodeUtf8(inflated))
+              candidates.set(kw, { bytes: inflated, isUtf8: true })
             }
           } else {
-            candidates.set(kw, decodeUtf8(rawSlice))
+            candidates.set(kw, { bytes: rawSlice.slice(), isUtf8: true })
           }
         }
       }
@@ -515,7 +567,7 @@ export async function extractPresetJsonFromPngBytes(bytes: Uint8Array): Promise<
   if (!rawPayload) {
     throw new Error('该 PNG 图片中未嵌入预设卡片数据 (ccv3/chara)')
   }
-  return decodePresetPayloadText(rawPayload)
+  return decodePresetPayloadEntry(rawPayload)
 }
 
 export function parsePlainTextAsPreset(text: string): AssistantPreset {
