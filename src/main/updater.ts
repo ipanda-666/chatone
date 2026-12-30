@@ -8,10 +8,15 @@ import { app, autoUpdater as electronNativeAutoUpdater, session, shell } from 'e
 import { autoUpdater, CancellationToken } from 'electron-updater'
 import type { AppUpdateState } from '@shared/types'
 import {
+  buildAssetDownloadCandidates,
+  buildLatestApiCandidates,
   compareSemver,
+  getMirrorHostnames,
   GITHUB_LATEST_API,
   GITHUB_RELEASES_PAGE,
   isTrustedReleaseDownloadUrl,
+  isTrustedReleaseOrMirrorUrl,
+  normalizeMirrorList,
   parseSha256Sums,
   pickMatchingAssetHash,
   stripReleaseNotes,
@@ -64,8 +69,10 @@ function safeDecodeFileName(parsed: URL, fallbackName: string): string {
 
 async function fetchTrustedWithRedirects(
   initialUrl: string,
-  opts: { signal?: AbortSignal; userAgent: string }
+  opts: { signal?: AbortSignal; userAgent: string; mirrorPrefixes?: string[]; accept?: string }
 ): Promise<{ response: Response; finalUrl: URL }> {
+  const mirrors = opts.mirrorPrefixes ?? []
+  const isAllowed = (u: string) => isTrustedReleaseOrMirrorUrl(u, mirrors)
   let currentUrl = initialUrl.trim()
   for (let hop = 0; hop <= MAX_FALLBACK_REDIRECTS; hop++) {
     let parsed: URL
@@ -74,12 +81,15 @@ async function fetchTrustedWithRedirects(
     } catch {
       throw new Error('更新下载地址无效')
     }
-    if (!isTrustedReleaseDownloadUrl(parsed.toString())) {
+    if (!isAllowed(parsed.toString())) {
       throw new Error('出于安全限制，已阻止访问非受信的更新下载源')
     }
 
+    const headers: Record<string, string> = { 'User-Agent': opts.userAgent }
+    if (opts.accept) headers.Accept = opts.accept
+
     const res = await fetch(parsed.toString(), {
-      headers: { 'User-Agent': opts.userAgent },
+      headers,
       redirect: 'manual',
       signal: opts.signal
     })
@@ -99,7 +109,7 @@ async function fetchTrustedWithRedirects(
       } catch {
         throw new Error('更新下载重定向地址无效')
       }
-      if (!isTrustedReleaseDownloadUrl(nextUrl.toString())) {
+      if (!isAllowed(nextUrl.toString())) {
         throw new Error('出于安全限制，已阻止重定向到非受信的更新下载源')
       }
       currentUrl = nextUrl.toString()
@@ -190,6 +200,8 @@ export class AppUpdaterManager {
   private sha256SumsUrl: string | null = null
   private expectedAssetName: string | null = null
   private expectedSha256: string | null = null
+  private mirrorEnabled = true
+  private mirrorUrls: string[] = []
   private proxyAuth: ProxyAuthConfig | null = null
   private lastSuccessfulCheckAt = 0
   private lastKnownVersion: string | undefined
@@ -292,6 +304,15 @@ export class AppUpdaterManager {
 
   setProxyAuth(auth: ProxyAuthConfig | null): void {
     this.proxyAuth = auth
+  }
+
+  setMirrorConfig(cfg: { enabled?: boolean; urls?: string[] }): void {
+    this.mirrorEnabled = cfg.enabled !== false
+    this.mirrorUrls = normalizeMirrorList(cfg.urls ?? [])
+  }
+
+  private hasActiveMirrors(): boolean {
+    return this.mirrorEnabled && getMirrorHostnames(this.mirrorUrls).length > 0
   }
 
   private canUseNativeUpdater(): boolean {
@@ -426,37 +447,71 @@ export class AppUpdaterManager {
   }
 
   private async checkViaGitHubApi(): Promise<AppUpdateState> {
-    const res = await fetch(GITHUB_LATEST_API, {
-      headers: {
-        Accept: 'application/vnd.github+json',
-        'User-Agent': `ChatOne/${app.getVersion()}`
-      },
-      signal: AbortSignal.timeout(15000)
-    })
+    const candidates = buildLatestApiCandidates(this.mirrorUrls, this.mirrorEnabled)
+    const activeMirrors = this.mirrorEnabled ? this.mirrorUrls : []
+    let release: GitHubReleaseResponse | null = null
+    let usedSource = 'GitHub 原站'
+    let lastErr: unknown = null
 
-    if (res.status === 404) {
-      this.sha256SumsUrl = null
-      this.expectedAssetName = null
-      this.expectedSha256 = null
-      this.recordCheckSuccess(app.getVersion())
-      return this.updateState({
-        stage: 'up-to-date',
-        latestVersion: app.getVersion(),
-        releaseUrl: GITHUB_RELEASES_PAGE,
-        mode: 'github-release',
-        canInstallInApp: false,
-        error: undefined,
-        checkedAt: this.lastSuccessfulCheckAt
-      })
+    for (const candidate of candidates) {
+      try {
+        const timeoutMs = candidate.isMirror ? 10000 : 15000
+        const { response: res } = await fetchTrustedWithRedirects(candidate.url, {
+          accept: 'application/vnd.github+json',
+          userAgent: `ChatOne/${app.getVersion()}`,
+          mirrorPrefixes: activeMirrors,
+          signal: AbortSignal.timeout(timeoutMs)
+        })
+
+        if (res.status === 404) {
+          await res.body?.cancel().catch(() => {})
+          if (candidate.isMirror) {
+            throw new Error(`${candidate.source} 返回 HTTP 404`)
+          }
+          this.sha256SumsUrl = null
+          this.expectedAssetName = null
+          this.expectedSha256 = null
+          this.recordCheckSuccess(app.getVersion())
+          return this.updateState({
+            stage: 'up-to-date',
+            latestVersion: app.getVersion(),
+            releaseUrl: GITHUB_RELEASES_PAGE,
+            mode: 'github-release',
+            source: candidate.source,
+            canInstallInApp: false,
+            error: undefined,
+            checkedAt: this.lastSuccessfulCheckAt
+          })
+        }
+
+        if (!res.ok) {
+          await res.body?.cancel().catch(() => {})
+          throw new Error(`检查更新失败: ${candidate.source} HTTP ${res.status}`)
+        }
+
+        const parsed = (await res.json()) as GitHubReleaseResponse
+        if (!parsed || typeof parsed !== 'object' || (!parsed.tag_name && !parsed.name && !Array.isArray(parsed.assets))) {
+          throw new Error(`${candidate.source} 返回了无效的发布信息`)
+        }
+        release = parsed
+        usedSource = candidate.source
+        break
+      } catch (err) {
+        lastErr = err
+      }
     }
 
-    if (!res.ok) {
-      throw new Error(`检查更新失败: GitHub API HTTP ${res.status}`)
+    if (!release) {
+      throw lastErr instanceof Error ? lastErr : new Error('检查更新失败: 无法连接更新源或 GitHub API')
     }
 
-    const release = (await res.json()) as GitHubReleaseResponse
     const rawTag = (release.tag_name || release.name || '').trim()
     const latestVersion = rawTag.replace(/^v/i, '')
+    const trustedReleaseUrl =
+      release.html_url && isTrustedReleaseDownloadUrl(release.html_url)
+        ? release.html_url
+        : GITHUB_RELEASES_PAGE
+
     if (!latestVersion) {
       this.sha256SumsUrl = null
       this.expectedAssetName = null
@@ -465,8 +520,9 @@ export class AppUpdaterManager {
       return this.updateState({
         stage: 'up-to-date',
         latestVersion: app.getVersion(),
-        releaseUrl: release.html_url || GITHUB_RELEASES_PAGE,
+        releaseUrl: trustedReleaseUrl,
         mode: 'github-release',
+        source: usedSource,
         canInstallInApp: false,
         error: undefined,
         checkedAt: this.lastSuccessfulCheckAt
@@ -495,9 +551,10 @@ export class AppUpdaterManager {
       stage: hasNewer ? 'available' : 'up-to-date',
       latestVersion,
       releaseNotes: stripReleaseNotes(release.body),
-      releaseUrl: release.html_url || GITHUB_RELEASES_PAGE,
+      releaseUrl: trustedReleaseUrl,
       downloadUrl: trustedDownloadUrl,
       mode: 'github-release',
+      source: usedSource,
       canInstallInApp: false,
       progressPercent: undefined,
       error: undefined,
@@ -538,10 +595,31 @@ export class AppUpdaterManager {
       }
 
       try {
+        if (this.hasActiveMirrors()) {
+          // Prefer configured mirrors first, then fall back to native updater or GitHub API
+          try {
+            return await this.checkViaGitHubApi()
+          } catch (mirrorErr) {
+            if (this.canUseNativeUpdater()) {
+              try {
+                const res = await autoUpdater.checkForUpdates()
+                if (res) {
+                  this.updateState({ source: 'GitHub 原站' })
+                  return this.getState()
+                }
+              } catch {
+                throw mirrorErr
+              }
+            }
+            throw mirrorErr
+          }
+        }
+
         if (this.canUseNativeUpdater()) {
           try {
             const res = await autoUpdater.checkForUpdates()
             if (res) {
+              this.updateState({ source: 'GitHub 原站' })
               return this.getState()
             }
           } catch (nativeErr) {
@@ -584,10 +662,28 @@ export class AppUpdaterManager {
     const gen = ++this.downloadGeneration
     const promise = (async () => {
       if (this.state.mode === 'electron-updater' && this.canUseNativeUpdater()) {
+        // If user enabled mirrors after an earlier electron-updater check, route via mirror-first fallback download
+        if (this.hasActiveMirrors()) {
+          try {
+            const ghState = await this.checkViaGitHubApi()
+            if (gen !== this.downloadGeneration) {
+              return this.getState()
+            }
+            if (ghState.stage === 'available' && ghState.downloadUrl) {
+              return await this.downloadViaFallbackUrl(ghState.downloadUrl, gen)
+            }
+            if (ghState.stage === 'up-to-date') {
+              return ghState
+            }
+          } catch {
+            // Fall through to native electron-updater if mirror-first lookup fails
+          }
+        }
         const token = new CancellationToken()
         this.nativeCancellationToken = token
         this.updateState({
           stage: 'downloading',
+          source: 'GitHub 原站',
           progressPercent: 0,
           error: undefined
         })
@@ -667,22 +763,41 @@ export class AppUpdaterManager {
     if (!this.sha256SumsUrl || !isTrustedReleaseDownloadUrl(this.sha256SumsUrl)) {
       throw new Error('未找到发布版本的 SHA256SUMS.txt 校验文件，出于安全考虑已中止下载，请前往 GitHub 发布页手动核验')
     }
-    const { response } = await fetchTrustedWithRedirects(this.sha256SumsUrl, {
-      signal,
-      userAgent: `ChatOne/${app.getVersion()}`
-    })
-    if (!response.ok) {
-      await response.body?.cancel().catch(() => {})
-      throw new Error(`下载 SHA256SUMS.txt 校验文件失败: HTTP ${response.status}`)
+    const activeMirrors = this.mirrorEnabled ? this.mirrorUrls : []
+    // Always try GitHub official origin first for SHA256SUMS.txt integrity, falling back to mirror if blocked
+    const candidates = buildAssetDownloadCandidates(
+      this.sha256SumsUrl,
+      activeMirrors,
+      this.mirrorEnabled,
+      true
+    )
+    let lastErr: unknown = null
+    for (const candidate of candidates) {
+      try {
+        const { response } = await fetchTrustedWithRedirects(candidate.url, {
+          signal,
+          mirrorPrefixes: activeMirrors,
+          accept: 'text/plain',
+          userAgent: `ChatOne/${app.getVersion()}`
+        })
+        if (!response.ok) {
+          await response.body?.cancel().catch(() => {})
+          throw new Error(`下载 SHA256SUMS.txt 校验文件失败 (${candidate.source}): HTTP ${response.status}`)
+        }
+        const sumsText = await response.text()
+        const sums = parseSha256Sums(sumsText)
+        const matched = pickMatchingAssetHash(sums, assetFileName)
+        if (!matched) {
+          throw new Error(`SHA256SUMS.txt 中未找到 ${assetFileName} 的校验哈希，已中止下载，请前往 GitHub 发布页手动核验`)
+        }
+        this.expectedSha256 = matched
+        return matched
+      } catch (err) {
+        if (signal.aborted) throw err
+        lastErr = err
+      }
     }
-    const sumsText = await response.text()
-    const sums = parseSha256Sums(sumsText)
-    const matched = pickMatchingAssetHash(sums, assetFileName)
-    if (!matched) {
-      throw new Error(`SHA256SUMS.txt 中未找到 ${assetFileName} 的校验哈希，已中止下载，请前往 GitHub 发布页手动核验`)
-    }
-    this.expectedSha256 = matched
-    return matched
+    throw lastErr instanceof Error ? lastErr : new Error('下载 SHA256SUMS.txt 校验文件失败')
   }
 
   private async downloadViaFallbackUrl(
@@ -713,6 +828,14 @@ export class AppUpdaterManager {
     const destPath = join(downloadsDir, safeName)
     const tmpPath = `${destPath}.${gen}.download`
 
+    const activeMirrors = this.mirrorEnabled ? this.mirrorUrls : []
+    const downloadCandidates = buildAssetDownloadCandidates(
+      parsed.toString(),
+      activeMirrors,
+      this.mirrorEnabled,
+      false
+    )
+
     this.updateState({
       stage: 'downloading',
       progressPercent: 0,
@@ -725,52 +848,79 @@ export class AppUpdaterManager {
         return this.getState()
       }
 
-      const { response: res } = await fetchTrustedWithRedirects(parsed.toString(), {
-        signal: ctrl.signal,
-        userAgent: `ChatOne/${app.getVersion()}`
-      })
-      if (!res.ok || !res.body) {
-        await res.body?.cancel().catch(() => {})
-        throw new Error(`下载更新失败: HTTP ${res.status}`)
-      }
-      const totalBytes = Number(res.headers.get('content-length') || 0)
-      let receivedBytes = 0
-      let lastPct = -1
-      const hasher = createHash('sha256')
-
-      const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
-      nodeStream.on('data', (chunk: Buffer) => {
-        if (gen !== this.downloadGeneration) return
-        hasher.update(chunk)
-        receivedBytes += chunk.byteLength
-        if (totalBytes > 0) {
-          const pct = Math.max(0, Math.min(99, Math.round((receivedBytes / totalBytes) * 100)))
-          if (pct !== lastPct) {
-            lastPct = pct
-            this.updateState({ stage: 'downloading', progressPercent: pct })
-          }
+      let lastErr: unknown = null
+      for (const candidate of downloadCandidates) {
+        if (gen !== this.downloadGeneration || ctrl.signal.aborted) {
+          return this.getState()
         }
-      })
-
-      await pipeline(nodeStream, createWriteStream(tmpPath), { signal: ctrl.signal })
-      if (gen !== this.downloadGeneration || ctrl.signal.aborted) {
         await unlink(tmpPath).catch(() => {})
-        return this.getState()
+        this.updateState({
+          stage: 'downloading',
+          source: candidate.source,
+          progressPercent: 0,
+          error: undefined
+        })
+        try {
+          const { response: res } = await fetchTrustedWithRedirects(candidate.url, {
+            signal: ctrl.signal,
+            mirrorPrefixes: activeMirrors,
+            userAgent: `ChatOne/${app.getVersion()}`
+          })
+          if (!res.ok || !res.body) {
+            await res.body?.cancel().catch(() => {})
+            throw new Error(`下载更新失败 (${candidate.source}): HTTP ${res.status}`)
+          }
+          const totalBytes = Number(res.headers.get('content-length') || 0)
+          let receivedBytes = 0
+          let lastPct = -1
+          const hasher = createHash('sha256')
+
+          const nodeStream = Readable.fromWeb(res.body as unknown as import('node:stream/web').ReadableStream)
+          nodeStream.on('data', (chunk: Buffer) => {
+            if (gen !== this.downloadGeneration) return
+            hasher.update(chunk)
+            receivedBytes += chunk.byteLength
+            if (totalBytes > 0) {
+              const pct = Math.max(0, Math.min(99, Math.round((receivedBytes / totalBytes) * 100)))
+              if (pct !== lastPct) {
+                lastPct = pct
+                this.updateState({ stage: 'downloading', progressPercent: pct })
+              }
+            }
+          })
+
+          await pipeline(nodeStream, createWriteStream(tmpPath), { signal: ctrl.signal })
+          if (gen !== this.downloadGeneration || ctrl.signal.aborted) {
+            await unlink(tmpPath).catch(() => {})
+            return this.getState()
+          }
+
+          const actualHash = hasher.digest('hex').toLowerCase()
+          if (actualHash !== expectedHash.toLowerCase()) {
+            throw new Error(`更新包 SHA-256 校验失败 (${candidate.source})`)
+          }
+
+          renameSync(tmpPath, destPath)
+          this.fallbackDownloadedPath = destPath
+
+          return this.updateState({
+            stage: 'downloaded',
+            source: candidate.source,
+            progressPercent: 100,
+            error: undefined
+          })
+        } catch (candidateErr) {
+          await unlink(tmpPath).catch(() => {})
+          if (gen !== this.downloadGeneration || ctrl.signal.aborted) {
+            return this.getState()
+          }
+          lastErr = candidateErr
+        }
       }
 
-      const actualHash = hasher.digest('hex').toLowerCase()
-      if (actualHash !== expectedHash.toLowerCase()) {
-        throw new Error('更新包 SHA-256 校验失败，已自动删除临时文件，请前往 GitHub 发布页核验')
-      }
-
-      renameSync(tmpPath, destPath)
-      this.fallbackDownloadedPath = destPath
-
-      return this.updateState({
-        stage: 'downloaded',
-        progressPercent: 100,
-        error: undefined
-      })
+      throw lastErr instanceof Error
+        ? lastErr
+        : new Error('所有更新下载源均失败，请检查网络或前往 GitHub 发布页手动下载')
     } catch (err) {
       await unlink(tmpPath).catch(() => {})
       if (gen !== this.downloadGeneration || ctrl.signal.aborted) {

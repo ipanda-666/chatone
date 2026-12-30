@@ -14,6 +14,7 @@ body:
       options:
         - Windows
         - Android
+        - Web / PWA
         - macOS
         - Linux
     validations:
@@ -22,7 +23,7 @@ body:
     id: version
     attributes:
       label: 应用版本 / App Version
-      placeholder: 例如 v1.0.0（可在「设置 -> 通用」底部查看）
+      placeholder: 例如 v1.0.2（可在「设置 → 通用与快捷键」，网页/移动端为「通用与关于」底部查看）
     validations:
       required: true
   - type: textarea

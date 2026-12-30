@@ -67,6 +67,7 @@ public class ChatOneNativePlugin extends Plugin {
     private static final long MAX_APK_DOWNLOAD_BYTES = 300L * 1024 * 1024;
     private static final int MAX_REDIRECTS = 5;
     private static final int MAX_ERROR_BODY_CHARS = 8192;
+    private static final int MAX_MIRROR_HOSTS = 10;
 
     private static final Set<String> ALLOWED_APK_HOSTS = new HashSet<>(Arrays.asList(
         "github.com",
@@ -248,7 +249,67 @@ public class ChatOneNativePlugin extends Plugin {
         return b.build();
     }
 
-    private HttpUrl validateApkUrl(String rawUrl) {
+    private static boolean isDisallowedMirrorHost(String rawHost) {
+        if (rawHost == null) return true;
+        String host = rawHost.trim().toLowerCase(Locale.ROOT);
+        if (host.startsWith("[") && host.endsWith("]")) {
+            host = host.substring(1, host.length() - 1);
+        }
+        if (host.isEmpty() || host.contains(" ") || host.contains("/") || host.contains("@") || host.contains("\\")) {
+            return true;
+        }
+        if ("localhost".equals(host)
+            || "::1".equals(host)
+            || "::".equals(host)
+            || "0.0.0.0".equals(host)
+            || host.startsWith("127.")
+            || host.startsWith("10.")
+            || host.startsWith("192.168.")
+            || host.startsWith("169.254.")
+            || ((host.startsWith("fc") || host.startsWith("fd")) && host.contains(":"))
+            || host.startsWith("fe80:")
+            || host.matches("^172\\.(1[6-9]|2\\d|3[0-1])\\..*")) {
+            return true;
+        }
+        java.util.regex.Matcher mappedHex = java.util.regex.Pattern
+            .compile("^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$")
+            .matcher(host);
+        if (mappedHex.matches()) {
+            int hi = Integer.parseInt(mappedHex.group(1), 16);
+            int lo = Integer.parseInt(mappedHex.group(2), 16);
+            String ipv4 = ((hi >> 8) & 0xff) + "." + (hi & 0xff) + "." + ((lo >> 8) & 0xff) + "." + (lo & 0xff);
+            return isDisallowedMirrorHost(ipv4);
+        }
+        if (host.startsWith("::ffff:")) {
+            return isDisallowedMirrorHost(host.substring("::ffff:".length()));
+        }
+        return false;
+    }
+
+    private Set<String> parseAllowedMirrorHosts(JSArray arr) {
+        Set<String> out = new HashSet<>();
+        if (arr == null || arr.length() == 0) return out;
+        for (int i = 0; i < arr.length() && out.size() < MAX_MIRROR_HOSTS; i++) {
+            try {
+                String raw = arr.getString(i);
+                if (raw == null) continue;
+                String candidate = raw.trim().toLowerCase(Locale.ROOT);
+                if (candidate.isEmpty()) continue;
+                HttpUrl parsed = candidate.startsWith("https://")
+                    ? HttpUrl.parse(candidate)
+                    : HttpUrl.parse("https://" + candidate);
+                if (parsed == null || !"https".equalsIgnoreCase(parsed.scheme())) continue;
+                if (!parsed.username().isEmpty() || !parsed.password().isEmpty()) continue;
+                String host = parsed.host().toLowerCase(Locale.ROOT);
+                if (!isDisallowedMirrorHost(host) && !ALLOWED_APK_HOSTS.contains(host)) {
+                    out.add(host);
+                }
+            } catch (Exception ignored) {}
+        }
+        return out;
+    }
+
+    private HttpUrl validateApkUrl(String rawUrl, Set<String> extraAllowedHosts) {
         if (rawUrl == null || rawUrl.trim().isEmpty()) {
             throw new IllegalArgumentException("APK 下载地址为空");
         }
@@ -259,8 +320,13 @@ public class ChatOneNativePlugin extends Plugin {
         if (!"https".equalsIgnoreCase(parsed.scheme())) {
             throw new SecurityException("仅允许通过 HTTPS 下载 APK 更新包");
         }
+        if (!parsed.username().isEmpty() || !parsed.password().isEmpty()) {
+            throw new SecurityException("APK 下载地址不允许包含认证信息");
+        }
         String host = parsed.host().toLowerCase(Locale.ROOT);
-        if (!ALLOWED_APK_HOSTS.contains(host)) {
+        boolean allowed = ALLOWED_APK_HOSTS.contains(host)
+            || (extraAllowedHosts != null && extraAllowedHosts.contains(host));
+        if (!allowed) {
             throw new SecurityException("拒绝从非白名单域名下载 APK: " + host);
         }
         return parsed;
@@ -946,8 +1012,9 @@ public class ChatOneNativePlugin extends Plugin {
     public void downloadApk(final PluginCall call) {
         final HttpUrl initialUrl;
         final String expectedSha256;
+        final Set<String> allowedMirrorHosts = parseAllowedMirrorHosts(call.getArray("allowedMirrorHosts"));
         try {
-            initialUrl = validateApkUrl(call.getString("url"));
+            initialUrl = validateApkUrl(call.getString("url"), allowedMirrorHosts);
             expectedSha256 = normalizeSha256(call.getString("expectedSha256"));
         } catch (Exception ex) {
             call.reject(ex.getMessage() != null ? ex.getMessage() : "APK 下载参数无效", ex);
@@ -999,7 +1066,7 @@ public class ChatOneNativePlugin extends Plugin {
                         if (task.cancelled.get() || destroyed.get()) {
                             throw new InterruptedException("Download cancelled");
                         }
-                        validateApkUrl(currentUrl.toString());
+                        validateApkUrl(currentUrl.toString(), allowedMirrorHosts);
                         Request req = new Request.Builder()
                             .url(currentUrl)
                             .header("User-Agent", "ChatOne-Android")
@@ -1028,7 +1095,7 @@ public class ChatOneNativePlugin extends Plugin {
                         if (resolved == null) {
                             throw new SecurityException("无效的重定向地址");
                         }
-                        currentUrl = validateApkUrl(resolved.toString());
+                        currentUrl = validateApkUrl(resolved.toString(), allowedMirrorHosts);
                     }
 
                     if (resp == null || !resp.isSuccessful() || resp.body() == null) {

@@ -599,7 +599,11 @@ function applyRuntimeSettings(settings: AppSettings): void {
     lastShortcutError = err instanceof Error ? `快捷键无效: ${err.message}` : '快捷键格式无效'
   }
 
-  // 3. Keep daily auto-update scheduler synced with user preference
+  // 3. Keep daily auto-update scheduler & mirror preferences synced
+  updaterManager?.setMirrorConfig({
+    enabled: settings.updateMirrorEnabled !== false,
+    urls: settings.updateMirrorUrls ?? []
+  })
   syncAutoUpdateScheduler(settings)
 }
 

@@ -1,5 +1,8 @@
 blank_issues_enabled: true
 contact_links:
+  - name: 直接打开网页版（免安装）
+    url: https://ipanda-666.github.io/chatone/
+    about: 浏览器打开即用，支持电脑与手机
   - name: 查看最新发布版本 / Download Releases
-    url: https://github.com/ipanda-666/chatone/releases
-    about: 下载 Windows、macOS、Linux 与 Android 最新安装包
+    url: https://github.com/ipanda-666/chatone/releases/latest
+    about: 下载 Windows、Android、Linux、Web 离线包与后续 macOS 安装包

@@ -1,7 +1,7 @@
 {
   "name": "ChatOne",
   "short_name": "ChatOne",
-  "description": "跨平台多模型 AI 对话与效率工作台，支持多协议模型、本地知识库、MCP 工具与 WebDAV 备份。",
+  "description": "多模型 AI 聊天与工作台，打开即用，支持知识库、MCP 工具与备份同步，数据存本地。",
   "lang": "zh-CN",
   "dir": "ltr",
   "start_url": "./",

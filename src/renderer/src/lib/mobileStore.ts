@@ -5,6 +5,7 @@ import {
   BUILTIN_SNIPPETS,
   DEFAULT_APP_SETTINGS
 } from '@shared/presets'
+import { normalizeMirrorList } from '@shared/updater'
 import type {
   AppSettings,
   AppStateSnapshot,
@@ -283,6 +284,14 @@ export function mergeMobileSettings(partial?: Partial<AppSettings> | null): AppS
   return {
     ...DEFAULT_APP_SETTINGS,
     ...src,
+    updateMirrorEnabled:
+      typeof src.updateMirrorEnabled === 'boolean'
+        ? src.updateMirrorEnabled
+        : DEFAULT_APP_SETTINGS.updateMirrorEnabled,
+    updateMirrorUrls:
+      src.updateMirrorUrls !== undefined
+        ? normalizeMirrorList(src.updateMirrorUrls)
+        : DEFAULT_APP_SETTINGS.updateMirrorUrls,
     webSearch: {
       ...DEFAULT_APP_SETTINGS.webSearch,
       ...(isPlainObject(src.webSearch) ? src.webSearch : {})

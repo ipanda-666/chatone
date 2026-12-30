@@ -35,7 +35,12 @@ import type {
   WebDAVConfig,
   WebSearchConfig
 } from '@shared/types'
-import { GITHUB_RELEASES_PAGE } from '@shared/updater'
+import {
+  GITHUB_RELEASES_PAGE,
+  MAX_UPDATE_MIRROR_URLS,
+  normalizeMirrorList,
+  parseMirrorUrlsInput
+} from '@shared/updater'
 import { useAppStore } from '@/store/useAppStore'
 import { getBridge, isDesktopRuntime } from '@/lib/bridge'
 import { getRuntimeKind, isStandalonePwa, isWebRuntime } from '@/lib/runtime'
@@ -52,6 +57,19 @@ function formatBytes(bytes: number): string {
     idx++
   }
   return `${val >= 10 || idx === 0 ? Math.round(val) : val.toFixed(1)} ${units[idx]}`
+}
+
+function formatUpdateModeLabel(mode?: string): string {
+  switch (mode) {
+    case 'electron-updater':
+      return '应用内自动更新'
+    case 'github-release':
+      return 'GitHub 直链下载'
+    case 'android-apk':
+      return 'Android 应用内更新'
+    default:
+      return mode || ''
+  }
 }
 
 function getProviderFingerprint(p: ProviderConfig | null): string {
@@ -131,6 +149,9 @@ export function SettingsView() {
   const [proxyDraft, setProxyDraft] = useState(settings.proxyUrl || '')
   const [tavilyKeyDraft, setTavilyKeyDraft] = useState(settings.webSearch.tavilyApiKey || '')
   const [searxngUrlDraft, setSearxngUrlDraft] = useState(settings.webSearch.searxngUrl || '')
+  const [mirrorUrlsDraft, setMirrorUrlsDraft] = useState(() =>
+    (settings.updateMirrorUrls ?? []).join('\n')
+  )
 
   // Backup & Sync states
   const [includeSecrets, setIncludeSecrets] = useState(false)
@@ -163,6 +184,9 @@ export function SettingsView() {
   const tavilyFocusedRef = useRef(false)
   const searxngFocusedRef = useRef(false)
   const webdavFocusedRef = useRef(false)
+  const mirrorUrlsFocusedRef = useRef(false)
+  const mirrorUrlsDraftRef = useRef(mirrorUrlsDraft)
+  mirrorUrlsDraftRef.current = mirrorUrlsDraft
   const providerDraftRef = useRef<ProviderConfig | null>(null)
   const webdavDraftRef = useRef<WebDAVConfig>({
     url: 'https://dav.jianguoyun.com/dav/',
@@ -230,6 +254,11 @@ export function SettingsView() {
     if (!searxngFocusedRef.current) setSearxngUrlDraft(settings.webSearch.searxngUrl || '')
   }, [settings.webSearch.searxngUrl])
 
+  const normalizedMirrorKey = normalizeMirrorList(settings.updateMirrorUrls ?? []).join('\n')
+  useEffect(() => {
+    if (!mirrorUrlsFocusedRef.current) setMirrorUrlsDraft(normalizedMirrorKey)
+  }, [normalizedMirrorKey])
+
   const webdavConfig: WebDAVConfig = settings.webdav ?? {
     url: 'https://dav.jianguoyun.com/dav/',
     username: '',
@@ -264,6 +293,11 @@ export function SettingsView() {
       clearTimeout(settingsSaveTimerRef.current)
       settingsSaveTimerRef.current = null
       void updateSettingsRef.current({ webdav: webdavDraftRef.current }).catch(() => {})
+    }
+    if (mirrorUrlsFocusedRef.current) {
+      mirrorUrlsFocusedRef.current = false
+      const parsed = parseMirrorUrlsInput(mirrorUrlsDraftRef.current)
+      void updateSettingsRef.current({ updateMirrorUrls: parsed }).catch(() => {})
     }
   }
 
@@ -1565,11 +1599,64 @@ export function SettingsView() {
                     />
                   </label>
 
+                  <div className="mt-3 space-y-2.5 rounded-xl border border-zinc-200 p-3 text-xs dark:border-zinc-800">
+                    <label className="flex cursor-pointer items-center justify-between gap-3">
+                      <div>
+                        <div className="font-medium">优先使用镜像加速更新（失败自动回退 GitHub 原站）</div>
+                        <div className="text-[11px] text-zinc-500">
+                          开启后先尝试下方自填的 HTTPS 镜像前缀，失败或校验不通过时自动回退至 GitHub 官方地址
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={settings.updateMirrorEnabled !== false}
+                        onChange={(e) =>
+                          void updateSettings({ updateMirrorEnabled: e.target.checked }).catch(() => {})
+                        }
+                        className="h-4 w-4 shrink-0 rounded accent-teal-600"
+                      />
+                    </label>
+
+                    <div className={cn(settings.updateMirrorEnabled === false && 'opacity-60')}>
+                      <label className="mb-1 block text-[11px] font-medium text-zinc-500">
+                        HTTPS 镜像前缀（每行一个，最多 {MAX_UPDATE_MIRROR_URLS} 个）
+                      </label>
+                      <textarea
+                        rows={3}
+                        value={mirrorUrlsDraft}
+                        onFocus={() => {
+                          mirrorUrlsFocusedRef.current = true
+                        }}
+                        onChange={(e) => setMirrorUrlsDraft(e.target.value)}
+                        onBlur={() => {
+                          mirrorUrlsFocusedRef.current = false
+                          const parsed = parseMirrorUrlsInput(mirrorUrlsDraft)
+                          setMirrorUrlsDraft(parsed.join('\n'))
+                          void updateSettings({ updateMirrorUrls: parsed }).catch(() => {})
+                        }}
+                        placeholder={'https://你的域名/\nhttps://mirror.example.com/'}
+                        className="w-full rounded-lg border border-zinc-200 bg-zinc-50 px-3 py-2 font-mono text-[11px] leading-relaxed outline-none focus:border-teal-500 dark:border-zinc-700 dark:bg-zinc-800"
+                      />
+                      <div className="mt-1 flex flex-wrap items-center justify-between gap-2 text-[11px] text-zinc-500">
+                        <span>
+                          已生效：{normalizeMirrorList(settings.updateMirrorUrls ?? []).length} 个有效 HTTPS 镜像前缀
+                        </span>
+                        <span className="font-mono text-[10px] text-zinc-400">
+                          自建模板：scripts/cf-update-mirror-worker.js
+                        </span>
+                      </div>
+                      <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                        安全说明：仅允许公网 HTTPS 前缀（自动过滤 HTTP / 内网地址 / 认证信息）。校验文件 SHA256SUMS.txt 优先从 GitHub 原站获取；安装包均强校验 SHA-256，Android 端额外校验包名与固定签名证书，防止镜像调包。
+                      </p>
+                    </div>
+                  </div>
+
                   <div className="mt-3 space-y-3 text-xs">
                     {appUpdate.checkedAt && (
                       <div className="text-[11px] text-zinc-400">
                         上次检查：{formatTime(appUpdate.checkedAt)}
-                        {appUpdate.mode ? ` · 通道：${appUpdate.mode}` : ''}
+                        {appUpdate.mode ? ` · 方式：${formatUpdateModeLabel(appUpdate.mode)}` : ''}
+                        {appUpdate.source ? ` · 来源：${appUpdate.source}` : ''}
                       </div>
                     )}
 
@@ -1578,6 +1665,7 @@ export function SettingsView() {
                         <Check className="h-4 w-4 shrink-0" />
                         <span>
                           当前已是最新版本 (v{appUpdate.latestVersion || appUpdate.currentVersion})
+                          {appUpdate.source ? ` · ${appUpdate.source}` : ''}
                         </span>
                       </div>
                     )}
@@ -1592,6 +1680,7 @@ export function SettingsView() {
                             发现新版本 v{appUpdate.latestVersion}
                           </div>
                           <span className="text-[11px] text-amber-700 dark:text-amber-300">
+                            {appUpdate.source ? `${appUpdate.source} · ` : ''}
                             {appUpdate.stage === 'downloaded'
                               ? '安装包已就绪'
                               : appUpdate.stage === 'downloading'

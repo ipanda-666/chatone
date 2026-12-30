@@ -11,6 +11,7 @@ import {
   BUILTIN_SNIPPETS,
   DEFAULT_APP_SETTINGS
 } from '@shared/presets'
+import { normalizeMirrorList } from '@shared/updater'
 import type {
   AppSettings,
   AppStateSnapshot,
@@ -228,6 +229,13 @@ function mergeSettings(partial?: Partial<AppSettings> | null): AppSettings {
         : d.autoGenerateTitle,
     autoCheckUpdates:
       typeof src.autoCheckUpdates === 'boolean' ? src.autoCheckUpdates : d.autoCheckUpdates,
+    updateMirrorEnabled:
+      typeof src.updateMirrorEnabled === 'boolean'
+        ? src.updateMirrorEnabled
+        : d.updateMirrorEnabled,
+    updateMirrorUrls: Array.isArray(src.updateMirrorUrls)
+      ? normalizeMirrorList(src.updateMirrorUrls)
+      : d.updateMirrorUrls,
     ...(typeof src.defaultProviderId === 'string'
       ? { defaultProviderId: src.defaultProviderId }
       : d.defaultProviderId

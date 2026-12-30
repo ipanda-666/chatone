@@ -382,6 +382,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   memoryTableUpdateInterval: 3,
   autoGenerateTitle: true,
   autoCheckUpdates: true,
+  updateMirrorEnabled: true,
+  updateMirrorUrls: [],
   defaultProviderId: 'deepseek',
   defaultModelId: 'deepseek-flash',
   webSearch: {

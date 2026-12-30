@@ -381,6 +381,8 @@ export interface AppSettings {
   memoryTableModelId?: string
   autoGenerateTitle?: boolean
   autoCheckUpdates?: boolean
+  updateMirrorEnabled?: boolean
+  updateMirrorUrls?: string[]
   defaultProviderId?: string
   defaultModelId?: string
   webSearch: WebSearchConfig
@@ -408,6 +410,7 @@ export interface AppUpdateState {
   downloadUrl?: string
   progressPercent?: number
   mode?: AppUpdateMode
+  source?: string
   canInstallInApp?: boolean
   error?: string
   checkedAt?: number

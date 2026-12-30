@@ -3,6 +3,7 @@ out/
 dist/
 dist-mobile/
 dist-web/
+latest/
 .vite/
 android/.gradle/
 android/.kotlin/

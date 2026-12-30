@@ -9,6 +9,163 @@ export const TRUSTED_GITHUB_RELEASE_HOSTS: ReadonlySet<string> = new Set([
   'objects.githubusercontent.com',
   'release-assets.githubusercontent.com'
 ])
+export const MAX_UPDATE_MIRROR_URLS = 10
+
+function isDisallowedMirrorHost(rawHost: string): boolean {
+  const host = rawHost.startsWith('[') && rawHost.endsWith(']') ? rawHost.slice(1, -1) : rawHost
+  if (!host) return true
+  if (
+    host === 'localhost' ||
+    host === '::1' ||
+    host === '::' ||
+    host === '0.0.0.0' ||
+    host.startsWith('127.') ||
+    host.startsWith('10.') ||
+    host.startsWith('192.168.') ||
+    host.startsWith('169.254.') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
+    ((host.startsWith('fc') || host.startsWith('fd')) && host.includes(':')) ||
+    host.startsWith('fe80:')
+  ) {
+    return true
+  }
+  const mappedHex = host.match(/^::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/)
+  if (mappedHex) {
+    const hi = parseInt(mappedHex[1], 16)
+    const lo = parseInt(mappedHex[2], 16)
+    const ipv4 = `${(hi >> 8) & 0xff}.${hi & 0xff}.${(lo >> 8) & 0xff}.${lo & 0xff}`
+    return isDisallowedMirrorHost(ipv4)
+  }
+  const mappedDotted = host.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/)
+  if (mappedDotted) {
+    return isDisallowedMirrorHost(mappedDotted[1])
+  }
+  return false
+}
+
+export function normalizeMirrorPrefix(raw: string): string | null {
+  if (!raw || typeof raw !== 'string') return null
+  let trimmed = raw.trim()
+  if (!trimmed) return null
+  if (!/^https:\/\//i.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'https:') return null
+    if (!parsed.hostname) return null
+    if (parsed.username || parsed.password) return null
+    if (parsed.search || parsed.hash) return null
+    const host = parsed.hostname.toLowerCase()
+    if (isDisallowedMirrorHost(host)) {
+      return null
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '')
+    return `${parsed.origin}${cleanPath}/`
+  } catch {
+    return null
+  }
+}
+
+export function normalizeMirrorList(rawList: unknown): string[] {
+  if (!Array.isArray(rawList)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of rawList) {
+    if (typeof item !== 'string') continue
+    const norm = normalizeMirrorPrefix(item)
+    if (!norm || seen.has(norm)) continue
+    seen.add(norm)
+    out.push(norm)
+    if (out.length >= MAX_UPDATE_MIRROR_URLS) break
+  }
+  return out
+}
+
+export function parseMirrorUrlsInput(rawText: string): string[] {
+  if (!rawText || typeof rawText !== 'string') return []
+  const parts = rawText.split(/[\r\n,;]+/)
+  return normalizeMirrorList(parts)
+}
+
+export function getMirrorHostnames(mirrorPrefixes: string[]): string[] {
+  const seen = new Set<string>()
+  for (const raw of mirrorPrefixes) {
+    const norm = normalizeMirrorPrefix(raw)
+    if (!norm) continue
+    try {
+      const host = new URL(norm).hostname.toLowerCase()
+      if (host && !TRUSTED_GITHUB_RELEASE_HOSTS.has(host)) {
+        seen.add(host)
+      }
+    } catch {
+      // ignore invalid
+    }
+  }
+  return Array.from(seen)
+}
+
+export function isTrustedReleaseOrMirrorUrl(
+  rawUrl: string,
+  mirrorPrefixes: string[] = []
+): boolean {
+  if (!rawUrl || typeof rawUrl !== 'string') return false
+  if (isTrustedReleaseDownloadUrl(rawUrl)) return true
+  const extraHosts = new Set(getMirrorHostnames(mirrorPrefixes))
+  if (extraHosts.size === 0) return false
+  try {
+    const parsed = new URL(rawUrl.trim())
+    if (parsed.protocol !== 'https:') return false
+    if (parsed.username || parsed.password) return false
+    return extraHosts.has(parsed.hostname.toLowerCase())
+  } catch {
+    return false
+  }
+}
+
+export function buildMirroredUrl(targetUrl: string, mirrorPrefix: string): string | null {
+  const norm = normalizeMirrorPrefix(mirrorPrefix)
+  if (!norm) return null
+  const cleanTarget = targetUrl.trim()
+  if (!cleanTarget.startsWith('https://')) return null
+  return `${norm}${cleanTarget}`
+}
+
+export function buildLatestApiCandidates(
+  mirrorPrefixes: string[],
+  enabled: boolean
+): Array<{ url: string; source: string; isMirror: boolean }> {
+  const out: Array<{ url: string; source: string; isMirror: boolean }> = []
+  if (enabled) {
+    for (const prefix of normalizeMirrorList(mirrorPrefixes)) {
+      const mirrored = buildMirroredUrl(GITHUB_LATEST_API, prefix)
+      if (mirrored) {
+        const host = new URL(prefix).hostname.toLowerCase()
+        out.push({ url: mirrored, source: `镜像 (${host})`, isMirror: true })
+      }
+    }
+  }
+  out.push({ url: GITHUB_LATEST_API, source: 'GitHub 原站', isMirror: false })
+  return out
+}
+
+export function buildAssetDownloadCandidates(
+  githubUrl: string,
+  mirrorPrefixes: string[],
+  enabled: boolean,
+  preferOfficialFirst = false
+): Array<{ url: string; source: string; isMirror: boolean }> {
+  const clean = githubUrl.trim()
+  const official = { url: clean, source: 'GitHub 原站', isMirror: false }
+  if (!enabled) return [official]
+  const mirrors: Array<{ url: string; source: string; isMirror: boolean }> = []
+  for (const prefix of normalizeMirrorList(mirrorPrefixes)) {
+    const mirrored = buildMirroredUrl(clean, prefix)
+    if (mirrored) {
+      const host = new URL(prefix).hostname.toLowerCase()
+      mirrors.push({ url: mirrored, source: `镜像 (${host})`, isMirror: true })
+    }
+  }
+  return preferOfficialFirst ? [official, ...mirrors] : [...mirrors, official]
+}
 
 export function isTrustedReleaseDownloadUrl(rawUrl: string): boolean {
   if (!rawUrl || typeof rawUrl !== 'string') return false

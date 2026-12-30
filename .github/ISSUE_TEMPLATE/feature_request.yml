@@ -12,9 +12,10 @@ body:
     attributes:
       label: 适用端 / Target Platform
       options:
-        - 全平台（桌面 + 移动）
+        - 全平台（桌面 + 移动 + 网页）
         - 仅桌面端（Windows / macOS / Linux）
         - 仅移动端（Android）
+        - 仅网页版（Web / PWA）
     validations:
       required: true
   - type: textarea

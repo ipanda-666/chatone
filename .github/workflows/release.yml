@@ -243,8 +243,8 @@ jobs:
 
   build-macos:
     needs: [prepare, check]
-    runs-on: macos-latest
-    timeout-minutes: 30
+    runs-on: macos-15-intel
+    timeout-minutes: 40
     env:
       npm_config_electron_mirror: https://github.com/electron/electron/releases/download/
       CSC_IDENTITY_AUTO_DISCOVERY: 'false'
@@ -504,6 +504,21 @@ jobs:
           name: web-pwa
           path: artifacts
 
+      - name: Create unversioned latest download aliases
+        shell: bash
+        env:
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd artifacts
+          [ -f "ChatOne-${VER}-Setup.exe" ] && cp "ChatOne-${VER}-Setup.exe" "ChatOne-Setup.exe"
+          [ -f "ChatOne-${VER}-Portable.exe" ] && cp "ChatOne-${VER}-Portable.exe" "ChatOne-Portable.exe"
+          [ -f "ChatOne-${VER}.apk" ] && cp "ChatOne-${VER}.apk" "ChatOne.apk"
+          [ -f "ChatOne-${VER}-x86_64.AppImage" ] && cp "ChatOne-${VER}-x86_64.AppImage" "ChatOne-x86_64.AppImage"
+          [ -f "ChatOne-${VER}-amd64.deb" ] && cp "ChatOne-${VER}-amd64.deb" "ChatOne-amd64.deb"
+          [ -f "ChatOne-${VER}-Web.zip" ] && cp "ChatOne-${VER}-Web.zip" "ChatOne-Web.zip"
+          ls -lh
+
       - name: Generate SHA256SUMS
         shell: bash
         run: |
@@ -513,11 +528,35 @@ jobs:
           ls -lh
           cat SHA256SUMS.txt
 
+      - name: Prepare Chinese release notes
+        shell: bash
+        env:
+          TAG: ${{ needs.prepare.outputs.tag }}
+          VER: ${{ needs.prepare.outputs.version }}
+        run: |
+          set -euo pipefail
+          cat > RELEASE_NOTES.md <<EOF
+          ## ChatOne ${TAG}
+
+          ### 直接打开 / 怎么选安装包
+          - **网页版（免安装，电脑/手机都能用）**：https://ipanda-666.github.io/chatone/
+          - **Windows 安装版（推荐）**：\`ChatOne-${VER}-Setup.exe\`（双击安装，支持应用内自动更新）
+          - **Windows 便携版（免安装）**：\`ChatOne-${VER}-Portable.exe\`（双击直接用）
+          - **Android 手机（8.0+）**：\`ChatOne-${VER}.apk\`（正式固定签名，可直接覆盖旧版）
+          - **Linux**：\`ChatOne-${VER}-x86_64.AppImage\` 或 \`ChatOne-${VER}-amd64.deb\`
+          - **网页版离线包 / 校验**：\`ChatOne-${VER}-Web.zip\` / \`SHA256SUMS.txt\`
+
+          > 提示：使用前需自备模型 API Key；Windows 首次打开如提示未签名拦截，点「更多信息 → 仍要运行」即可。
+          >
+          > 注：macOS 构建任务单独运行；若下方暂未出现 \`.dmg\`，说明免费 macOS 构建机排队超时，可稍后查看本页是否补传。
+          EOF
+
       - name: Create & publish GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ needs.prepare.outputs.tag }}
           name: ChatOne ${{ needs.prepare.outputs.tag }}
+          body_path: RELEASE_NOTES.md
           generate_release_notes: true
           prerelease: ${{ (github.event_name == 'workflow_dispatch' && inputs.prerelease == true) || contains(needs.prepare.outputs.tag, '-') }}
           files: artifacts/*
@@ -547,10 +586,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
+          VER: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           (
             cd all-artifacts
+            [ -f "ChatOne-${VER}-Setup.exe" ] && cp "ChatOne-${VER}-Setup.exe" "ChatOne-Setup.exe"
+            [ -f "ChatOne-${VER}-Portable.exe" ] && cp "ChatOne-${VER}-Portable.exe" "ChatOne-Portable.exe"
+            [ -f "ChatOne-${VER}.apk" ] && cp "ChatOne-${VER}.apk" "ChatOne.apk"
+            [ -f "ChatOne-${VER}-x86_64.AppImage" ] && cp "ChatOne-${VER}-x86_64.AppImage" "ChatOne-x86_64.AppImage"
+            [ -f "ChatOne-${VER}-amd64.deb" ] && cp "ChatOne-${VER}-amd64.deb" "ChatOne-amd64.deb"
+            [ -f "ChatOne-${VER}-Web.zip" ] && cp "ChatOne-${VER}-Web.zip" "ChatOne-Web.zip"
             find . -maxdepth 1 -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum -b > SHA256SUMS.txt
           )
           cp all-artifacts/SHA256SUMS.txt macos-upload/SHA256SUMS.txt

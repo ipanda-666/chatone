@@ -41,10 +41,10 @@ function buildDeployGuide(version) {
 
 ## 托管平台快速部署
 - **Cloudflare Pages / Netlify / Vercel**：上传本目录或 \`dist-web/\` 作为静态站点根目录即可。
-- **GitHub Pages**：可直接通过仓库内置的 \`.github/workflows/web-pages.yml\` 一键发布。
+- **GitHub Pages**：在仓库设置中开启 Pages（部署源选 GitHub Actions），并在 Actions 手动触发 \`.github/workflows/web-pages.yml\`，或设置仓库变量 \`ENABLE_GH_PAGES=true\` 后随 \`v*\` 标签自动发布。
 - **子路径部署**：所有静态资源均为相对路径（\`./\`），可部署在根路径或任意子路径（如 \`/chatone/\`）。
 
-## Nginx 参考配置
+## Nginx 参考配置（根路径部署示例；若放在子路径如 \`/chatone/\`，请给对应 location 加上前缀）
 \`\`\`nginx
 server {
     listen 443 ssl http2;
@@ -74,7 +74,7 @@ server {
 ## 浏览器端 CORS 与数据说明
 - **HTTPS 要求**：Service Worker 与 PWA 安装提示仅在 HTTPS 或 \`localhost\` 下生效。
 - **CORS 限制**：网页版受浏览器同源策略限制，直连的模型 API / WebDAV / MCP HTTP 服务必须允许你的站点 Origin（CORS），否则请使用同域反向代理，或改用 ChatOne 桌面端 / Android 客户端（无 CORS 限制）。
-- **数据存储**：对话、预设与设置均保存在当前浏览器的本地存储中，建议定期通过设置页导出 \`.zip\` 备份或开启 WebDAV 同步。
+- **数据存储**：对话、预设与设置均保存在当前浏览器的本地数据库（IndexedDB，降级时使用 localStorage）中；建议定期在「设置 → 备份与同步」导出 \`.zip\` 备份（注意默认不含 API Key，如需一并备份请勾选含密导出）或开启 WebDAV 同步。
 `
 }
 

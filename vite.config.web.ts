@@ -15,10 +15,15 @@ function webHtmlPlugin(): Plugin {
     transformIndexHtml: {
       order: 'post',
       handler(html) {
-        const tightened = html.replace(
-          /<meta\s+http-equiv=["']Content-Security-Policy["']\s+content=(?:"[^"]*"|'[^']*')\s*\/?>/i,
-          `<meta http-equiv="Content-Security-Policy" content="${WEB_PROD_CSP}" />`
-        )
+        const tightened = html
+          .replace(
+            /<title>[^<]*<\/title>/i,
+            '<title>ChatOne - 多模型 AI 对话工作台</title>'
+          )
+          .replace(
+            /<meta\s+http-equiv=["']Content-Security-Policy["']\s+content=(?:"[^"]*"|'[^']*')\s*\/?>/i,
+            `<meta http-equiv="Content-Security-Policy" content="${WEB_PROD_CSP}" />`
+          )
         return {
           html: tightened,
           tags: [
@@ -26,7 +31,7 @@ function webHtmlPlugin(): Plugin {
               tag: 'meta',
               attrs: {
                 name: 'description',
-                content: 'ChatOne - 跨平台多模型 AI 对话与效率工作台'
+                content: 'ChatOne - 多模型 AI 聊天与工作台，打开即用，数据存本地'
               },
               injectTo: 'head'
             },

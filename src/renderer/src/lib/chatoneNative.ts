@@ -72,6 +72,7 @@ export interface ChatOneNativePluginInterface {
     fileName?: string
     downloadId?: string
     expectedSha256?: string
+    allowedMirrorHosts?: string[]
   }): Promise<{ started: boolean; downloadId?: string }>
   cancelApkDownload(options?: { downloadId?: string }): Promise<void>
   installApk(options: {
